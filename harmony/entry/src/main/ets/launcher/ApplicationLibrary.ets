@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { KeyCode } from '@kit.InputKit';
-import { copyApplication, desktopOpenDocument, openGuestDocument } from 'libmine_ohos_host.so';
+import { copyApplication, desktopOpenDocument, diskImageImportAvailable, openGuestDocument } from 'libmine_ohos_host.so';
 import { GuestApplication, loadGuestApplication, readGuestApplicationTitle } from './RuntimeProbe';
 
 function libraryRoot(context: common.UIAbilityContext): string {
@@ -62,16 +62,21 @@ export async function removeApplication(context: common.UIAbilityContext, app: G
 }
 
 export async function pickApplication(context: common.UIAbilityContext): Promise<GuestApplication | undefined> {
+  const supportsDmg = diskImageImportAvailable();
   const uris = await new picker.DocumentViewPicker(context).select({
-    selectMode: picker.DocumentSelectMode.FOLDER, maxSelectNumber: 1
+    selectMode: supportsDmg ? picker.DocumentSelectMode.MIXED : picker.DocumentSelectMode.FOLDER, maxSelectNumber: 1
   });
   if (!uris.length) { return undefined; }
   const uri = uris[0];
-  if (!uri.startsWith('file://')) { throw new Error('请选择本地的 macOS .app 文件夹'); }
+  if (!uri.startsWith('file://')) { throw new Error('请选择本地的 macOS 应用'); }
   const name = new fileUri.FileUri(uri).name;
   const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
   try { return await importApplication(context, source.fd, name); }
   finally { await fileIo.close(source); }
+}
+
+export function applicationImportLabel(): string {
+  return diskImageImportAvailable() ? '导入 macOS 应用（.dmg / .app）' : '导入 macOS 应用（.app）';
 }
 
 export async function pickGuestDocument(context: common.UIAbilityContext, installation: string):
@@ -143,9 +148,13 @@ export async function exportGuestDocument(context: common.UIAbilityContext, inst
   } finally { await fileIo.close(source); }
 }
 
-export async function importApplication(context: common.UIAbilityContext, directory: number,
+export async function importApplication(context: common.UIAbilityContext, source: number,
   name: string): Promise<GuestApplication> {
-  if (!/^[^/\\]+\.app$/.test(name)) { throw new Error('请选择完整的 macOS .app 文件夹'); }
+  const isDmg = /^[^/\\\x00-\x1f]+\.dmg$/i.test(name) && diskImageImportAvailable();
+  if (!isDmg && !/^[^/\\\x00-\x1f]+\.app$/.test(name)) {
+    throw new Error(diskImageImportAvailable() ? '请选择 macOS .dmg 文件或 .app 文件夹' :
+      '请选择完整的 macOS .app 文件夹');
+  }
   const root = libraryRoot(context);
   if (!(await fileIo.access(root))) {
     try { await fileIo.mkdir(root); }
@@ -160,7 +169,7 @@ export async function importApplication(context: common.UIAbilityContext, direct
   try {
     const applications = pending + '/guest/Applications';
     await fileIo.mkdir(applications, true);
-    const metadata = await copyApplication(directory, applications + '/' + name);
+    const metadata = await copyApplication(source, isDmg ? applications : applications + '/' + name);
     const manifest = await fileIo.open(pending + '/application.json',
       fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE);
     try { await fileIo.write(manifest.fd, metadata); }

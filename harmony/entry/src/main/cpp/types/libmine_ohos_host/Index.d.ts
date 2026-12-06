@@ -8,7 +8,8 @@ export function sendWindowInput(surface: string, x: number, y: number, width: nu
 export function sendKey(surface: string, code: number, down: boolean): boolean;
 export function sendScroll(surface: string, x: number, y: number, width: number, height: number,
   horizontal: number, vertical: number, wheel: boolean, ended: boolean): boolean;
-export function copyApplication(directoryFd: number, destination: string): Promise<string>;
+export function copyApplication(sourceFd: number, destination: string): Promise<string>;
+export function diskImageImportAvailable(): boolean;
 export function openGuestDocument(installation: string, path: string, directory: boolean): number;
 export interface ApplicationIcon {
   pixels: ArrayBuffer;

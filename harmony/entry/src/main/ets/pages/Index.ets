@@ -5,7 +5,8 @@ import {
 import { common } from '@kit.AbilityKit';
 import { LauncherPreferences } from '../launcher/LauncherPreferences';
 import { GuestApplicationIcon, MacDesktopIcon } from '../launcher/GuestApplicationIcon';
-import { applicationKey, listApplications, pickApplication, pickGuestDocument } from '../launcher/ApplicationLibrary';
+import { applicationImportLabel, applicationKey, listApplications, pickApplication, pickGuestDocument }
+  from '../launcher/ApplicationLibrary';
 import {
   GuestApplication, hasGeekbenchProbe, hasRuntimeProbe,
   runGeekbenchProbe, runRuntimeProbe, runWindowProbe
@@ -601,7 +602,7 @@ struct Index {
             } else {
               SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([Color.White])
             }
-            Text(this.importing ? '正在导入 macOS 应用…' : '导入 macOS 应用 (.app)')
+            Text(this.importing ? '正在导入 macOS 应用…' : applicationImportLabel())
               .fontSize(14).fontWeight(FontWeight.Medium).fontColor(Color.White)
           }
           .justifyContent(FlexAlign.Center).width('100%')

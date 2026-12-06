@@ -3,7 +3,7 @@ import { promptAction } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { LauncherPreferences } from '../launcher/LauncherPreferences';
 import {
-  applicationKey, exportGuestDocument, GuestDocumentEntry, guestDocuments, isOpenDocumentShortcut,
+  applicationImportLabel, applicationKey, exportGuestDocument, GuestDocumentEntry, guestDocuments, isOpenDocumentShortcut,
   listApplications, openDesktopDocument,
   pickApplication, pickGuestDocument, removeApplication
 } from '../launcher/ApplicationLibrary';
@@ -385,7 +385,8 @@ struct Desktop {
   }
 
   private activeTitle(): string {
-    return this.applications.find((app: GuestApplication) => applicationKey(app) === this.activeApp)?.title ?? 'Mine';
+    return this.applications.find((app: GuestApplication) => applicationKey(app) === this.activeApp)?.title ??
+      this.context().resourceManager.getStringSync($r('app.string.EntryAbility_label'));
   }
 
   private iconDimension(): number {
@@ -1774,7 +1775,7 @@ struct Desktop {
                     } else {
                       SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([Color.White])
                     }
-                    Text(this.importing ? '正在导入 macOS 应用…' : '导入 macOS 应用 (.app)')
+                    Text(this.importing ? '正在导入 macOS 应用…' : applicationImportLabel())
                       .fontSize(14).fontWeight(FontWeight.Medium).fontColor(Color.White)
                   }.justifyContent(FlexAlign.Center).width('100%')
                 }

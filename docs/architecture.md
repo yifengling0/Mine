@@ -78,6 +78,12 @@ its source and license. [Third-party notices](../THIRD_PARTY_NOTICES.md)
    `xkbcli compile-keymap --layout us` and write it to
    `harmony/entry/src/main/resources/rawfile/mine-us.xkb`. [Native dependency configuration](../harmony/entry/src/main/cpp/CMakeLists.txt)
 
+   To enable DMG import, build the pinned 7-Zip reader from the official
+   `7z2606-src.tar.xz` archive with `tools/build_ohos_dmg_reader.py`.
+   Run the script from Linux with Clang, Make and the HarmonyOS NDK.
+   Pass `--project` when staging the result for DevEco in a separate checkout.
+   [Build tool](../tools/build_ohos_dmg_reader.py) · [Upstream source](https://github.com/ip7z/7zip/releases/tag/26.06)
+
 3. Run `python harmony/build_release.py --help` to see the packaging inputs.
    Supply the DevEco installation, the probe runtime ZIP, and the MobileGL
    source and ARM64 library. Build MobileGL with the HarmonyOS ARM64 toolchain

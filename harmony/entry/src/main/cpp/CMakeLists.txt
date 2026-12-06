@@ -74,6 +74,26 @@ target_link_libraries(mine_ohos_host PRIVATE libace_napi.z.so libchild_process.s
     libEGL.so libGLESv3.so libnet_connection.so libhilog_ndk.z.so libqos.so libohbattery_info.so
     libcurl_static mbedtls mbedx509 mbedcrypto)
 
+set(MINE_7ZIP_SOURCE "${MINE_ROOT}/.cache/sources/7zip-26.06" CACHE PATH "Locked 7-Zip source")
+set(MINE_7ZIP_OHOS_LIBRARY "${MINE_ROOT}/.cache/7zip-ohos/lib/libmine_7zip.so" CACHE FILEPATH
+    "Staged HarmonyOS ARM64 7-Zip archive reader")
+if(EXISTS "${MINE_7ZIP_SOURCE}/CPP/7zip/Archive/IArchive.h" AND EXISTS "${MINE_7ZIP_OHOS_LIBRARY}")
+    target_sources(mine_ohos_host PRIVATE disk_image.cpp)
+    target_include_directories(mine_ohos_host SYSTEM PRIVATE "${MINE_7ZIP_SOURCE}")
+    target_compile_definitions(mine_ohos_host PRIVATE MINE_OHOS_DISK_IMAGE=1)
+    target_link_libraries(mine_ohos_host PRIVATE "${MINE_7ZIP_OHOS_LIBRARY}")
+    if(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+        set(mine_packaged_7zip "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libmine_7zip.so")
+        add_custom_command(OUTPUT "${mine_packaged_7zip}"
+            COMMAND "${CMAKE_COMMAND}" -E copy "${MINE_7ZIP_OHOS_LIBRARY}" "${mine_packaged_7zip}"
+            DEPENDS "${MINE_7ZIP_OHOS_LIBRARY}" VERBATIM)
+        add_custom_target(mine_package_7zip DEPENDS "${mine_packaged_7zip}")
+        add_dependencies(mine_ohos_host mine_package_7zip)
+    endif()
+elseif(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+    file(REMOVE "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libmine_7zip.so")
+endif()
+
 set(MINE_OPENSSL_OHOS_PREFIX "" CACHE PATH
     "Install prefix of OpenSSL built for HarmonyOS ARM64")
 if(DEFINED ENV{MINE_OPENSSL_OHOS_PREFIX})

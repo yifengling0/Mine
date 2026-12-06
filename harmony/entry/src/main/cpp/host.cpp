@@ -4,6 +4,9 @@
 #include "loader/macho.hpp"
 #include "frameworks/CoreGraphics/ImageDecode.h"
 #include "session_bus.hpp"
+#ifdef MINE_OHOS_DISK_IMAGE
+#include "disk_image.hpp"
+#endif
 #ifdef MINE_OHOS_WINDOW_CLIENT
 #include "native_drawable.h"
 #include "wayland_probe.h"
@@ -852,10 +855,20 @@ std::string run(const Job &job) {
 std::string importBundle(int directory, const std::filesystem::path &destination) {
     namespace fs = std::filesystem;
     const auto source = fs::path("/proc/self/fd") / std::to_string(directory);
-    expect(fs::is_directory(source) && destination.extension() == ".app",
-           "请选择完整的 macOS .app 目录");
-    fs::copy(source / ".", destination, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
-    const auto root = fs::canonical(destination);
+    fs::path bundle = destination;
+    if (fs::is_directory(source)) {
+        expect(destination.extension() == ".app", "请选择完整的 macOS .app 目录");
+        fs::copy(source / ".", destination, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+    } else {
+#ifdef MINE_OHOS_DISK_IMAGE
+        expect(fs::is_regular_file(source) && destination.filename() == "Applications",
+               "请选择 macOS 应用的 .dmg 文件");
+        bundle = mine::ohos::extractDiskImageApplication(directory, destination);
+#else
+        throw std::runtime_error("请先解开 DMG，再选择里面的 .app 文件夹");
+#endif
+    }
+    const auto root = fs::canonical(bundle);
     for (const auto &entry : fs::recursive_directory_iterator(root)) {
         if (!entry.is_symlink()) {
             expect(entry.is_directory() || entry.is_regular_file(), "应用包含不支持的文件类型");
@@ -1082,6 +1095,16 @@ napi_value copyApplication(napi_env env, napi_callback_info info) {
     }
     job->file.assign(destination, length);
     return scheduleJob(env, std::move(job));
+}
+
+napi_value diskImageImportAvailable(napi_env env, napi_callback_info) {
+#ifdef MINE_OHOS_DISK_IMAGE
+    constexpr bool available = true;
+#else
+    constexpr bool available = false;
+#endif
+    napi_value result;
+    return napi_get_boolean(env, available, &result) == napi_ok ? result : nullptr;
 }
 
 napi_value openGuestDocument(napi_env env, napi_callback_info info) {
@@ -1607,6 +1630,7 @@ napi_value init(napi_env env, napi_value exports) {
     napi_property_descriptor properties[] = {
         {"runProbe", nullptr, runProbe, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"copyApplication", nullptr, copyApplication, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"diskImageImportAvailable", nullptr, diskImageImportAvailable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openGuestDocument", nullptr, openGuestDocument, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"applicationIcon", nullptr, applicationPresentation<true>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"applicationTitle", nullptr, applicationPresentation<false>, nullptr, nullptr, nullptr, napi_default, nullptr},

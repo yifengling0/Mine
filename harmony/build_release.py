@@ -65,6 +65,20 @@ def stage_notices(source, mobilegl, destination):
             release.write(source / name, f"hsl-sysvipc-source/{name}")
         for name in ("LICENSE", "COPYING", "COPYING.LESSER"):
             release.write(mobilegl / name, f"MobileGL/{name}")
+        cache = source / ".cache"
+        sevenzip = cache / "sources/7zip-26.06"
+        if (sevenzip / "CPP/7zip/Archive/IArchive.h").is_file() and (
+                cache / "7zip-ohos/lib/libmine_7zip.so").is_file():
+            archive = cache / "downloads/7z2606-src.tar.xz"
+            with archive.open("rb") as source_archive:
+                digest = hashlib.file_digest(source_archive, "sha256").hexdigest()
+            if digest != "a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4":
+                raise ValueError("Unexpected 7-Zip source archive SHA-256")
+            for name in ("License.txt", "copying.txt", "unRarLicense.txt"):
+                release.write(sevenzip / "DOC" / name, f"7-Zip/{name}")
+            release.write(archive, f"7-Zip/{archive.name}")
+            recipe = source / "tools/build_ohos_dmg_reader.py"
+            release.write(recipe, f"7-Zip/{recipe.name}")
 
 
 def assemble(args):

@@ -31,7 +31,10 @@ execution path are built from this repository. [Runtime architecture and ABI bou
 ## HarmonyOS preview
 
 Mine imports local, unencrypted macOS `.app` bundles containing an ARM64
-executable. The desktop supports app switching, a global menu bar, separate
+executable. Builds with the 7-Zip reader also import a single such app
+directly from an unencrypted HFS+ or APFS `.dmg`. Download the macOS version
+from the developer's site or copy the bundle from the Mac's Applications
+folder. The desktop supports app switching, a global menu bar, separate
 fullscreen windows, touch and pointer input, and file import and export
 through the HarmonyOS picker. Application bundles are supplied by the tester.
 

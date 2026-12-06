@@ -2,7 +2,7 @@
   "string": [
     { "name": "module_desc", "value": "Mac 应用启动器" },
     { "name": "EntryAbility_desc", "value": "Mac 应用启动器" },
-    { "name": "EntryAbility_label", "value": "旧柚鸿果引擎" },
+    { "name": "EntryAbility_label", "value": "旧柚果易通" },
     { "name": "DesktopAbility_label", "value": "桌面工作台" },
     { "name": "WordAbility_label", "value": "Microsoft Word" },
     { "name": "ExcelAbility_label", "value": "Microsoft Excel" },

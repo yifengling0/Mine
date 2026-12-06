@@ -468,6 +468,11 @@ LGPL-3.0. The device candidate used MobileGL revision
 packager includes MobileGL's upstream copyright notice and license texts.
 [MobileGL source](https://github.com/MobileGL-Dev/MobileGL/tree/a54c7b49c9d89d7fe19ab6eaab1e5f0ef26c0ee1)
 
+The optional HarmonyOS DMG reader builds 7-Zip 26.06 as the separate
+`libmine_7zip.so` shared library. The package includes the pinned upstream
+archive, build recipe, and the GNU LGPL and other notices supplied by upstream.
+[7-Zip source](https://github.com/ip7z/7zip/releases/tag/26.06)
+
 The optional Darwin Swift core is built from the official Swift 6.0.3 release
 (commit `6a862d2eb7128ff1f317b07e8ad1a6da939775f3`) under Apache-2.0 with
 the Swift Runtime Library Exception. Its source/host compiler archives and
