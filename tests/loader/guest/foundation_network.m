@@ -17,6 +17,26 @@ static NSData *syncGet(NSURL *u, NSError **error) {
 static void wait(dispatch_semaphore_t s) {
     CHECK(!dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 4000000000)));
 }
+static void checkSessionCookiePolicy(NSString *base, NSHTTPCookieAcceptPolicy policy,
+                                     NSURL *main, BOOL accepted) {
+    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    CHECK(config.HTTPCookieAcceptPolicy == NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain);
+    config.HTTPCookieStorage.cookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+    config.HTTPCookieAcceptPolicy = policy;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+    config.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyAlways;
+    CHECK(session.configuration.HTTPCookieAcceptPolicy == policy);
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:location(base, @"/start")];
+    request.mainDocumentURL = main;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        CHECK(!error && [(NSHTTPURLResponse *)response statusCode] == (accepted ? 200 : 403));
+        dispatch_semaphore_signal(done);
+    }] resume];
+    wait(done);
+    CHECK(config.HTTPCookieStorage.cookieAcceptPolicy == NSHTTPCookieAcceptPolicyNever);
+    [session finishTasksAndInvalidate];
+}
 @interface NetDelegate : NSObject <NSURLSessionDelegate>
 @property dispatch_semaphore_t done;
 @property BOOL invalid;
@@ -28,12 +48,55 @@ static void wait(dispatch_semaphore_t s) {
     dispatch_semaphore_signal(self.done);
 }
 @end
+@interface ConnectionDelegate : NSObject <NSURLConnectionDataDelegate>
+@property NSUInteger callbacks;
+@property BOOL cancelOnResponse;
+@end
+@implementation ConnectionDelegate
+- (void)connection:(NSURLConnection *)connection didReceiveResponse:(NSURLResponse *)response {
+    CHECK(++_callbacks == 1 && response.URL.fileURL);
+    if (_cancelOnResponse) [connection cancel];
+}
+- (void)connection:(NSURLConnection *)connection didReceiveData:(NSData *)data {
+    CHECK(++_callbacks == 2 && [utf8(data) isEqual:@"file-data"]);
+}
+- (void)connectionDidFinishLoading:(NSURLConnection *)connection {
+    CHECK(++_callbacks == 3);
+}
+@end
+static void checkLegacyConnection(NSURL *url, BOOL cancelOnResponse) {
+    ConnectionDelegate *delegate = [ConnectionDelegate new];
+    delegate.cancelOnResponse = cancelOnResponse;
+    NSRunLoop *loop = NSRunLoop.currentRunLoop;
+    NSURLRequest *request = [NSURLRequest requestWithURL:url];
+    NSURLConnection *connection = [[NSURLConnection alloc] initWithRequest:request delegate:delegate startImmediately:NO];
+    CHECK(connection && [connection.originalRequest.URL isEqual:url]);
+    [connection scheduleInRunLoop:loop forMode:@"UnusedMode"];
+    [connection unscheduleFromRunLoop:loop forMode:@"UnusedMode"];
+    [connection scheduleInRunLoop:loop forMode:@"ConnectionMode"];
+    [loop runMode:@"ConnectionMode" beforeDate:[NSDate date]];
+    CHECK(!delegate.callbacks);
+    [connection start];
+    [connection start];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (!delegate.callbacks && deadline.timeIntervalSinceNow > 0)
+        [loop runMode:@"ConnectionMode" beforeDate:deadline];
+    CHECK(delegate.callbacks == (cancelOnResponse ? 1u : 3u));
+}
 static void local(void) {
     char temp[] = "/tmp/mine-cookie-XXXXXX";
     CHECK(mkdtemp(temp));
     CHECK(!setenv("XDG_DATA_HOME", temp, 1));
     NSString *dir = [NSString stringWithUTF8String:temp];
     NSURL *u = [NSURL URLWithString:@"https://reader.example.co.uk/books/ch1"];
+    NSMutableURLRequest *policy = [NSMutableURLRequest requestWithURL:u];
+    CHECK(!policy.HTTPShouldUsePipelining && policy.allowsCellularAccess);
+    policy.HTTPShouldUsePipelining = YES;
+    policy.allowsCellularAccess = NO;
+    NSURLRequest *snapshot = [policy copy];
+    policy.HTTPShouldUsePipelining = NO;
+    policy.allowsCellularAccess = YES;
+    CHECK(snapshot.HTTPShouldUsePipelining && !snapshot.allowsCellularAccess);
     NSArray *cookies = [NSHTTPCookie cookiesWithResponseHeaderFields:@{
         @"Set-Cookie" : @[
             @"a=1; Path=/books; Secure; HttpOnly", @"b=2; Domain=example.co.uk; Path=/",
@@ -89,9 +152,15 @@ static void local(void) {
     NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"file"]];
     CHECK([@"file-data" writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     CHECK([utf8(syncGet(url, NULL)) isEqual:@"file-data"]);
+    checkLegacyConnection(url, NO);
+    checkLegacyConnection(url, YES);
     CHECK([NSFileManager.defaultManager removeItemAtPath:dir error:NULL]);
 }
 static void online(NSString *base, NSString *tls, const char *ca, const char *tmp) {
+    NSURL *otherSite = [NSURL URLWithString:@"https://unrelated.example/"];
+    checkSessionCookiePolicy(base, NSHTTPCookieAcceptPolicyAlways, otherSite, YES);
+    checkSessionCookiePolicy(base, NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain, otherSite, NO);
+    checkSessionCookiePolicy(base, NSHTTPCookieAcceptPolicyNever, location(base, @"/"), NO);
     NSError *contentsError = nil;
     CHECK([NSData dataWithContentsOfURL:location(base, @"/file") options:0 error:&contentsError]
                   .length == 32768 &&

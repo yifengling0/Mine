@@ -51,6 +51,16 @@ static void collect(const struct mine_display_info *out, void *context) {
 - (CGFloat)backingScaleFactor {
     return _output.scale > 0 ? _output.scale : 1;
 }
+- (NSRect)convertRectToBacking:(NSRect)rect {
+    CGFloat scale = self.backingScaleFactor;
+    return NSMakeRect(rect.origin.x * scale, rect.origin.y * scale,
+                      rect.size.width * scale, rect.size.height * scale);
+}
+- (NSRect)convertRectFromBacking:(NSRect)rect {
+    CGFloat scale = self.backingScaleFactor;
+    return NSMakeRect(rect.origin.x / scale, rect.origin.y / scale,
+                      rect.size.width / scale, rect.size.height / scale);
+}
 - (NSInteger)maximumFramesPerSecond {
     // Wayland advertises the selected output mode in millihertz. Preserve an
     // unknown rate as zero; fractional nominal rates such as 59.94 Hz round

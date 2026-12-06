@@ -9,5 +9,6 @@
 - (NSString *)mineClassNameForRecord:(id)record;
 - (void)mineSubstitute:(id)object atReference:(id)reference;
 - (void)mineUseClass:(Class)cls atIndex:(NSUInteger)index plainInit:(BOOL)plain;
+- (void)mineUseCreator:(id (^)(NSCoder *))creator atIndex:(NSUInteger)index;
 - (id)mineDecodeReference:(id)reference;
 @end

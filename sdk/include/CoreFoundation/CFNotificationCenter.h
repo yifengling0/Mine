@@ -13,6 +13,7 @@ extern "C" {
 #endif
 CFTypeID CFNotificationCenterGetTypeID(void);
 CFNotificationCenterRef CFNotificationCenterGetLocalCenter(void);
+CFNotificationCenterRef CFNotificationCenterGetDarwinNotifyCenter(void);
 CFNotificationCenterRef CFNotificationCenterGetDistributedCenter(void);
 void CFNotificationCenterAddObserver(CFNotificationCenterRef,const void *,CFNotificationCallback,CFStringRef,const void *,CFNotificationSuspensionBehavior);
 void CFNotificationCenterRemoveObserver(CFNotificationCenterRef,const void *,CFNotificationName,const void *);

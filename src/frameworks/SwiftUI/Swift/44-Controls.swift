@@ -120,6 +120,7 @@ public struct Toggle<Label: View>: PrimitiveView {
         let label = Label._makeView(view: view[\.label], inputs: .init(context: inputs.context, path: inputs.path + "/label")).node
         let node = LayoutNode(.toggle({ isOn.wrappedValue }, { isOn.wrappedValue = $0 }), children: [label])
         node.controlTint = environment.tintColor
+        node.controlScale = environment.controlSize.scale
         node.enabled = environment.isEnabled
         node.focusTarget = FocusTarget(path: inputs.path, enabled: node.enabled, activate: { isOn.wrappedValue.toggle() })
         return .init(node)
@@ -245,6 +246,7 @@ public struct Slider<Label: View, ValueLabel: View>: PrimitiveView {
         let label = Label._makeView(view: view[\.label], inputs: .init(context: inputs.context, path: inputs.path + "/label")).node
         let node = LayoutNode(.slider(view.value.value.presentation), children: [label])
         node.enabled = inputs.context.environment.isEnabled
+        node.controlScale = inputs.context.environment.controlSize.scale
         return .init(node)
     }
 }
@@ -277,31 +279,73 @@ extension Slider where Label == EmptyView, ValueLabel == EmptyView {
     }
 }
 
-public struct ProgressView<Label: View>: PrimitiveView {
-    package var value: Double?
-    package var total: Double
-    package var label: Label
-    public init(value: Double? = nil, total: Double = 1, @ViewBuilder label: () -> Label) {
-        self.value = value
-        self.total = total
-        self.label = label()
+public struct ProgressView<Label: View, CurrentValueLabel: View>: PrimitiveView {
+    private let fraction: Double?
+    private let label: Label
+    private let currentValueLabel: CurrentValueLabel
+
+    private nonisolated init(fraction: Double?, label: Label, currentValueLabel: CurrentValueLabel) {
+        self.fraction = fraction
+        self.label = label
+        self.currentValueLabel = currentValueLabel
     }
-    public init() where Label == EmptyView {
-        self.init(value: nil, total: 1) { EmptyView() }
+
+    nonisolated public init<Value: BinaryFloatingPoint>(value: Value?, total: Value = 1,
+        @ViewBuilder label: () -> Label, @ViewBuilder currentValueLabel: () -> CurrentValueLabel) {
+        let fraction = value.flatMap { value -> Double? in
+            guard total.isFinite, total > 0, !value.isNaN else { return nil }
+            return Double(min(1, max(0, value / total)))
+        }
+        self.init(fraction: fraction, label: label(), currentValueLabel: currentValueLabel())
     }
-    public init(value: Double?, total: Double = 1) where Label == EmptyView {
+
+    nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+        let label = Label._makeView(view: view[\.label], inputs: .init(context: inputs.context,
+                                                                  path: inputs.path + "/label")).node
+        let currentValueLabel = CurrentValueLabel._makeView(view: view[\.currentValueLabel],
+            inputs: .init(context: inputs.context, path: inputs.path + "/value-label")).node
+        let environment = inputs.context.environment
+        let node = LayoutNode(.progress(view.value.value.fraction ?? -1, environment.layoutDirection),
+                              children: [label, currentValueLabel])
+        node.controlScale = environment.controlSize.scale
+        return .init(node)
+    }
+}
+
+extension ProgressView where CurrentValueLabel == EmptyView {
+    nonisolated public init() where Label == EmptyView { self.init { EmptyView() } }
+
+    nonisolated public init(@ViewBuilder label: () -> Label) {
+        self.init(fraction: nil, label: label(), currentValueLabel: EmptyView())
+    }
+
+    nonisolated public init<Value: BinaryFloatingPoint>(value: Value?, total: Value = 1,
+        @ViewBuilder label: () -> Label) {
+        self.init(value: value, total: total, label: label) { EmptyView() }
+    }
+}
+
+extension ProgressView where Label == EmptyView, CurrentValueLabel == EmptyView {
+    nonisolated public init<Value: BinaryFloatingPoint>(value: Value?, total: Value = 1) {
         self.init(value: value, total: total) { EmptyView() }
     }
-    nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
-        let progress = view.value.value
-        let fraction: Double
-        if let value = progress.value, progress.total > 0 {
-            fraction = min(1, max(0, value / progress.total))
-        } else {
-            fraction = -1
-        }
-        let label = Label._makeView(view: view[\.label], inputs: .init(context: inputs.context, path: inputs.path + "/label")).node
-        return .init(LayoutNode(.progress(fraction), children: [label]))
+}
+
+extension ProgressView where Label == Text, CurrentValueLabel == EmptyView {
+    nonisolated public init(_ titleKey: LocalizedStringKey) { self.init { Text(titleKey) } }
+
+    @_disfavoredOverload nonisolated public init<Title: StringProtocol>(_ title: Title) {
+        self.init { Text(title) }
+    }
+
+    nonisolated public init<Value: BinaryFloatingPoint>(_ titleKey: LocalizedStringKey,
+        value: Value?, total: Value = 1) {
+        self.init(value: value, total: total) { Text(titleKey) }
+    }
+
+    @_disfavoredOverload nonisolated public init<Title: StringProtocol, Value: BinaryFloatingPoint>(
+        _ title: Title, value: Value?, total: Value = 1) {
+        self.init(value: value, total: total) { Text(title) }
     }
 }
 
@@ -310,6 +354,12 @@ private struct LayoutWrap<Content: View>: PrimitiveView {
     var content: Content
     nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
         let value = view.value.value
+        let environment = inputs.context.environment
+        if case let .foreground(red, green, blue, alpha) = value.kind {
+            inputs.context.environment.foregroundColor = Color(red: red, green: green, blue: blue, opacity: alpha)
+            inputs.context.environment.secondaryForegroundColor = nil
+        }
+        defer { inputs.context.environment = environment }
         let child = Content._makeView(view: view[\.content],
                                       inputs: .init(context: inputs.context, path: inputs.path + "/wrap")).node
         return .init(LayoutNode(value.kind, children: [child]))

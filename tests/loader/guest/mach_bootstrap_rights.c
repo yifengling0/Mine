@@ -2,8 +2,12 @@
 #include <mach/mach.h>
 #include <mach/task.h>
 #include <servers/bootstrap.h>
+#include <sys/fileport.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
@@ -16,6 +20,11 @@ struct Packet {
 struct Small {
     mach_msg_header_t header;
     uint32_t payload;
+};
+struct FilePacket {
+    mach_msg_header_t header;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t file;
 };
 
 static mach_msg_return_t sendSmall(mach_port_t destination, unsigned right, int id, uint32_t payload) {
@@ -39,6 +48,45 @@ static int rightIs(mach_port_t name, mach_port_right_t right, mach_port_type_t t
     mach_port_urefs_t refs = 0;
     return mach_port_type(mach_task_self(), name, &actual) == KERN_SUCCESS && actual == type &&
            mach_port_get_refs(mach_task_self(), name, right, &refs) == KERN_SUCCESS && refs == 1;
+}
+
+static int receiveFile(mach_port_t destination, int id, char expected) {
+    struct FilePacket packet;
+    CHECK(!receive(destination, &packet.header, sizeof(packet), 0));
+    CHECK(packet.header.msgh_id == id && packet.body.msgh_descriptor_count == 1);
+    CHECK(packet.file.disposition == MACH_MSG_TYPE_MOVE_SEND &&
+          rightIs(packet.file.name, MACH_PORT_RIGHT_SEND, MACH_PORT_TYPE_SEND));
+    int fd = fileport_makefd(packet.file.name);
+    CHECK(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC));
+    mach_port_t name = packet.file.name;
+    mach_msg_destroy(&packet.header);
+    CHECK(fileport_makefd(name) == -1 && errno == EINVAL);
+    char value = 0;
+    CHECK(read(fd, &value, 1) == 1 && value == expected && !close(fd));
+    return 0;
+}
+
+static int exerciseFilePort(mach_port_t local, mach_port_t remote) {
+    int channel[2];
+    fileport_t port = FILEPORT_NULL;
+    CHECK(fileport_makeport(-1, &port) == -1 && errno == EBADF);
+    CHECK(!pipe(channel) && !fileport_makeport(channel[0], &port));
+    CHECK(write(channel[1], "abc", 3) == 3 && !close(channel[0]) && !close(channel[1]));
+    CHECK(!mach_port_insert_right(mach_task_self(), local, local, MACH_MSG_TYPE_MAKE_SEND));
+    struct FilePacket packet = {{MACH_MSGH_BITS_COMPLEX | MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
+                                 sizeof(packet), local, 0, 0, 32},
+                                {1}, {.name = port, .disposition = MACH_MSG_TYPE_COPY_SEND}};
+    CHECK(!mach_msg_send(&packet.header));
+    CHECK(!receiveFile(local, 32, 'a'));
+    packet.header.msgh_remote_port = remote;
+    packet.header.msgh_id = 33;
+    CHECK(!mach_msg_send(&packet.header));
+    CHECK(rightIs(port, MACH_PORT_RIGHT_SEND, MACH_PORT_TYPE_SEND));
+    packet.header.msgh_id = 34;
+    packet.file.disposition = MACH_MSG_TYPE_MOVE_SEND;
+    CHECK(!mach_msg_send(&packet.header));
+    CHECK(fileport_makefd(port) == -1 && errno == EINVAL);
+    return 0;
 }
 
 static int server(mach_port_t bootstrap, const char *name) {
@@ -96,6 +144,7 @@ static int server(mach_port_t bootstrap, const char *name) {
     mach_msg_destroy(&request.header);
     mach_port_type_t type;
     CHECK(mach_port_type(mach_task_self(), sender, &type) == KERN_INVALID_NAME);
+    CHECK(!receiveFile(service, 33, 'b') && !receiveFile(service, 34, 'c'));
     CHECK(!checkSmall(service, 99, 0));
     CHECK(!mach_port_destroy(mach_task_self(), service));
     return 0;
@@ -145,6 +194,7 @@ static int client(mach_port_t bootstrap, const char *name) {
     CHECK(!mach_port_destroy(task, inbox));
     CHECK(sendSmall(forwarded, MACH_MSG_TYPE_COPY_SEND, 24, 8) == MACH_SEND_INVALID_DEST);
     mach_msg_destroy(&response.header);
+    CHECK(!exerciseFilePort(reply, service));
     CHECK(!sendSmall(alternate, MACH_MSG_TYPE_MOVE_SEND, 99, 0));
     CHECK(!mach_port_deallocate(task, service));
     CHECK(!mach_port_destroy(task, reply));

@@ -358,3 +358,29 @@ char *strsep(char **next, const char *delimiters) {
     else *next = NULL;
     return field;
 }
+wchar_t *wcstok(wchar_t *text, const wchar_t *delimiters, wchar_t **next) {
+    if (!text) text = *next;
+    if (!text) return NULL;
+    text += wcsspn(text, delimiters);
+    if (!*text) {
+        *next = NULL;
+        return NULL;
+    }
+    wchar_t *end = text + wcscspn(text, delimiters);
+    if (*end) {
+        *end = 0;
+        *next = end + 1;
+    } else {
+        *next = NULL;
+    }
+    return text;
+}
+int wcswidth(const wchar_t *text, size_t n) {
+    int total = 0;
+    for (size_t i = 0; i < n && text[i]; ++i) {
+        int w = wcwidth(text[i]);
+        if (w < 0) return -1;
+        total += w;
+    }
+    return total;
+}

@@ -9,6 +9,7 @@ extern unsigned int mine_host_if_nametoindex(const char *);
 extern char *mine_host_if_indextoname(unsigned int, char *);
 extern int mine_host_inet_pton(int, const char *, void *);
 extern in_addr_t mine_host_inet_addr(const char *);
+extern int mine_host_inet_aton(const char *, struct in_addr *);
 struct if_nameindex *if_nameindex(void) {return mine_host_if_nameindex();}
 void if_freenameindex(struct if_nameindex *p) {mine_host_if_freenameindex(p);}
 unsigned int if_nametoindex(const char *name) {return mine_host_if_nametoindex(name);}
@@ -17,6 +18,7 @@ char *if_indextoname(unsigned int index, char *name) {
 }
 int inet_pton(int family,const char *text,void *address) {return mine_host_inet_pton(family,text,address);}
 in_addr_t inet_addr(const char *text) {return mine_host_inet_addr(text);}
+int inet_aton(const char *text, struct in_addr *address) { return mine_host_inet_aton(text, address); }
 const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
 const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 char *inet_ntoa(struct in_addr address) {

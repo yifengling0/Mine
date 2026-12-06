@@ -12,6 +12,7 @@ typedef int (*copyfile_callback_t)(int, int, copyfile_state_t, const char *, con
 #define COPYFILE_SECURITY (COPYFILE_STAT | COPYFILE_ACL)
 #define COPYFILE_METADATA (COPYFILE_SECURITY | COPYFILE_XATTR)
 #define COPYFILE_ALL (COPYFILE_METADATA | COPYFILE_DATA)
+#define COPYFILE_CHECK (1U << 16)
 #define COPYFILE_EXCL (1U << 17)
 #define COPYFILE_NOFOLLOW_SRC (1U << 18)
 #define COPYFILE_NOFOLLOW_DST (1U << 19)

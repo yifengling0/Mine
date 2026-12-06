@@ -20,6 +20,8 @@ enum {
 @property(readonly,copy) NSDictionary *userInfo;
 @end
 @interface NSView (MineTrackingAreas)
+- (NSTrackingRectTag)addTrackingRect:(NSRect)rect owner:(id)owner userData:(void *)data assumeInside:(BOOL)inside;
+- (void)removeTrackingRect:(NSTrackingRectTag)tag;
 - (void)addTrackingArea:(NSTrackingArea *)area;
 - (void)removeTrackingArea:(NSTrackingArea *)area;
 @property(readonly,copy) NSArray<NSTrackingArea *> *trackingAreas;

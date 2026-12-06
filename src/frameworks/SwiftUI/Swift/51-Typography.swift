@@ -48,6 +48,7 @@ public struct Font: Hashable, Sendable {
     package var name: String?
     package var tabularDigits = false
     package var scalingStyle: TextStyle?
+    package var italicTrait: Bool?
 
     public static func system(size: CGFloat, weight: Weight? = nil, design: Design? = nil) -> Self {
         Self(size: size.isFinite && size > 0 ? Double(size) : 13, weight: weight,
@@ -108,6 +109,20 @@ public struct Font: Hashable, Sendable {
         return result
     }
 
+    public func italic() -> Self { italic(true) }
+
+    public func italic(_ isActive: Bool) -> Self {
+        var font = self
+        font.italicTrait = isActive
+        return font
+    }
+
+    public func bold() -> Self { bold(true) }
+
+    public func bold(_ isActive: Bool) -> Self {
+        weight(isActive ? .bold : .regular)
+    }
+
     package func platformFont() -> NSFont {
         let designIndex: Int32 = switch design {
         case .default: 0
@@ -115,11 +130,12 @@ public struct Font: Hashable, Sendable {
         case .rounded: 2
         case .monospaced: 3
         }
+        let italic: Int32 = italicTrait.map { $0 ? 1 : 0 } ?? -1
         let value: UnsafeMutableRawPointer? = if let name {
             name.withCString { mine_hosting_font($0, size, weight?.value ?? 0, designIndex,
-                                                 tabularDigits ? 1 : 0) }
+                                                 tabularDigits ? 1 : 0, italic) }
         } else {
-            mine_hosting_font(nil, size, weight?.value ?? 0, designIndex, tabularDigits ? 1 : 0)
+            mine_hosting_font(nil, size, weight?.value ?? 0, designIndex, tabularDigits ? 1 : 0, italic)
         }
         return value.map { Unmanaged<NSFont>.fromOpaque($0).takeRetainedValue() }
             ?? NSFont.systemFont(ofSize: CGFloat(size))
@@ -184,7 +200,6 @@ extension Color: ShapeStyle {}
 extension Never: ShapeStyle {}
 
 package func resolveStyle<S: ShapeStyle>(_ style: S, in environment: EnvironmentValues) -> Color? {
-    if style is ForegroundStyle { return environment.foregroundColor ?? .primary }
     return shapePaint(style, in: environment).color
 }
 
@@ -198,16 +213,46 @@ package func resolveStyle<S: ShapeStyle>(_ style: S, in environment: Environment
 
 extension AttributeScopes {
     public struct SwiftUIAttributes: AttributeScope {
-        public enum ForegroundColorAttribute: AttributedStringKey {
+        @frozen public enum ForegroundColorAttribute: AttributedStringKey {
             public typealias Value = Color
             public static let name = "SwiftUI.ForegroundColor"
         }
-        public enum FontAttribute: AttributedStringKey {
+        @frozen public enum FontAttribute: AttributedStringKey {
             public typealias Value = SwiftUI.Font
             public static let name = "SwiftUI.Font"
         }
-        public let foregroundColor: ForegroundColorAttribute
+        @frozen public enum BackgroundColorAttribute: AttributedStringKey {
+            public typealias Value = Color
+            public static let name = "SwiftUI.BackgroundColor"
+        }
+        @frozen public enum StrikethroughStyleAttribute: AttributedStringKey {
+            public typealias Value = Text.LineStyle
+            public static let name = "SwiftUI.StrikethroughStyle"
+        }
+        @frozen public enum UnderlineStyleAttribute: AttributedStringKey {
+            public typealias Value = Text.LineStyle
+            public static let name = "SwiftUI.UnderlineStyle"
+        }
+        @frozen public enum KerningAttribute: CodableAttributedStringKey {
+            public typealias Value = CGFloat
+            public static let name = "SwiftUI.Kerning"
+        }
+        @frozen public enum TrackingAttribute: CodableAttributedStringKey {
+            public typealias Value = CGFloat
+            public static let name = "SwiftUI.Tracking"
+        }
+        @frozen public enum BaselineOffsetAttribute: CodableAttributedStringKey {
+            public typealias Value = CGFloat
+            public static let name = "SwiftUI.BaselineOffset"
+        }
         public let font: FontAttribute
+        public let foregroundColor: ForegroundColorAttribute
+        public let backgroundColor: BackgroundColorAttribute
+        public let strikethroughStyle: StrikethroughStyleAttribute
+        public let underlineStyle: UnderlineStyleAttribute
+        public let kern: KerningAttribute
+        public let tracking: TrackingAttribute
+        public let baselineOffset: BaselineOffsetAttribute
         public let foundation: FoundationAttributes
     }
     public var swiftUI: SwiftUIAttributes.Type { SwiftUIAttributes.self }
@@ -225,7 +270,18 @@ private enum SecondaryForegroundColorKey: EnvironmentKey { static let defaultVal
 private enum TextAlignmentKey: EnvironmentKey { static let defaultValue = TextAlignment.leading }
 private enum TextCaseKey: EnvironmentKey { static let defaultValue: Text.Case? = nil }
 private enum TextTruncationKey: EnvironmentKey { static let defaultValue = Text.TruncationMode.tail }
-private enum TextLineLimitKey: EnvironmentKey { static let defaultValue: Int? = nil }
+struct TextLineBounds {
+    var minimum: Int = 0
+    var maximum: Int?
+
+    func reservedHeight(singleLine: CGFloat, lineHeight: CGFloat, spacing: CGFloat = 0) -> CGFloat {
+        guard minimum > 0 else { return 0 }
+        let gap = spacing.isFinite ? max(0, spacing) : 0
+        return singleLine + CGFloat(minimum - 1) * (lineHeight + gap)
+    }
+}
+
+private enum TextLineLimitKey: EnvironmentKey { static let defaultValue = TextLineBounds() }
 private enum TextLineSpacingKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
 private enum MinimumScaleFactorKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
 private enum MonospacedDigitsKey: EnvironmentKey { static let defaultValue = false }
@@ -256,6 +312,10 @@ extension EnvironmentValues {
         set { self[TextTruncationKey.self] = newValue }
     }
     public var lineLimit: Int? {
+        get { textLineBounds.maximum }
+        set { textLineBounds = TextLineBounds(maximum: newValue) }
+    }
+    var textLineBounds: TextLineBounds {
         get { self[TextLineLimitKey.self] }
         set { self[TextLineLimitKey.self] = newValue }
     }
@@ -284,6 +344,26 @@ extension View {
     public func textCase(_ textCase: Text.Case?) -> some View { environment(\.textCase, textCase) }
     public func truncationMode(_ mode: Text.TruncationMode) -> some View { environment(\.truncationMode, mode) }
     public func lineLimit(_ number: Int?) -> some View { environment(\.lineLimit, number) }
+    @available(macOS 13.0, *)
+    nonisolated public func lineLimit(_ limit: PartialRangeFrom<Int>) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.textLineBounds,
+            value: TextLineBounds(minimum: limit.lowerBound)))
+    }
+    @available(macOS 13.0, *)
+    nonisolated public func lineLimit(_ limit: PartialRangeThrough<Int>) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.textLineBounds,
+            value: TextLineBounds(maximum: limit.upperBound)))
+    }
+    @available(macOS 13.0, *)
+    nonisolated public func lineLimit(_ limit: ClosedRange<Int>) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.textLineBounds,
+            value: TextLineBounds(minimum: limit.lowerBound, maximum: limit.upperBound)))
+    }
+    @available(macOS 13.0, *)
+    nonisolated public func lineLimit(_ limit: Int, reservesSpace: Bool) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.textLineBounds,
+            value: TextLineBounds(minimum: reservesSpace ? limit : 0, maximum: limit)))
+    }
     public func lineSpacing(_ amount: CGFloat) -> some View { environment(\.lineSpacing, amount) }
     public func minimumScaleFactor(_ factor: CGFloat) -> some View { environment(\.minimumScaleFactor, factor) }
     public func monospacedDigit() -> some View { environment(\.monospacedDigits, true) }
@@ -350,11 +430,169 @@ private func withForeground<T>(_ primary: Color?, _ secondary: Color?, in contex
     return body()
 }
 
+extension Text {
+    public struct Scale: Sendable, Hashable {
+        fileprivate let factor: Double
+        public static let `default` = Self(factor: 1)
+        public static let secondary = Self(factor: 0.85)
+    }
+
+    nonisolated public func bold() -> Text { bold(true) }
+    nonisolated public func italic() -> Text { italic(true) }
+
+    nonisolated public func bold(_ isActive: Bool) -> Text { formatted(.bold(isActive)) }
+    nonisolated public func italic(_ isActive: Bool) -> Text { formatted(.italic(isActive)) }
+    nonisolated public func kerning(_ kerning: CGFloat) -> Text { formatted(.kerning(kerning)) }
+    nonisolated public func tracking(_ tracking: CGFloat) -> Text { formatted(.tracking(tracking)) }
+    nonisolated public func baselineOffset(_ baselineOffset: CGFloat) -> Text { formatted(.baseline(baselineOffset)) }
+
+    public func textScale(_ scale: Scale, isEnabled: Bool = true) -> Text {
+        isEnabled ? formatted(.scale(scale)) : self
+    }
+
+    private func formatted(_ formatting: TextFormatting) -> Text {
+        var result = self
+        result.modifiers.append(.formatting(formatting))
+        return result
+    }
+
+    public struct LineStyle: Hashable, Sendable {
+        public struct Pattern: Sendable {
+            fileprivate let appKitStyle: UInt32
+
+            public static let solid = Self(appKitStyle: 0x001)
+            public static let dot = Self(appKitStyle: 0x101)
+            public static let dash = Self(appKitStyle: 0x201)
+            public static let dashDot = Self(appKitStyle: 0x301)
+            public static let dashDotDot = Self(appKitStyle: 0x401)
+        }
+
+        fileprivate let pattern: Pattern
+        fileprivate let color: Color?
+        public static let single = Self()
+
+        public init(pattern: Pattern = .solid, color: Color? = nil) {
+            self.pattern = pattern
+            self.color = color
+        }
+
+        public static func == (a: Self, b: Self) -> Bool {
+            a.pattern.appKitStyle == b.pattern.appKitStyle && a.color == b.color
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(pattern.appKitStyle)
+            hasher.combine(color)
+        }
+    }
+
+    nonisolated public func underline(_ isActive: Bool = true, color: Color? = nil) -> Text {
+        underline(isActive, pattern: .solid, color: color)
+    }
+
+    nonisolated public func underline(_ isActive: Bool = true, pattern: LineStyle.Pattern, color: Color? = nil) -> Text {
+        var result = self
+        result.modifiers.append(.underline(isActive ? .init(pattern: pattern, color: color) : nil))
+        return result
+    }
+
+    nonisolated public func strikethrough(_ isActive: Bool = true, color: Color? = nil) -> Text {
+        strikethrough(isActive, pattern: .solid, color: color)
+    }
+
+    nonisolated public func strikethrough(_ isActive: Bool = true, pattern: LineStyle.Pattern, color: Color? = nil) -> Text {
+        var result = self
+        result.modifiers.append(.strikethrough(isActive ? .init(pattern: pattern, color: color) : nil))
+        return result
+    }
+}
+
+@usableFromInline package enum TextFormatting: Equatable, Sendable {
+    case bold(Bool), italic(Bool), kerning(CGFloat), tracking(CGFloat), baseline(CGFloat), scale(Text.Scale)
+}
+
+private enum TextFormattingKey: EnvironmentKey { static let defaultValue: [TextFormatting] = [] }
+
+extension EnvironmentValues {
+    fileprivate var textFormatting: [TextFormatting] {
+        get { self[TextFormattingKey.self] }
+        set { self[TextFormattingKey.self] = newValue }
+    }
+}
+
+package enum TextDecoration: Sendable {
+    case inherited
+    case setting(Text.LineStyle?)
+
+    func resolve(_ style: Text.LineStyle?) -> Text.LineStyle? {
+        switch self {
+        case .inherited: style
+        case let .setting(value): value
+        }
+    }
+}
+
+private enum TextUnderlineKey: EnvironmentKey { static let defaultValue = TextDecoration.inherited }
+private enum TextStrikethroughKey: EnvironmentKey { static let defaultValue = TextDecoration.inherited }
+
+extension EnvironmentValues {
+    package var textUnderline: TextDecoration {
+        get { self[TextUnderlineKey.self] }
+        set { self[TextUnderlineKey.self] = newValue }
+    }
+    package var textStrikethrough: TextDecoration {
+        get { self[TextStrikethroughKey.self] }
+        set { self[TextStrikethroughKey.self] = newValue }
+    }
+}
+
+extension View {
+    nonisolated public func bold(_ isActive: Bool = true) -> some View { textFormatting(.bold(isActive)) }
+    nonisolated public func italic(_ isActive: Bool = true) -> some View { textFormatting(.italic(isActive)) }
+    nonisolated public func kerning(_ kerning: CGFloat) -> some View { textFormatting(.kerning(kerning)) }
+    nonisolated public func tracking(_ tracking: CGFloat) -> some View { textFormatting(.tracking(tracking)) }
+    nonisolated public func baselineOffset(_ baselineOffset: CGFloat) -> some View {
+        textFormatting(.baseline(baselineOffset))
+    }
+    nonisolated public func textScale(_ scale: Text.Scale, isEnabled: Bool = true) -> some View {
+        transformEnvironment(\.textFormatting) { if isEnabled { $0.append(.scale(scale)) } }
+    }
+
+    private nonisolated func textFormatting(_ formatting: TextFormatting) -> some View {
+        transformEnvironment(\.textFormatting) { $0.append(formatting) }
+    }
+
+    nonisolated public func underline(_ isActive: Bool = true, pattern: Text.LineStyle.Pattern = .solid,
+                                      color: Color? = nil) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.textUnderline,
+            value: .setting(isActive ? .init(pattern: pattern, color: color) : nil)))
+    }
+
+    nonisolated public func strikethrough(_ isActive: Bool = true, pattern: Text.LineStyle.Pattern = .solid,
+                                          color: Color? = nil) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.textStrikethrough,
+            value: .setting(isActive ? .init(pattern: pattern, color: color) : nil)))
+    }
+}
+
 package struct TextRun: Equatable {
     let string: String
     let font: Font?
     let color: Color?
+    var background: Color? = nil
+    var underline: Text.LineStyle? = nil
+    var strikethrough: Text.LineStyle? = nil
+    var kerning: CGFloat? = nil
+    var tracking: CGFloat? = nil
+    var baselineOffset: CGFloat = 0
     var modifiers: [Text.Modifier] = []
+}
+
+private extension MineHostingTextColor {
+    init(_ color: Color?) {
+        self.init(red: color?.red ?? 0, green: color?.green ?? 0, blue: color?.blue ?? 0,
+                  alpha: color?.opacity ?? 1, isSet: color == nil ? 0 : 1)
+    }
 }
 
 package final class TextPresentation {
@@ -363,16 +601,21 @@ package final class TextPresentation {
     let defaultFont: NSFont
     let settings: MineHostingTextLayout
     private let minimumScale: Double
+    private let reservedHeight: CGFloat
     private var previousWidth: Double?
     private var lines: AnyObject?
     private var layoutScale = 1.0
     private var idealWidth: Double?
 
-    init(runs: [TextRun], font: Font, color: Color?, environment: EnvironmentValues) {
+    init(runs: [TextRun], font: Font, color: Color?, environment: EnvironmentValues,
+         formatting: [Text.Modifier]) {
         let baseFont = font.scaled(in: environment).platformFont()
         defaultFont = baseFont
         minimumScale = Double(environment.minimumScaleFactor)
         let lineLimit = environment.lineLimit.map { max(1, $0) } ?? 0
+        let baseHeight = ceil(baseFont.ascender - baseFont.descender + baseFont.leading)
+        reservedHeight = environment.textLineBounds.reservedHeight(singleLine: baseHeight,
+            lineHeight: baseHeight, spacing: environment.lineSpacing)
         let truncation: Int32 = switch environment.truncationMode {
         case .head: 0
         case .middle: 1
@@ -387,6 +630,7 @@ package final class TextPresentation {
                          truncation: truncation, alignment: alignment)
         let content = NSMutableAttributedString(string: "")!
         attributed = content
+        let inherited = environment.textFormatting.map(Text.Modifier.formatting)
         var combined = ""
         for run in runs {
             let text: String = switch environment.textCase {
@@ -397,7 +641,13 @@ package final class TextPresentation {
             combined += text
             var segment = run.font ?? font
             var ink = run.color ?? color
-            for modifier in run.modifiers {
+            var underline = environment.textUnderline.resolve(run.underline)
+            var strikethrough = environment.textStrikethrough.resolve(run.strikethrough)
+            var kerning = run.kerning
+            var tracking = run.tracking
+            var baseline = run.baselineOffset
+            var scale = Text.Scale.default
+            for modifier in inherited + run.modifiers + formatting {
                 switch modifier {
                 case .pointSize(let size): segment.size = size
                 case .font(let other): segment = other ?? font
@@ -405,15 +655,28 @@ package final class TextPresentation {
                 case .foregroundColor(let value): ink = value ?? color
                 case .foregroundStyle(let style): ink = style.color(environment) ?? ink
                 case .monospacedDigit: segment = segment.monospacedDigit()
+                case .underline(let value): underline = value
+                case .strikethrough(let value): strikethrough = value
+                case .formatting(.bold(let enabled)): segment = segment.bold(enabled)
+                case .formatting(.italic(let enabled)): segment = segment.italic(enabled)
+                case .formatting(.kerning(let value)): kerning = value
+                case .formatting(.tracking(let value)): tracking = value
+                case .formatting(.baseline(let value)): baseline = value
+                case .formatting(.scale(let value)): scale = value
                 case .accessibilityLabel: break
                 }
             }
+            segment.size *= scale.factor
             let native = segment == font ? baseFont : segment.scaled(in: environment).platformFont()
+            var style = MineHostingTextRunStyle(
+                foreground: .init(ink), background: .init(run.background),
+                underlineColor: .init(underline?.color), strikethroughColor: .init(strikethrough?.color),
+                underline: underline?.pattern.appKitStyle ?? 0, strikethrough: strikethrough?.pattern.appKitStyle ?? 0,
+                spacing: Double(tracking ?? kerning ?? 0), baselineOffset: Double(baseline))
             text.withCString {
                 let destination = Unmanaged.passUnretained(content).toOpaque()
                 let nativeFont = Unmanaged.passUnretained(native).toOpaque()
-                mine_hosting_append_text(destination, $0, text.utf8.count, nativeFont,
-                    ink?.red ?? -1, ink?.green ?? -1, ink?.blue ?? -1, ink?.opacity ?? 1)
+                mine_hosting_append_text(destination, $0, text.utf8.count, nativeFont, &style)
             }
         }
         string = combined
@@ -445,7 +708,7 @@ package final class TextPresentation {
     func measure(_ width: CGFloat?) -> CGSize {
         var resultWidth = 0.0, resultHeight = 0.0
         mine_hosting_text_layout_size(layout(width.map(Double.init) ?? -1), &resultWidth, &resultHeight)
-        return CGSize(width: resultWidth * layoutScale, height: resultHeight * layoutScale)
+        return CGSize(width: resultWidth * layoutScale, height: max(reservedHeight, resultHeight * layoutScale))
     }
 
     func baselines() -> (CGFloat, CGFloat) {
@@ -474,8 +737,11 @@ package final class TextPresentation {
 extension Text {
     public init(_ attributedContent: AttributedString) {
         let runs = attributedContent.runs.map { run in
-            TextRun(string: String(attributedContent[run.range].characters), font: run.font,
-                    color: run.foregroundColor)
+            let style = run.swiftUI
+            return TextRun(string: String(attributedContent[run.range].characters), font: style.font,
+                color: style.foregroundColor, background: style.backgroundColor,
+                underline: style.underlineStyle, strikethrough: style.strikethroughStyle,
+                kerning: style.kern, tracking: style.tracking, baselineOffset: style.baselineOffset ?? 0)
         }
         storage = .anyTextStorage(AnyTextStorage(runs: runs))
     }

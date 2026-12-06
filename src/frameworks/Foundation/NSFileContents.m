@@ -208,10 +208,11 @@ static void encodingError(NSError **e, NSString *p, BOOL writing) {
                      usedEncoding:(NSStringEncoding *)used
                             error:(NSError **)e {
     const uint8_t *b = d.bytes;
-    NSStringEncoding enc =
-        d.length >= 2 && ((b[0] == 0xfe && b[1] == 0xff) || (b[0] == 0xff && b[1] == 0xfe))
-            ? NSUTF16StringEncoding
-            : NSUTF8StringEncoding;
+    NSStringEncoding enc = NSUTF8StringEncoding;
+    if (d.length >= 4 && (!memcmp(b, "\x00\x00\xfe\xff", 4) || !memcmp(b, "\xff\xfe\x00\x00", 4)))
+        enc = 0x8c000100u; // NSUTF32StringEncoding
+    else if (d.length >= 2 && (!memcmp(b, "\xfe\xff", 2) || !memcmp(b, "\xff\xfe", 2)))
+        enc = NSUTF16StringEncoding;
     self = [self mineInitWithFileData:d path:p encoding:enc error:e];
     if (self && used)
         *used = enc;

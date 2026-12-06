@@ -191,9 +191,14 @@ static NSString *iconPixels(NSImage *image,int side) {
 - (instancetype)initWithOwner:(NSStatusItem *)owner item:(NSMenuItem *)item title:(NSString *)title {
     if((self=[super init])) {
         _owner=owner;_item=[item retain];_view=[item.view retain];
-        _oldFrame=_view.frame;_oldBounds=_view.bounds;_oldParent=[_view.superview retain];
-        _oldIndex=[_oldParent.subviews indexOfObjectIdenticalTo:_view];
-        if(!_oldParent && _view.window.contentView==_view)_oldRoot=[_view.window retain];
+        _oldFrame=_view.frame;_oldBounds=_view.bounds;
+        NSWindow *window = _view.window;
+        if (window.contentView == _view) {
+            _oldRoot = [window retain];
+        } else {
+            _oldParent = [_view.superview retain];
+            _oldIndex = [_oldParent.subviews indexOfObjectIdenticalTo:_view];
+        }
         @try {
             _window=[[MineStatusViewPanel alloc] initWithContentRect:NSMakeRect(0,0,NSWidth(_oldFrame),NSHeight(_oldFrame))
                 styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:YES];

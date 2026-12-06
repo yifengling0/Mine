@@ -4,13 +4,21 @@
 #include <CoreGraphics/CGDataProvider.h>
 #include <limits.h>
 
+#import <ImageIO/CGImageProperties.h>
+
 NSString *const NSImageCompressionFactor=@"NSImageCompressionFactor";
+NSString *const NSImageCurrentFrame = @"NSImageCurrentFrame";
+NSString *const NSImageCurrentFrameDuration = @"NSImageCurrentFrameDuration";
+NSString *const NSImageFrameCount = @"NSImageFrameCount";
+NSString *const NSImageLoopCount = @"NSImageLoopCount";
 NSString *const NSImageColorSyncProfileData=@"NSImageColorSyncProfileData";
 @interface NSImage (MineBitmapRepresentation)
 - (NSGraphicsContext *)mineBitmapAtWidth:(int)width height:(int)height;
 @end
 @interface NSBitmapImageRep ()
 - (instancetype)initWithMineImage:(NSImage *)image raster:(NSSize)raster;
+- (BOOL)mineHasVisiblePixelsFromColumn:(NSInteger)left toColumn:(NSInteger)right
+                              fromRow:(NSInteger)top toRow:(NSInteger)bottom;
 @end
 
 static unsigned char sample8(const unsigned char *row, size_t bit, unsigned bits, NSBitmapFormat format) {
@@ -81,6 +89,8 @@ static NSData *tiffRepresentation(CGImageRef image) {
     NSBitmapFormat _format;
     NSSize _logical;
     CGImageRef _sourceImage;
+    CGImageSourceRef _animation;
+    NSUInteger _currentFrame;
     NSColorSpace *_colorSpace;
     NSMutableDictionary *_properties;
 }
@@ -108,9 +118,10 @@ static NSData *tiffRepresentation(CGImageRef image) {
     CGImageSourceRef source=CGImageSourceCreateWithData((CFDataRef)data,NULL);
     if (source) {
         CGImageRef decoded=CGImageSourceCreateImageAtIndex(source,0,NULL);
-        CFRelease(source);
         self=[self initWithCGImage:decoded];
         CGImageRelease(decoded);
+        if (self && CGImageSourceGetCount(source) > 1) _animation = source;
+        else CFRelease(source);
         return self;
     }
     NSImage *image=[[NSImage alloc]initWithData:data];
@@ -181,6 +192,34 @@ static NSData *tiffRepresentation(CGImageRef image) {
     return self;
 }
 - (NSInteger)numberOfPlanes { return _planar ? _samples : 1; }
+- (id)copyWithZone:(NSZone *)zone {
+    NSBitmapImageRep *copy;
+    if (_sourceImage && !_planes[0]) {
+        copy=[[[self class] allocWithZone:zone] initWithCGImage:_sourceImage];
+    } else {
+        if (!self.bitmapData) return nil;
+        copy=[[[self class] allocWithZone:zone] initWithBitmapDataPlanes:NULL
+            pixelsWide:_pixelWidth pixelsHigh:_pixelHeight bitsPerSample:_bits samplesPerPixel:_samples
+            hasAlpha:_alpha isPlanar:_planar colorSpaceName:(_gray ? NSDeviceWhiteColorSpace : NSDeviceRGBColorSpace)
+            bitmapFormat:_format bytesPerRow:_row bitsPerPixel:_pixelBits];
+        if (copy) {
+            for (NSInteger i=0;i<self.numberOfPlanes;++i)
+                memcpy(copy->_planes[i],_planes[i],self.bytesPerPlane);
+        }
+    }
+    if (copy) {
+        copy->_logical=_logical;
+        [copy->_colorSpace release];
+        copy->_colorSpace=[_colorSpace retain];
+        [copy->_properties release];
+        copy->_properties=[_properties mutableCopy];
+        if (_animation) {
+            copy->_animation = (CGImageSourceRef)CFRetain(_animation);
+            copy->_currentFrame = _currentFrame;
+        }
+    }
+    return copy;
+}
 - (NSInteger)bytesPerRow { return _row; }
 - (NSInteger)bytesPerPlane { return _row*_pixelHeight; }
 - (NSInteger)bitsPerPixel { return _pixelBits; }
@@ -194,10 +233,39 @@ static NSData *tiffRepresentation(CGImageRef image) {
 - (NSColorSpace *)colorSpace { return _colorSpace ?: NSColorSpace.sRGBColorSpace; }
 - (id)valueForProperty:(NSString *)property {
     if ([property isEqual:NSImageColorSyncProfileData]) return self.colorSpace.ICCProfileData;
+    if (_animation) {
+        if ([property isEqual:NSImageFrameCount]) return @(CGImageSourceGetCount(_animation));
+        if ([property isEqual:NSImageCurrentFrame]) return @(_currentFrame);
+        if ([property isEqual:NSImageCurrentFrameDuration] || [property isEqual:NSImageLoopCount]) {
+            BOOL duration = [property isEqual:NSImageCurrentFrameDuration];
+            NSDictionary *properties = (NSDictionary *)(duration ?
+                CGImageSourceCopyPropertiesAtIndex(_animation, _currentFrame, NULL) :
+                CGImageSourceCopyProperties(_animation, NULL));
+            NSDictionary *gif = properties[(id)kCGImagePropertyGIFDictionary];
+            id value = gif[(id)(duration ? kCGImagePropertyGIFDelayTime : kCGImagePropertyGIFLoopCount)];
+            [value retain];
+            [properties release];
+            return [value autorelease];
+        }
+    }
     return [_properties objectForKey:property];
 }
 - (void)setProperty:(NSString *)property withValue:(id)value {
     if (![property isKindOfClass:NSString.class]) return;
+    if (_animation && [property isEqual:NSImageCurrentFrame]) {
+        if (![value isKindOfClass:NSNumber.class]) return;
+        NSUInteger index = [value unsignedIntegerValue];
+        if (index == _currentFrame || index >= CGImageSourceGetCount(_animation)) return;
+        CGImageRef image = CGImageSourceCreateImageAtIndex(_animation, index, NULL);
+        if (!image) return;
+        if (_owns) for (NSInteger plane = 0; plane < self.numberOfPlanes; ++plane) free(_planes[plane]);
+        memset(_planes, 0, sizeof(_planes));
+        _owns = NO;
+        CGImageRelease(_sourceImage);
+        _sourceImage = image;
+        _currentFrame = index;
+        return;
+    }
     if ([property isEqual:NSImageColorSyncProfileData]) {
         NSColorSpace *space=value ? [[NSColorSpace alloc] initWithICCProfileData:value] : nil;
         if (value && (!space || space.numberOfColorComponents!=(_gray?1:3))) { [space release];return; }
@@ -243,6 +311,24 @@ static NSData *tiffRepresentation(CGImageRef image) {
     if (!out) return;
     (void)self.bitmapData;
     for (NSInteger p=0;p<self.numberOfPlanes;++p) out[p]=_planes[p];
+}
+- (BOOL)mineHasVisiblePixelsFromColumn:(NSInteger)left toColumn:(NSInteger)right
+                              fromRow:(NSInteger)top toRow:(NSInteger)bottom {
+    if (!self.bitmapData) return NO;
+    if (!_alpha) return YES;
+    NSInteger alpha = (_format & NSBitmapFormatAlphaFirst) ? 0 : _samples - 1;
+    const unsigned char *plane = _planes[_planar ? alpha : 0];
+    BOOL reverseWord = !_planar && _bits == 8 && _pixelBits == 32 &&
+                       (_format & NSBitmapFormatThirtyTwoBitLittleEndian);
+    NSInteger alphaOffset = _planar ? 0 : (reverseWord ? 3 - alpha : alpha) * _bits;
+    for (NSInteger y = top; y < bottom; ++y) {
+        const unsigned char *row = plane + y * _row;
+        for (NSInteger x = left; x < right; ++x) {
+            if (sample8(row, x * _pixelBits + alphaOffset, _bits, _format))
+                return YES;
+        }
+    }
+    return NO;
 }
 - (CGImageRef)CGImage {
     if (_sourceImage && !_planes[0]) return (CGImageRef)[(id)CGImageRetain(_sourceImage) autorelease];
@@ -305,6 +391,7 @@ static NSData *tiffRepresentation(CGImageRef image) {
 - (void)dealloc {
     if (_owns) for (NSInteger i=0;i<self.numberOfPlanes;++i) free(_planes[i]);
     CGImageRelease(_sourceImage);
+    if (_animation) CFRelease(_animation);
     [_colorSpace release];
     [_properties release];
     [super dealloc];

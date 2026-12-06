@@ -13,11 +13,13 @@ CGFontRef CGFontCreateWithDataProvider(CGDataProviderRef);
 CGFontRef CGFontCreateWithFontName(CFStringRef);
 CFTypeID CGFontGetTypeID(void);
 int CGFontGetAscent(CGFontRef);
+int CGFontGetUnitsPerEm(CGFontRef);
 int CGFontGetDescent(CGFontRef);
 CGFontRef CGFontRetain(CGFontRef);
 void CGFontRelease(CGFontRef);
 CFStringRef CGFontCopyPostScriptName(CGFontRef);
 CFStringRef CGFontCopyGlyphNameForGlyph(CGFontRef,CGGlyph);
+CGGlyph CGFontGetGlyphWithGlyphName(CGFontRef,CFStringRef);
 CFDataRef CGFontCopyTableForTag(CGFontRef,CGFontTableTag);
 #ifdef __cplusplus
 }

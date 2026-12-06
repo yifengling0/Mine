@@ -2,6 +2,7 @@
 #import "../Foundation/FoundationPrivate.h"
 #import "MineTextEditing.h"
 #import "MineTextLineBreaks.h"
+#import "MineTextContent.h"
 #import <AppKit/AppKit.h>
 #include <math.h>
 @interface NSObject (MineTextViewCompletionDelegate)
@@ -11,6 +12,9 @@
 NSNotificationName const NSTextDidBeginEditingNotification = @"NSTextDidBeginEditingNotification",
                          NSTextDidChangeNotification = @"NSTextDidChangeNotification",
                          NSTextDidEndEditingNotification = @"NSTextDidEndEditingNotification";
+NSNotificationName const NSTextViewDidChangeSelectionNotification = @"NSTextViewDidChangeSelectionNotification";
+NSNotificationName const NSTextViewWillSwitchToNSLayoutManagerNotification = @"NSTextViewWillSwitchToNSLayoutManagerNotification";
+NSNotificationName const NSTextViewDidSwitchToNSLayoutManagerNotification = @"NSTextViewDidSwitchToNSLayoutManagerNotification";
 @interface NSText () {
   @protected
     NSTextStorage *_storage;
@@ -18,6 +22,7 @@ NSNotificationName const NSTextDidBeginEditingNotification = @"NSTextDidBeginEdi
     __weak id _textDelegate;
 }
 - (NSDictionary *)mineTextAttributes;
+- (void)mineSelectionDidChange;
 @end
 @implementation NSText
 - (instancetype)initWithFrame:(NSRect)f {
@@ -28,7 +33,7 @@ NSNotificationName const NSTextDidBeginEditingNotification = @"NSTextDidBeginEdi
         _backgroundColor = [NSColor.whiteColor retain];
         _editable = _selectable = _richText = _drawsBackground = YES;
         _verticallyResizable = YES;
-        _maxSize = f.size;
+        _maxSize = NSMakeSize(1e7, 1e7);
     }
     return self;
 }
@@ -59,9 +64,12 @@ NSNotificationName const NSTextDidBeginEditingNotification = @"NSTextDidBeginEdi
 }
 - (void)setSelectedRange:(NSRange)r {
     mineCheckRange(r, _storage.length);
+    if (NSEqualRanges(_selection, r)) return;
     _selection = r;
     [self setNeedsDisplay:YES];
+    [self mineSelectionDidChange];
 }
+- (void)mineSelectionDidChange {}
 - (void)selectAll:(id)sender {
     if (_selectable)
         self.selectedRange = NSMakeRange(0, _storage.length);
@@ -128,24 +136,57 @@ static NSRange noMark(void) {
 @end
 static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x85; }
 @implementation NSTextView {
+    NSUndoManager *_textUndoManager;
+    NSTextCheckingTypes _otherCheckingTypes;
     NSLayoutManager *_layoutManager;
     NSTextContainer *_textContainer;
+    NSTextContentManager *_textContentManager;
+    BOOL _switchingLayoutManager;
+    NSDictionary *_linkTextAttributes;
     BOOL _fittingLayout;
     __weak NSTextField *_owner;
     NSRange _marked;
     NSUInteger _anchor;
+    BOOL _upstreamAffinity, _selectionInProgress;
+    BOOL _applyingLayoutSelection;
+    NSRange _selectionBeforeTracking;
     BOOL _dragging;
 }
 - (instancetype)initWithFrame:(NSRect)f {
+    NSTextStorage *storage = [[[NSTextStorage alloc] initWithString:@""] autorelease];
+    NSLayoutManager *manager = [[[NSLayoutManager alloc] init] autorelease];
+    NSTextContainer *container = [[[NSTextContainer alloc] initWithContainerSize:NSMakeSize(f.size.width,1e7)] autorelease];
+    container.widthTracksTextView = YES;
+    [storage addLayoutManager:manager];
+    [manager addTextContainer:container];
+    return [self initWithFrame:f textContainer:container];
+}
++ (instancetype)textViewUsingTextLayoutManager:(BOOL)usingTextLayoutManager {
+    return [[[self alloc] initUsingTextLayoutManager:usingTextLayoutManager] autorelease];
+}
+- (instancetype)initUsingTextLayoutManager:(BOOL)usingTextLayoutManager {
+    self = [self initWithFrame:NSZeroRect];
+    if (!self || !usingTextLayoutManager) return self;
+    NSTextContentStorage *content = [[NSTextContentStorage new] autorelease];
+    content.textStorage = _storage;
+    NSTextLayoutManager *manager = [[NSTextLayoutManager alloc] mineInitWithLayoutManager:_layoutManager];
+    [content addTextLayoutManager:manager];
+    manager.textContainer = _textContainer;
+    content.primaryTextLayoutManager = manager;
+    _textContentManager = [content retain];
+    [self minePublishTextSelection];
+    [manager release];
+    return self;
+}
+- (instancetype)initWithFrame:(NSRect)f textContainer:(NSTextContainer *)container {
     if ((self = [super initWithFrame:f])) {
         _marked = noMark();
+        _smartInsertDeleteEnabled = YES;
+        _displaysLinkToolTips = YES;
         _textContainerInset = NSZeroSize;
-        _layoutManager = [NSLayoutManager new];
-        _textContainer = [[NSTextContainer alloc] initWithContainerSize:NSMakeSize(f.size.width,1e7)];
-        _textContainer.widthTracksTextView = YES;
-        [_layoutManager addTextContainer:_textContainer];
-        [_storage addLayoutManager:_layoutManager];
-        _textContainer.textView = self;
+        _linkTextAttributes = [@{ NSForegroundColorAttributeName: NSColor.linkColor,
+                                  NSUnderlineStyleAttributeName: @1 } copy];
+        [self mineAttachTextContainer:container];
     }
     return self;
 }
@@ -183,20 +224,134 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     }
     return self;
 }
-- (NSLayoutManager *)layoutManager { return _layoutManager; }
+- (NSTextCheckingTypes)enabledTextCheckingTypes {
+    return _otherCheckingTypes |
+        (self.continuousSpellCheckingEnabled ? NSTextCheckingTypeSpelling : 0) |
+        (self.grammarCheckingEnabled ? NSTextCheckingTypeGrammar : 0) |
+        (self.automaticLinkDetectionEnabled ? NSTextCheckingTypeLink : 0) |
+        (self.automaticQuoteSubstitutionEnabled ? NSTextCheckingTypeQuote : 0) |
+        (self.automaticDashSubstitutionEnabled ? NSTextCheckingTypeDash : 0) |
+        (self.automaticTextReplacementEnabled ? NSTextCheckingTypeReplacement : 0) |
+        (self.automaticSpellingCorrectionEnabled ? NSTextCheckingTypeCorrection : 0);
+}
+- (void)setEnabledTextCheckingTypes:(NSTextCheckingTypes)types {
+    _otherCheckingTypes = types & ~(NSTextCheckingTypes)(NSTextCheckingTypeSpelling | NSTextCheckingTypeGrammar |
+        NSTextCheckingTypeLink | NSTextCheckingTypeQuote | NSTextCheckingTypeDash |
+        NSTextCheckingTypeReplacement | NSTextCheckingTypeCorrection);
+    self.continuousSpellCheckingEnabled = (types & NSTextCheckingTypeSpelling) != 0;
+    self.grammarCheckingEnabled = (types & NSTextCheckingTypeGrammar) != 0;
+    self.automaticLinkDetectionEnabled = (types & NSTextCheckingTypeLink) != 0;
+    self.automaticQuoteSubstitutionEnabled = (types & NSTextCheckingTypeQuote) != 0;
+    self.automaticDashSubstitutionEnabled = (types & NSTextCheckingTypeDash) != 0;
+    self.automaticTextReplacementEnabled = (types & NSTextCheckingTypeReplacement) != 0;
+    self.automaticSpellingCorrectionEnabled = (types & NSTextCheckingTypeCorrection) != 0;
+}
+- (NSTextLayoutManager *)textLayoutManager { return _textContainer.textLayoutManager; }
+- (NSTextContentStorage *)textContentStorage {
+    NSTextContentManager *content = self.textLayoutManager.textContentManager;
+    return [content isKindOfClass:NSTextContentStorage.class] ? (NSTextContentStorage *)content : nil;
+}
+- (NSLayoutManager *)layoutManager {
+    NSTextLayoutManager *manager = self.textLayoutManager;
+    if (manager && !_switchingLayoutManager) {
+        [manager retain];
+        _switchingLayoutManager = YES;
+        @try {
+            [NSNotificationCenter.defaultCenter postNotificationName:NSTextViewWillSwitchToNSLayoutManagerNotification object:self];
+            [manager mineRelinquishBackingLayoutManager];
+            [_textContentManager release];
+            _textContentManager = nil;
+            [NSNotificationCenter.defaultCenter postNotificationName:NSTextViewDidSwitchToNSLayoutManagerNotification object:self];
+        } @finally {
+            _switchingLayoutManager = NO;
+            [manager release];
+        }
+    }
+    return _layoutManager;
+}
+- (NSUndoManager *)undoManager {
+    if (!_allowsUndo) return nil;
+    if (!_textUndoManager) _textUndoManager = [NSUndoManager new];
+    return _textUndoManager;
+}
+- (void)setAllowsUndo:(BOOL)enabled {
+    if (!enabled) [_textUndoManager removeAllActions];
+    _allowsUndo = enabled;
+}
+- (void)mineReplaceRange:(NSRange)range withText:(NSAttributedString *)text selection:(NSRange)selection {
+    NSUndoManager *manager = self.undoManager;
+    if (manager.isUndoRegistrationEnabled) {
+        NSAttributedString *before = [_storage attributedSubstringFromRange:range];
+        NSRange previousSelection = self.selectedRange;
+        NSRange inserted = NSMakeRange(range.location, text.length);
+        [manager registerUndoWithTarget:self handler:^(id view) {
+            [view mineReplaceRange:inserted withText:before selection:previousSelection];
+            [view mineChanged];
+        }];
+    }
+    [_storage replaceCharactersInRange:range withAttributedString:text];
+    self.selectedRange = selection;
+}
 - (NSTextContainer *)textContainer { return _textContainer; }
+- (void)mineAttachTextContainer:(NSTextContainer *)container {
+    NSTextLayoutManager *modern = container.textLayoutManager;
+    NSTextContentManager *content = [modern.textContentManager retain];
+    NSLayoutManager *manager = [(modern ? [modern mineBackingLayoutManager] : container.layoutManager) retain];
+    NSTextStorage *storage = [manager.textStorage retain];
+    [container retain];
+    if (_textContainer != container && _textContainer.textView == self) _textContainer.textView = nil;
+    [_textContainer release];
+    [_layoutManager release];
+    [_storage release];
+    [_textContentManager release];
+    _textContainer = container;
+    _layoutManager = manager;
+    _storage = storage;
+    _textContentManager = content;
+    if (container.textView != self) container.textView = self;
+    if (NSMaxRange(_selection) > storage.length) _selection = NSMakeRange(storage.length, 0);
+    [self mineTextLayoutChanged];
+}
+- (void)setTextContainer:(NSTextContainer *)container {
+    [self mineAttachTextContainer:container];
+}
+- (void)replaceTextContainer:(NSTextContainer *)container {
+    if (!container || container == _textContainer) return;
+    NSTextLayoutManager *modern = self.textLayoutManager;
+    if (modern) {
+        modern.textContainer = container;
+        [self mineAttachTextContainer:container];
+        return;
+    }
+    NSUInteger index = [_layoutManager.textContainers indexOfObjectIdenticalTo:_textContainer];
+    if (_layoutManager && index != NSNotFound) {
+        [_layoutManager removeTextContainerAtIndex:index];
+        [_layoutManager insertTextContainer:container atIndex:index];
+    }
+    [self mineAttachTextContainer:container];
+}
+- (NSDictionary *)linkTextAttributes { return _linkTextAttributes; }
+- (void)setLinkTextAttributes:(NSDictionary *)attributes {
+    NSDictionary *copy = [attributes copy];
+    [_linkTextAttributes release];
+    _linkTextAttributes = copy;
+    [self setNeedsDisplay:YES];
+}
 - (void)mineTextLayoutChanged { self.needsLayout=YES;self.needsDisplay=YES; }
+- (BOOL)mineUsesSingleLineFieldEditor {
+    return _owner ? _owner.usesSingleLineMode || !_owner.wraps : self.fieldEditor;
+}
 - (void)mineSyncTextContainer {
-    if (!_textContainer || self.fieldEditor || _owner)return;
+    if (!_textContainer || [self mineUsesSingleLineFieldEditor]) return;
     NSSize size=_textContainer.containerSize;
     if (_textContainer.widthTracksTextView)
-        size.width=fmax(1,self.bounds.size.width-2*_textContainerInset.width);
+        size.width=fmax(0,self.bounds.size.width-2*_textContainerInset.width);
     if (_textContainer.heightTracksTextView)
-        size.height=fmax(1,self.bounds.size.height-2*_textContainerInset.height);
+        size.height=fmax(0,self.bounds.size.height-2*_textContainerInset.height);
     if (!NSEqualSizes(size,_textContainer.containerSize))_textContainer.containerSize=size;
 }
-- (void)setFrame:(NSRect)rect {
-    [super setFrame:rect];
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
     if (!_fittingLayout)[self mineSyncTextContainer];
 }
 - (void)setBounds:(NSRect)rect {
@@ -206,13 +361,26 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
         [self mineSyncTextContainer];[self mineTextLayoutChanged];
     }
 }
+- (NSPoint)textContainerOrigin {
+    return NSMakePoint(NSMinX(self.bounds) + _textContainerInset.width,
+                       NSMinY(self.bounds) + _textContainerInset.height);
+}
 - (void)setTextContainerInset:(NSSize)value {
+    if (NSEqualSizes(_textContainerInset, value)) return;
     _textContainerInset=value;[self mineSyncTextContainer];[self mineTextLayoutChanged];
 }
-- (void)setMinSize:(NSSize)value { [super setMinSize:value];[self mineTextLayoutChanged]; }
-- (void)setMaxSize:(NSSize)value { [super setMaxSize:value];[self mineTextLayoutChanged]; }
-- (void)setHorizontallyResizable:(BOOL)value { [super setHorizontallyResizable:value];[self mineTextLayoutChanged]; }
-- (void)setVerticallyResizable:(BOOL)value { [super setVerticallyResizable:value];[self mineTextLayoutChanged]; }
+- (void)setMinSize:(NSSize)value {
+    if (!NSEqualSizes(self.minSize,value)) { [super setMinSize:value]; [self mineTextLayoutChanged]; }
+}
+- (void)setMaxSize:(NSSize)value {
+    if (!NSEqualSizes(self.maxSize,value)) { [super setMaxSize:value]; [self mineTextLayoutChanged]; }
+}
+- (void)setHorizontallyResizable:(BOOL)value {
+    if (self.horizontallyResizable != value) { [super setHorizontallyResizable:value]; [self mineTextLayoutChanged]; }
+}
+- (void)setVerticallyResizable:(BOOL)value {
+    if (self.verticallyResizable != value) { [super setVerticallyResizable:value]; [self mineTextLayoutChanged]; }
+}
 - (NSArray *)mineVisualLines {
     [self mineSyncTextContainer];
     NSMutableArray *lines=[NSMutableArray array];
@@ -235,7 +403,8 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     return lines;
 }
 - (void)sizeToFit {
-    if (_fittingLayout || self.fieldEditor || _owner)return;
+    if (_fittingLayout || self.fieldEditor || _owner ||
+        (!self.verticallyResizable && !self.horizontallyResizable)) return;
     _fittingLayout=YES;
     @try {
         NSArray *lines=[self mineVisualLines];
@@ -264,7 +433,7 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
 - (void)layout { [super layout];[self sizeToFit]; }
 - (CGFloat)mineStartXForVisualLine:(MineTextViewLine *)line {
     CGFloat padding=_textContainer.lineFragmentPadding;
-    CGFloat x=self.bounds.origin.x+_textContainerInset.width+line.rect.origin.x+padding;
+    CGFloat x=self.textContainerOrigin.x+line.rect.origin.x+padding;
     if (self.alignment==NSTextAlignmentCenter || self.alignment==NSTextAlignmentRight) {
         CGFloat extra=_textContainer.containerSize.width-2*padding-[[self mineDisplayedRange:line.characters]size].width;
         if (extra>0)x+=self.alignment==NSTextAlignmentCenter?extra/2:extra;
@@ -275,17 +444,104 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
 - (void)mineSetFieldOwner:(NSTextField *)field {
     _owner = field;
     _marked = noMark();
+    if (field && ![self mineUsesSingleLineFieldEditor]) {
+        _textContainer.lineFragmentPadding = 0;
+        [self mineSyncTextContainer];
+    }
 }
 - (NSTextStorage *)textStorage {
     return _storage;
 }
+- (NSAttributedString *)attributedString {
+    return self.textStorage;
+}
+- (NSSize)sizeThatFits:(NSSize)limit {
+    NSSize inset = _textContainerInset;
+    inset.width += _textContainer.lineFragmentPadding;
+    NSSize space = NSMakeSize(limit.width > 0 ? fmax(1, limit.width - 2 * inset.width) : 1e7,
+                             limit.height > 0 ? fmax(1, limit.height - 2 * inset.height) : 1e7);
+    NSStringDrawingOptions options = NSStringDrawingUsesFontLeading;
+    NSLineBreakMode mode = _textContainer.lineBreakMode;
+    if (mode == NSLineBreakByWordWrapping || mode == NSLineBreakByCharWrapping) options |= NSStringDrawingUsesLineFragmentOrigin;
+    NSRect bounds = [self.attributedString boundingRectWithSize:space options:options];
+    NSSize size = NSMakeSize(ceil(bounds.size.width + 2 * inset.width), ceil(bounds.size.height + 2 * inset.height));
+    if (limit.width > 0) size.width = fmin(limit.width, size.width);
+    if (limit.height > 0) size.height = fmin(limit.height, size.height);
+    return size;
+}
 - (void)setString:(NSString *)s {
+    NSRange oldSelection = _selection;
+    [_textUndoManager removeAllActions];
     [super setString:s];
     _marked = noMark();
+    _anchor = 0;
+    _selectionInProgress = _upstreamAffinity = NO;
+    if (oldSelection.location || oldSelection.length) [self mineSelectionDidChange];
 }
 - (void)setSelectedRange:(NSRange)r {
-    [super setSelectedRange:r];
+    [self setSelectedRange:r affinity:NSSelectionAffinityDownstream stillSelecting:NO];
+}
+- (NSArray<NSValue *> *)selectedRanges {
+    NSTextContentStorage *storage = self.textContentStorage;
+    if (!storage) return @[[NSValue valueWithRange:self.selectedRange]];
+    NSMutableArray *ranges = [NSMutableArray array];
+    for (NSTextSelection *selection in self.textLayoutManager.textSelections)
+        for (NSTextRange *range in selection.textRanges) {
+            NSRange characters = [storage mineCharacterRangeForTextRange:range];
+            if (characters.location != NSNotFound) [ranges addObject:[NSValue valueWithRange:characters]];
+        }
+    if (ranges.count) return [[ranges copy] autorelease];
+    return @[[NSValue valueWithRange:self.selectedRange]];
+}
+- (NSSelectionAffinity)selectionAffinity {
+    return _upstreamAffinity ? NSSelectionAffinityUpstream : NSSelectionAffinityDownstream;
+}
+- (void)setSelectedRange:(NSRange)r affinity:(NSSelectionAffinity)affinity stillSelecting:(BOOL)tracking {
+    mineCheckRange(r, _storage.length);
+    if (!_selectionInProgress) _selectionBeforeTracking = _selection;
+    _selectionInProgress = tracking;
+    BOOL changed = !NSEqualRanges(_selectionBeforeTracking, r);
+    BOOL sameRange = NSEqualRanges(_selection, r);
+    BOOL upstream = affinity == NSSelectionAffinityUpstream;
+    if (_upstreamAffinity != upstream) [self setNeedsDisplay:YES];
+    _upstreamAffinity = upstream;
     _anchor = r.location;
+    if (!sameRange) {
+        _selection = r;
+        [self setNeedsDisplay:YES];
+    }
+    if (!tracking && changed) [self mineSelectionDidChange];
+    else [self minePublishTextSelection];
+}
+- (void)mineSelectionDidChange {
+    [self minePublishTextSelection];
+    [NSNotificationCenter.defaultCenter postNotificationName:NSTextViewDidChangeSelectionNotification object:self];
+}
+- (void)minePublishTextSelection {
+    if (_applyingLayoutSelection) return;
+    NSTextContentStorage *storage = self.textContentStorage;
+    NSTextLayoutManager *manager = self.textLayoutManager;
+    if (!storage || !manager) return;
+    NSTextRange *range = [storage mineTextRangeForCharacterRange:_selection];
+    NSTextSelectionAffinity affinity = _upstreamAffinity ? NSTextSelectionAffinityUpstream : NSTextSelectionAffinityDownstream;
+    NSTextSelection *current = manager.textSelections.firstObject;
+    if (current.affinity == affinity && [current.textRanges.firstObject isEqualToTextRange:range]) return;
+    manager.textSelections = @[[[[NSTextSelection alloc] initWithRange:range affinity:affinity
+        granularity:NSTextSelectionGranularityCharacter] autorelease]];
+}
+- (void)mineApplyPrimaryTextSelection:(NSTextSelection *)selection {
+    NSTextContentStorage *storage = self.textContentStorage;
+    if (!storage || !selection) return;
+    NSRange range = [storage mineCharacterRangeForTextRange:selection.textRanges.firstObject];
+    if (range.location == NSNotFound || NSMaxRange(range) > _storage.length) return;
+    NSSelectionAffinity affinity = (NSSelectionAffinity)selection.affinity;
+    if (NSEqualRanges(range, _selection) && affinity == self.selectionAffinity) return;
+    _applyingLayoutSelection = YES;
+    @try {
+        [self setSelectedRange:range affinity:affinity stillSelecting:selection.transient];
+    } @finally {
+        _applyingLayoutSelection = NO;
+    }
 }
 - (BOOL)becomeFirstResponder {
     if (!self.acceptsFirstResponder)
@@ -312,6 +568,10 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     _marked = noMark();
     [self setNeedsDisplay:YES];
 }
+- (NSArray *)validAttributesForMarkedText {
+    return @[NSFontAttributeName, NSForegroundColorAttributeName, NSBackgroundColorAttributeName,
+             NSUnderlineStyleAttributeName];
+}
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRange *)out {
     if (r.location > _storage.length) {
         if (out)
@@ -336,9 +596,13 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     NSString *s = [input isKindOfClass:NSAttributedString.class] ? [input string] : input;
     if (![s isKindOfClass:NSString.class])
         mineRaise(NSInvalidArgumentException, @"Text insertion requires a string");
-    return [[[NSAttributedString alloc]
-        initWithString:s
-            attributes:_typingAttributes ?: [self mineTextAttributes]] autorelease];
+    NSDictionary *attributes = _typingAttributes ?: [self mineTextAttributes];
+    if (_defaultParagraphStyle && !attributes[NSParagraphStyleAttributeName]) {
+        NSMutableDictionary *defaults = [[attributes mutableCopy] autorelease];
+        defaults[NSParagraphStyleAttributeName] = _defaultParagraphStyle;
+        attributes = defaults;
+    }
+    return [[[NSAttributedString alloc] initWithString:s attributes:attributes] autorelease];
 }
 - (void)mineCorrectWordBeforeDelimiter:(NSString *)insert replacement:(NSRange *)range {
     if (!self.automaticSpellingCorrectionEnabled || self.hasMarkedText || range->length ||
@@ -356,10 +620,20 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     range->location = start + replacement.length;
 }
 - (void)mineChanged {
+    [self didChangeText];
+}
+- (void)didChangeText {
     [self setNeedsDisplay:YES];
     [_owner mineModified:self];
     [NSNotificationCenter.defaultCenter postNotificationName:NSTextDidChangeNotification
                                                       object:self];
+}
+- (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)string {
+    if (!self.isEditable) return NO;
+    id<NSTextViewDelegate> delegate = self.delegate;
+    if (![delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementString:)])
+        return YES;
+    return [delegate textView:self shouldChangeTextInRange:range replacementString:string];
 }
 - (NSRange)rangeForUserCompletion {
     if (_selection.length || self.hasMarkedText || !self.editable || [self isKindOfClass:MineSecureFieldEditor.class])
@@ -410,6 +684,7 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     if (candidate.length<=prefix.length || ![candidate hasPrefix:prefix]) return;
     NSString *suffix=[candidate substringFromIndex:prefix.length];
     NSRange insertion=NSMakeRange(NSMaxRange(range),0);
+    if (![self shouldChangeTextInRange:insertion replacementString:suffix]) return;
     [_storage replaceCharactersInRange:insertion withAttributedString:[self mineInsertion:suffix]];
     self.selectedRange=NSMakeRange(insertion.location,suffix.length);
     [self mineChanged];
@@ -422,9 +697,9 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
         return;
     r = [self mineReplacement:r];
     NSAttributedString *insert = [self mineInsertion:input];
+    if (![self shouldChangeTextInRange:r replacementString:insert.string]) return;
     [self mineCorrectWordBeforeDelimiter:insert.string replacement:&r];
-    [_storage replaceCharactersInRange:r withAttributedString:insert];
-    self.selectedRange = NSMakeRange(r.location + insert.length, 0);
+    [self mineReplaceRange:r withText:insert selection:NSMakeRange(r.location + insert.length, 0)];
     _marked = noMark();
     [self mineChanged];
     if (_automaticTextCompletionEnabled && insert.length) [self complete:self];
@@ -435,6 +710,7 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     r = [self mineReplacement:r];
     NSAttributedString *insert = [self mineInsertion:input];
     mineCheckRange(sel, insert.length);
+    if (![self shouldChangeTextInRange:r replacementString:insert.string]) return;
     [_storage replaceCharactersInRange:r withAttributedString:insert];
     _marked = NSMakeRange(r.location, insert.length);
     self.selectedRange = NSMakeRange(r.location + sel.location, sel.length);
@@ -492,8 +768,30 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
 - (void)moveToEndOfDocument:(id)s {
     self.selectedRange = NSMakeRange(_storage.length, 0);
 }
+- (void)mineMoveToLineEdge:(BOOL)end {
+    if (!self.selectable) return;
+    const NSUInteger cursor = self.selectedRange.location;
+    NSUInteger first = cursor, last = cursor;
+    if ([self mineUsesSingleLineFieldEditor]) {
+        [self.string getLineStart:&first end:NULL contentsEnd:&last forRange:NSMakeRange(cursor, 0)];
+    } else {
+        for (MineTextViewLine *line in [self mineVisualLines]) {
+            if (line.characters.location > cursor) break;
+            first = line.characters.location;
+            last = NSMaxRange(line.characters);
+        }
+    }
+    const NSRange destination = NSMakeRange(end ? last : first, 0);
+    if (!NSEqualRanges(self.selectedRange, destination)) self.selectedRange = destination;
+}
+- (void)moveToBeginningOfLine:(id)sender {
+    [self mineMoveToLineEdge:NO];
+}
+- (void)moveToEndOfLine:(id)sender {
+    [self mineMoveToLineEdge:YES];
+}
 - (void)insertNewline:(id)s {
-    if (_owner)
+    if (_owner && [self mineUsesSingleLineFieldEditor])
         [_owner mineSubmit:self];
     else
         [self insertText:@"\n"];
@@ -592,7 +890,34 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
         [super keyDown:e];
 }
 - (NSAttributedString *)mineDisplayedRange:(NSRange)range {
-    return [_storage attributedSubstringFromRange:range];
+    NSAttributedString *source = [self.textLayoutManager mineTextForLayout:_storage] ?: _storage;
+    return [source attributedSubstringFromRange:range];
+}
+- (void)mineDrawTextRange:(NSRange)range atPoint:(NSPoint)point {
+    NSAttributedString *text = [self mineDisplayedRange:range];
+    if (self.textLayoutManager || !_linkTextAttributes.count || !text.length) {
+        [text drawAtPoint:point];
+        return;
+    }
+    NSMutableAttributedString *drawing = nil;
+    for (NSUInteger index = 0; index < text.length;) {
+        NSRange linkRange;
+        id link = [text attribute:NSLinkAttributeName atIndex:index effectiveRange:&linkRange];
+        if (link) {
+            if (!drawing) drawing = [text mutableCopy];
+            // Draw link decoration without changing the text storage or the
+            // metrics already computed by the layout manager.
+            for (NSString *key in @[NSForegroundColorAttributeName, NSUnderlineStyleAttributeName,
+                                    @"NSUnderlineColor", NSStrikethroughStyleAttributeName,
+                                    NSStrikethroughColorAttributeName, NSShadowAttributeName]) {
+                id value = _linkTextAttributes[key];
+                if (value) [drawing addAttribute:key value:value range:linkRange];
+            }
+        }
+        index = NSMaxRange(linkRange);
+    }
+    [(drawing ?: text) drawAtPoint:point];
+    [drawing release];
 }
 - (NSRange)mineNewlineInRange:(NSRange)range {
     return mineTextHardBreakInRange(self.string,range);
@@ -601,7 +926,7 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     return [@"M" sizeWithAttributes:[self mineTextAttributes]].height;
 }
 - (CGFloat)mineStartX:(NSRange)r {
-    CGFloat x = self.bounds.origin.x + _textContainerInset.width;
+    CGFloat x = self.textContainerOrigin.x;
     if (self.alignment == NSTextAlignmentCenter || self.alignment == NSTextAlignmentRight) {
         CGFloat width = [[self mineDisplayedRange:r] size].width;
         CGFloat extra = self.bounds.size.width - 2 * _textContainerInset.width - width;
@@ -615,7 +940,7 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     CGFloat lineHeight = [self mineLineHeight];
     if (lineHeight <= 0)
         return 0;
-    CGFloat row = (p.y - self.bounds.origin.y - _textContainerInset.height) / lineHeight;
+    CGFloat row = (p.y - self.textContainerOrigin.y) / lineHeight;
     NSInteger line = row > 0 ? (NSInteger)row : 0;
     NSUInteger start = 0, stop = s.length;
     for (NSInteger i = 0; i <= line; i++) {
@@ -643,11 +968,80 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     }
     return stop;
 }
+- (NSString *)mineToolTipAtWindowPoint:(NSPoint)point {
+    NSString *tip = [super mineToolTipAtWindowPoint:point];
+    if (tip.length || !_storage.length) return tip;
+    NSUInteger i = [self mineIndexAtPoint:[self convertPoint:point fromView:nil]];
+    if (i >= _storage.length) return nil;
+    id explicitTip = [_storage attribute:NSToolTipAttributeName atIndex:i effectiveRange:NULL];
+    if ([explicitTip isKindOfClass:NSString.class]) return explicitTip;
+    id link = _displaysLinkToolTips ? [_storage attribute:NSLinkAttributeName atIndex:i effectiveRange:NULL] : nil;
+    return [link isKindOfClass:NSURL.class] ? [link absoluteString] :
+        ([link isKindOfClass:NSString.class] ? link : nil);
+}
+- (NSUInteger)characterIndexForInsertionAtPoint:(NSPoint)p {
+    return [self mineIndexAtPoint:p];
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    NSWindow *window = self.window;
+    if (!window) return NSNotFound;
+    NSPoint local = [self convertPoint:[window convertPointFromScreen:point] fromView:nil];
+    return [self characterIndexForInsertionAtPoint:local];
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    if (actualRange) *actualRange = noMark();
+    NSWindow *window = self.window;
+    if (!window || range.location > _storage.length) return NSZeroRect;
+
+    NSRange line = NSMakeRange(range.location, 0);
+    NSPoint origin = self.textContainerOrigin;
+    CGFloat lineHeight = [self mineLineHeight];
+    if ([self mineUsesSingleLineFieldEditor]) {
+        NSString *text = self.string;
+        NSUInteger start = 0, end = 0;
+        [text getLineStart:&start end:NULL contentsEnd:&end forRange:NSMakeRange(range.location, 0)];
+        line = NSMakeRange(start, end - start);
+        // Mirror the field editor's explicit line positions.
+        for (NSUInteger cursor = 0; cursor < start;) {
+            NSUInteger next = NSMaxRange([text lineRangeForRange:NSMakeRange(cursor, 0)]);
+            if (next <= cursor) break;
+            cursor = next;
+            origin.y += lineHeight;
+        }
+        origin.x = [self mineStartX:line];
+    } else {
+        NSArray<MineTextViewLine *> *lines = [self mineVisualLines];
+        MineTextViewLine *visual = nil;
+        for (MineTextViewLine *candidate in lines) {
+            if (candidate.characters.location > range.location) break;
+            visual = candidate;
+            if (range.location < NSMaxRange(candidate.characters) ||
+                (_upstreamAffinity && !range.length && range.location == NSMaxRange(candidate.characters)))
+                break;
+        }
+        if (visual) {
+            line = visual.characters;
+            origin.x = [self mineStartXForVisualLine:visual];
+            origin.y += visual.rect.origin.y;
+            lineHeight = visual.rect.size.height;
+        }
+    }
+    NSUInteger end = NSMaxRange(line);
+    NSUInteger location = range.location < end ? range.location : end;
+    NSUInteger available = end - location;
+    NSUInteger length = range.length < available ? range.length : available;
+    NSUInteger prefix = location - line.location;
+    CGFloat left = [[self mineDisplayedRange:NSMakeRange(line.location, prefix)] size].width;
+    CGFloat right = [[self mineDisplayedRange:NSMakeRange(line.location, prefix + length)] size].width;
+    NSRect rect = NSMakeRect(origin.x + left, origin.y, fmax(0, right - left), lineHeight);
+    if (actualRange) *actualRange = NSMakeRange(range.location, length);
+    return [window convertRectToScreen:[self convertRect:rect toView:nil]];
+}
 - (NSUInteger)mineIndexAtPoint:(NSPoint)p {
-    if (self.fieldEditor || _owner)return [self mineLegacyIndexAtPoint:p];
+    if ([self mineUsesSingleLineFieldEditor]) return [self mineLegacyIndexAtPoint:p];
     NSArray *lines=[self mineVisualLines];
     MineTextViewLine *line=nil;
-    CGFloat y=p.y-self.bounds.origin.y-_textContainerInset.height;
+    CGFloat y=p.y-self.textContainerOrigin.y;
     for (MineTextViewLine *candidate in lines) {
         line=candidate;
         if (y<NSMaxY(candidate.rect))break;
@@ -682,13 +1076,14 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     _dragging = NO;
 }
 - (void)mineDrawLegacyInRect:(NSRect)r {
-    if (self.drawsBackground) {
+    if (self.drawsBackground && self.backgroundColor && self.backgroundColor.alphaComponent > 0) {
         [self.backgroundColor setFill];
-        NSRectFill(self.bounds);
+        if (self.backgroundColor.alphaComponent >= 1) NSRectFill(self.bounds);
+        else NSRectFillUsingOperation(self.bounds, NSCompositeSourceOver);
     }
     NSString *s = self.string;
     NSUInteger start = 0;
-    CGFloat y = self.bounds.origin.y + _textContainerInset.height,
+    CGFloat y = self.textContainerOrigin.y,
             lineHeight = [self mineLineHeight];
     for (;;) {
         NSRange newline = [self mineNewlineInRange:NSMakeRange(start, s.length-start)];
@@ -705,7 +1100,7 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
             [[NSColor colorWithSRGBRed:.62 green:.79 blue:1 alpha:1] setFill];
             NSRectFill(NSMakeRect(x + left, y, width, lineHeight));
         }
-        [[self mineDisplayedRange:line] drawAtPoint:NSMakePoint(x, y)];
+        [self mineDrawTextRange:line atPoint:NSMakePoint(x, y)];
         if (self.window.firstResponder == self && !_selection.length &&
             _selection.location >= start && _selection.location <= end) {
             CGFloat off =
@@ -722,12 +1117,16 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
     }
 }
 - (void)drawRect:(NSRect)r {
-    if (self.fieldEditor || _owner) { [self mineDrawLegacyInRect:r];return; }
-    if (self.drawsBackground) { [self.backgroundColor setFill];NSRectFill(self.bounds); }
+    if ([self mineUsesSingleLineFieldEditor]) { [self mineDrawLegacyInRect:r]; return; }
+    if (self.drawsBackground && self.backgroundColor && self.backgroundColor.alphaComponent > 0) {
+        [self.backgroundColor setFill];
+        if (self.backgroundColor.alphaComponent >= 1) NSRectFill(self.bounds);
+        else NSRectFillUsingOperation(self.bounds, NSCompositeSourceOver);
+    }
     NSArray *lines=[self mineVisualLines];
     for (NSUInteger i=0;i<lines.count;i++) {
         MineTextViewLine *line=lines[i];NSRange range=line.characters;
-        CGFloat y=self.bounds.origin.y+_textContainerInset.height+line.rect.origin.y;
+        CGFloat y=self.textContainerOrigin.y+line.rect.origin.y;
         CGFloat x=[self mineStartXForVisualLine:line];
         NSRect rect=NSMakeRect(self.bounds.origin.x,y,self.bounds.size.width,line.rect.size.height);
         if (NSIsEmptyRect(NSIntersectionRect(rect,r)))continue;
@@ -738,10 +1137,13 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
             [[NSColor colorWithSRGBRed:.62 green:.79 blue:1 alpha:1]setFill];
             NSRectFill(NSMakeRect(x+left,y,width,line.rect.size.height));
         }
-        [[self mineDisplayedRange:range]drawAtPoint:NSMakePoint(x,y)];
+        [self mineDrawTextRange:range atPoint:NSMakePoint(x,y)];
         BOOL nextStartsHere=i+1<lines.count && ((MineTextViewLine *)lines[i+1]).characters.location==NSMaxRange(range);
-        if (self.window.firstResponder==self && !_selection.length && _selection.location>=range.location &&
-            (_selection.location<NSMaxRange(range) || (_selection.location==NSMaxRange(range)&&!nextStartsHere))) {
+        BOOL previousEndsHere=i>0 && NSMaxRange(((MineTextViewLine *)lines[i-1]).characters)==range.location;
+        BOOL caretAtStart=_selection.location==range.location && (!previousEndsHere || !_upstreamAffinity);
+        BOOL caretAtEnd=_selection.location==NSMaxRange(range) && (!nextStartsHere || _upstreamAffinity);
+        if (self.window.firstResponder==self && !_selection.length &&
+            (caretAtStart || caretAtEnd || (_selection.location>range.location && _selection.location<NSMaxRange(range)))) {
             CGFloat off=[[self mineDisplayedRange:NSMakeRange(range.location,_selection.location-range.location)]size].width;
             [self.textColor setFill];NSRectFill(NSMakeRect(x+off,y,1,line.rect.size.height));
         }
@@ -749,8 +1151,12 @@ static BOOL layoutBreak(unichar c) { return mineTextHardBreak(c)||c=='\r'||c==0x
 }
 - (void)dealloc {
     _textContainer.textView=nil;
+    [_textContentManager release];
     [_textContainer release];[_layoutManager release];
     [_typingAttributes release];
+    [_textUndoManager release];
+    [_defaultParagraphStyle release];
+    [_linkTextAttributes release];
     [super dealloc];
 }
 @end

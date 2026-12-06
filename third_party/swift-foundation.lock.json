@@ -35,16 +35,22 @@
       "sha256": "d1be0231afbdaeddccb42264f32b0aa105a2d6bb0d1535be40618ba2e8ee6cfc"
     },
     {
+      "path": "src/frameworks/Foundation/Swift/JSONTopLevelCoding.swift",
+      "sha256": "e174b2b5f08a0ead88e9fd896ed9ff630fbf0836737639b8f0cc16159e142293",
+      "license": "MIT",
+      "purpose": "Combine coding conformances exported by Foundation"
+    },
+    {
       "path": "src/frameworks/Foundation/Swift/JSONDecoder.swift",
-      "sha256": "fac51f093c75ceb091e798151bbf4ee20bff05e0f05d0c4e536193bb4df10a85"
+      "sha256": "bddad24a9fbb63046c46dad67de1a497e56168b04555b92ee0d57c5f14fd8282"
     },
     {
       "path": "src/frameworks/Foundation/Swift/JSONEncoder.swift",
-      "sha256": "973b76e1c1cefcbd5df6d0e7616a2ee3a79d9771f373eadeb04313f663ac8e02"
+      "sha256": "4a1476f8716766005e143032f2f4b016419dd962f5ccdc9d3910f2db390e8b61"
     },
     {
       "path": "src/frameworks/Foundation/Swift/JSONSerialization+Parser.swift",
-      "sha256": "f509f0369c679e8dac14ddefa12965056a91c492bf7e6f90a9e4798b217e2d47"
+      "sha256": "47c6c50d8c75da5763f08eb706f4bde5cff01de32f6a624fb97e72a87e7418fd"
     },
     {
       "path": "src/frameworks/Foundation/Swift/JSONSupport.swift",
@@ -60,7 +66,7 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/StringBridge.swift",
-      "sha256": "a07feafca93613b4de3cb34b0002d45c9a691014766059574a76ca1c4329d591"
+      "sha256": "775c40dc604b43c7faff57e53dfa6ec371faa0c83e5e6925c84c698779544284"
     },
     {
       "path": "src/frameworks/Foundation/Swift/CoreGraphicsExports.swift",
@@ -68,11 +74,11 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/RangeBridge.swift",
-      "sha256": "705cc312cb3df04bdbcee253d94d1d66068207eb12ff9078f69db0469a8ce05e"
+      "sha256": "b3e68d70315f6bce524ec609f1ead54972f800570f46476c76b520c122e81b46"
     },
     {
       "path": "src/frameworks/Foundation/Swift/URL.swift",
-      "sha256": "6e638310f0584c2ca5c214a9df4280515cdfe7c6e4e731378b896ec319e8c7b3"
+      "sha256": "bd597da5d2eb3c6c0f331e40cedc6d3c2be709e19fd8e40f8ca263b72b89184b"
     },
     {
       "path": "src/frameworks/Foundation/Swift/ContiguousBytes.swift",
@@ -100,21 +106,21 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/NSErrorBridge.swift",
-      "sha256": "7df0e3e8506c99a54b9ad63cfb285128da424ba20d3f9a6557e8852469fb4950"
+      "sha256": "15069ebd5c9889c1f801b8220bea8abcbe0c217ecbb4103a97e81112774deae3"
     },
     {
       "path": "src/frameworks/Foundation/Swift/StringEncoding.swift",
-      "sha256": "d396e898854e551ca41cb34bcb59775b277542103647c809aa48c8af5bee411c",
+      "sha256": "803c241eabcf6c9cda2f2442e1ccdeefe68c17f01f0aeea2292f2a7124734bf3",
       "purpose": "Real Data owner public bridge using existing NSString/NSKeyedUnarchiver"
     },
     {
       "path": "src/frameworks/Foundation/Swift/StringDataBridge.swift",
-      "sha256": "d1f92990753b4172d2492f8d900148f3154163c9f482804baa1be0d1ee082a9d",
+      "sha256": "9e469c3940710846c21e80d171beeba66ce029751d28f06d2523f01ac6d2047e",
       "purpose": "Real Data owner public bridge using existing NSString/NSKeyedUnarchiver"
     },
     {
       "path": "src/frameworks/Foundation/Swift/KeyedUnarchiverBridge.swift",
-      "sha256": "7974ec2d31588c3fd8d977133ac31cff05dc1841e713686e0eedab40f30b6686",
+      "sha256": "e97a771ca5f32a1ca5677d07330c8b91e9051d9cfd3666a848f5c2e5478991cd",
       "purpose": "Real Data owner public bridge using existing NSString/NSKeyedUnarchiver"
     },
     {
@@ -142,7 +148,7 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/StoredErrors.swift",
-      "sha256": "2f33935fbf62133a2a209be40057d10eb15088e9e8ff873b08647e1db4f331af"
+      "sha256": "f5f184d566fb8003f0618213a98988ec69a6a7a59f3697406743fdfd8da80078"
     },
     {
       "path": "src/frameworks/Foundation/Swift/SetBridge.swift",
@@ -151,7 +157,7 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/DictionaryBridge.swift",
-      "sha256": "74b77e139dce25399aca4ff9235f115afa96c0c23e913ff3683a6c26c42418e3",
+      "sha256": "0fabd764ab96fe6f1c5157ee645bcbebd957376b4526be0aec1ad1e4ee542369",
       "purpose": "Genuine Dictionary _ObjectiveCBridgeable with native/Cocoa storage and NSDictionary AnyHashable"
     },
     {
@@ -161,18 +167,29 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/Notification.swift",
-      "sha256": "29974299702eefe32d68ad26330577d91bc9eae82888eb3496201bb507924d43",
+      "sha256": "524ddea670f88145bfe51f986233eb74672f165637d150dfd74c0164545b90eb",
       "purpose": "Notification value type and NSNotification _ObjectiveCBridgeable"
     },
     {
+      "path": "src/frameworks/Foundation/Swift/NotificationCenter.swift",
+      "sha256": "14d64834441e466d97fb28ce6dc37a29ba1e69fa86de96b587ee0b122b898b3e",
+      "purpose": "Expose the existing Cocoa notification center through Swift Combine and AsyncSequence"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/TypedNotifications.swift",
+      "sha256": "b7010a69902fb1ecbc396553b3eaaddcaba37baaf282f18f0cf72cd027dedc65",
+      "license": "MIT",
+      "purpose": "Swift typed messages and legacy bridging on the Cocoa notification center"
+    },
+    {
       "path": "src/frameworks/Foundation/Swift/CharacterSet.swift",
-      "sha256": "c486d79dae27bf97cad9b66b8613a6070915b6b4ae032d39cbe81111f4e714f5",
+      "sha256": "1ba15a4378ad6dbf2f68e11613d480cf9bd6905263ededbad9ab1baec05a261d",
       "purpose": "CharacterSet value type over NSCharacterSet with SetAlgebra and bridging"
     },
     {
       "path": "src/frameworks/Foundation/Swift/Locale.swift",
-      "sha256": "62b8dee74784d81587366bb749087146f71255759e769a0a42ae9d295d529c63",
-      "purpose": "Locale value type over NSLocale identifier storage and bridging"
+      "sha256": "aa025a5868d485cc408061fa7832a8f7bffddb83cbcad3bc671ca6030b80c0fc",
+      "purpose": "Locale value type, bridging and localized names over the NSLocale service"
     },
     {
       "path": "src/frameworks/Foundation/Swift/KeyValuePublishing.swift",
@@ -181,17 +198,17 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/CocoaError.swift",
-      "sha256": "bc63239a1228b756010290238e36fda0011ba2058d648559e71779d492cf6599",
+      "sha256": "e756c06ce0809d8d5afe9a9443f9a10c618ead1a9e741035598442a708476e0f",
       "purpose": "CocoaError stored NSError domain with _BridgedStoredNSError"
     },
     {
       "path": "src/frameworks/Foundation/Swift/IndexPath.swift",
-      "sha256": "0353837d6da9b87d3d53888cf0566b14e5b8d459c031a915954c6af09150f97a",
+      "sha256": "7adce2eba03d48738117a996b917d8775b42b374b507001602f0b625a5aabd1d",
       "purpose": "IndexPath value type over NSIndexPath with collection APIs"
     },
     {
       "path": "src/frameworks/Foundation/Swift/URLResourceValues.swift",
-      "sha256": "4af36e72c5fbc962145e37fd04caec9bb3c66ed635b42a76326dc605503295da",
+      "sha256": "d1fc6a56ccb8dcb12a6bbf9248dab4943d34ab02e790d08dca49f27179df7877",
       "purpose": "URLResourceValues keyed NSURL resource dictionary"
     },
     {
@@ -206,17 +223,22 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/LocalizedError.swift",
-      "sha256": "0212727c9f4701ff8e2b2017109b90017ea81e424d2268a1e708d874a9d8cdfa",
+      "sha256": "ff118dc71529c66aad77d30b43370a20a0754be423b703f9c215db67e277b776",
       "purpose": "LocalizedError protocol for Error localization"
     },
     {
-      "path": "src/frameworks/Foundation/Swift/KeyPathComparator.swift",
-      "sha256": "bead566760add96842c571135081b1c014811b05774f39002dee5f963ffd0896",
-      "purpose": "KeyPathComparator and SortOrder/SortComparator"
+      "path": "src/frameworks/Foundation/Swift/LocalizedString.swift",
+      "sha256": "645ddafee5862cd56d50f57e6a52e5413c07d92d7b9e597110fea87bae686cf5",
+      "purpose": "Localized string values and deferred resources over Bundle string tables and Foundation formatting"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/KeyPathSendability.swift",
+      "sha256": "76c1f86fbbb1951c581998161a87f51d5395e8d8bb906882387064aa10061dc7",
+      "purpose": "Swift 6.0 compatibility for the official Foundation key path comparator"
     },
     {
       "path": "src/frameworks/Foundation/Swift/PropertyListDecoder.swift",
-      "sha256": "11719f79acc24ee5e14dc099a9d5f29047f7ab73346692151174e4281574eec6",
+      "sha256": "5ee2ceaa062344d9b59899d8df63d3f6ce74c5639b3e5c93ba6847b426265e48",
       "purpose": "PropertyListDecoder/Encoder over Foundation plist serialization"
     },
     {
@@ -226,7 +248,7 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/TimeZone.swift",
-      "sha256": "2d6d0422298c33d5d04694dece7251a4895998e37eacf5efb89db3c83b2fd4fd",
+      "sha256": "bfffe4cb7fcaef7b7210edbcc5634c330a9abdde485f0b9a28d0a3f554b47e3c",
       "purpose": "NSTimeZone-backed resilient TimeZone with real IANA and GMT data"
     },
     {
@@ -246,15 +268,59 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/KeyValueObservation.swift",
-      "sha256": "421444bbd9added19c75430a4f4a81498d072793d1116078249fc13454570841",
+      "sha256": "4a990cb0cf72a1afd665d62c40ca67c7ce6d5d052a8f3cb32e6faf6404fb6271",
       "license": "MIT",
       "purpose": "Typed NSKeyValueObservation tokens, optional change payloads, invalidation and weak observed-object ownership through the real Objective-C KVO graph"
     },
     {
       "path": "src/frameworks/Foundation/Swift/IndexSet.swift",
-      "sha256": "8daaf7dd756a8b39e7ff828555033e76d133c568fd65910c7b036249dba7e565",
+      "sha256": "43aaddda893d789640fd642fff81bfd95ad33f5225ff3caadf64959cc8e5443d",
       "license": "MIT",
-      "purpose": "NSIndexSet-backed immutable value, compact ranges, iteration, Objective-C bridging and copy-on-write mutation for typed KVO indexes"
+      "purpose": "NSIndexSet-backed collection, compact range views, set algebra, Codable and Objective-C value bridging"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/Duration+Utils.swift",
+      "sha256": "b98041e5e8322a20c7116d3461e07c21ef1e951e7d519296fa12a4015518f466",
+      "license": "Apache-2.0 WITH Swift-exception",
+      "repository": "https://github.com/swiftlang/swift-foundation",
+      "commit": "26f4864e64eb56010d7438089e4373dfc3adfb25",
+      "upstream_source": "Sources/FoundationInternationalization/Duration+Utils.swift",
+      "upstream_sha256": "b98041e5e8322a20c7116d3461e07c21ef1e951e7d519296fa12a4015518f466",
+      "purpose": "Duration format styles and arithmetic adapted to the guest Foundation and CLDR data"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/Duration+Formatting.swift",
+      "sha256": "6c73e0136b39ca5abb5f45b0d5c8dbfac5ab78e8a2aac8d3b7fbc97342921ec4",
+      "license": "Apache-2.0 WITH Swift-exception",
+      "repository": "https://github.com/swiftlang/swift-foundation",
+      "commit": "26f4864e64eb56010d7438089e4373dfc3adfb25",
+      "upstream_source": "Sources/FoundationInternationalization/Formatting/Duration+Formatting.swift",
+      "upstream_sha256": "d3af2affcb7a630af662e1cc3ca6b1a369199d0b1d59768831e82bd192cc7275",
+      "purpose": "Duration format styles and arithmetic adapted to the guest Foundation and CLDR data"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/Duration+TimeFormatStyle.swift",
+      "sha256": "a15d6be4ada8b2de16d98edaf36b51380559c0baf301ef97f423ad0965cdd621",
+      "license": "Apache-2.0 WITH Swift-exception",
+      "repository": "https://github.com/swiftlang/swift-foundation",
+      "commit": "26f4864e64eb56010d7438089e4373dfc3adfb25",
+      "upstream_source": "Sources/FoundationInternationalization/Formatting/Duration+TimeFormatStyle.swift",
+      "upstream_sha256": "8ea841d678efc816957ec1ccf3813bf13828295528503872e4b313c043a6305a",
+      "purpose": "Duration format styles and arithmetic adapted to the guest Foundation and CLDR data"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/Duration+UnitsFormatStyle.swift",
+      "sha256": "deaa8f5f9a6403344741a4bd000b2cc88b756df85cba126f49b4ecbbc33caa39",
+      "license": "Apache-2.0 WITH Swift-exception",
+      "repository": "https://github.com/swiftlang/swift-foundation",
+      "commit": "26f4864e64eb56010d7438089e4373dfc3adfb25",
+      "upstream_source": "Sources/FoundationInternationalization/Formatting/Duration+UnitsFormatStyle.swift",
+      "upstream_sha256": "130ce74dafc3cf9476d976cbbe61fc3e652c7710fbc56ad14d96692f0c5c423a",
+      "purpose": "Duration format styles and arithmetic adapted to the guest Foundation and CLDR data"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/LocalizedFormatStyles.swift",
+      "sha256": "a3bd76873b0d84592aba03df05984d399baff3e4b51035e6aed4682b8370f0f2"
     },
     {
       "path": "src/frameworks/Foundation/Swift/FormatStyle.swift",
@@ -263,26 +329,58 @@
       "purpose": "Public Foundation.FormatStyle, ParseableFormatStyle and ParseStrategy protocol family with the reference signatures so SwiftUI and application styles conform normally"
     },
     {
+      "path": "src/frameworks/Foundation/Swift/ISO8601FormatStyle.swift",
+      "sha256": "41bb8beabd4cff5d3690d45fa5d61553e0735b6b07b90657b672fb6cdd015414",
+      "license": "MIT",
+      "purpose": "Swift ISO8601FormatStyle, parse strategy and Date formatting with the guest NSISO8601DateFormatter"
+    },
+    {
       "path": "src/frameworks/Foundation/Swift/NumberFormatStyle.swift",
-      "sha256": "48dd020bd8225b8e777b4ee477f42d7d83424926476b226eb9bca3147a5dd0ec",
+      "sha256": "8ce3787e919e7be5b82f0093bcd9acb729905f042be0659fc80f2974ed35e9a6",
       "license": "MIT",
       "purpose": "ICU-backed FloatingPointFormatStyle/IntegerFormatStyle/Decimal.FormatStyle families, configuration modifiers, attributed styles, parse strategies and formatted()/parsing initializers"
     },
     {
       "path": "src/frameworks/Foundation/Swift/TimerPublishing.swift",
-      "sha256": "0c0b9ea7f493221e83d2c84264219666941c1af1886d8c9813ff4027f904448c",
+      "sha256": "9cb60a5b0ce0865269d6d8e5195e03f81acdfe94ef390f80301586de76204870",
       "license": "MIT",
-      "purpose": "NSTimer.publish ConnectablePublisher and NSRunLoop.SchedulerOptions over the real NSTimer run-loop timer"
+      "purpose": "Combine timer publisher and scheduler over the Cocoa run loop and its timers"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/URLFormatStyle.swift",
+      "sha256": "bb22ddd722cda5ffc78e255cb3dea838e5e0121c0c23575ba04cc6bfdd806b64",
+      "license": "Apache-2.0 WITH Swift-exception",
+      "repository": "https://github.com/swiftlang/swift-foundation",
+      "commit": "adf36e67511da250565e10fb41a767a44eada16c",
+      "upstream_source": "Sources/FoundationInternationalization/Formatting/URLFormatStyle.swift",
+      "upstream_sha256": "62ab255e3677bfbbf1432ebadab7b8d50f2bce23687c2b1c929575fd605426c5",
+      "purpose": "URL formatting and parsing over the guest NSURLComponents implementation"
+    },
+    {
+      "path": "src/frameworks/Foundation/Swift/URLParseStrategy.swift",
+      "sha256": "d8525b4033b8b7c8ef759326f9dd709865d9581864c2f1fec1c9c688cd42b1ea",
+      "license": "Apache-2.0 WITH Swift-exception",
+      "repository": "https://github.com/swiftlang/swift-foundation",
+      "commit": "adf36e67511da250565e10fb41a767a44eada16c",
+      "upstream_source": "Sources/FoundationInternationalization/Formatting/URLParseStrategy.swift",
+      "upstream_sha256": "18987fabfc5741e19b13d74fe5098e66982f6926de25d26b942ba8fbbe9f1aff",
+      "purpose": "URL formatting and parsing over the guest NSURLComponents implementation"
     },
     {
       "path": "src/frameworks/Foundation/Swift/Calendar.swift",
-      "sha256": "68233257682672bba4ea0a5f712a75edac3becf4f0528ed57e7374defa870368",
+      "sha256": "b2d9fd54c0cf8fc484bf5667916c75c913e188b3ab15ecf84be4805ec919515e",
       "purpose": "Calendar arithmetic and components over the guest ICU-backed NSCalendar",
       "license": "MIT"
     },
     {
+      "path": "src/frameworks/Foundation/Swift/AffineTransform.swift",
+      "sha256": "2af6e70d03e9e84e956d4a07e21a23d218003bf864736df6b7ce355fd3391c22",
+      "license": "MIT",
+      "purpose": "AffineTransform value, Codable and Objective-C bridge over the guest CoreGraphics matrix functions"
+    },
+    {
       "path": "src/frameworks/Foundation/Swift/FileHandle.swift",
-      "sha256": "4408ba067db4f120900be892c1b15a5bd91b04203fae1bb807a14e3e249f20b5",
+      "sha256": "54f670906a960783aa328c6ad099cc9ce835d7c852649064a68244b9ab440c33",
       "license": "MIT",
       "purpose": "Throwing FileHandle I/O over file descriptors, including DataProtocol writes"
     },
@@ -294,7 +392,7 @@
     },
     {
       "path": "src/frameworks/Foundation/Swift/LocaleComponents.swift",
-      "sha256": "7b785f6473c036b5d30af0c2665247cd4173907444f578fd1559ef722cac0383",
+      "sha256": "837122dc888a3813f9e02a0f16f2dc742797208a22ac67293035fada298bef15",
       "license": "MIT",
       "purpose": "BCP 47 language, region and script components over the ICU locale service"
     }
@@ -384,7 +482,7 @@
     "license_url": "https://raw.githubusercontent.com/swiftlang/swift/swift-5.0-RELEASE/LICENSE.txt",
     "license_sha256": "770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55",
     "generated": "src/frameworks/Foundation/Swift/URL.swift",
-    "generated_sha256": "6e638310f0584c2ca5c214a9df4280515cdfe7c6e4e731378b896ec319e8c7b3",
+    "generated_sha256": "a94ef5b564a64bab097b0d2e2bdf4a3717e7a2282f41d180e501e38d3d36e374",
     "type_shape": "Foundation.URL nominal value with one strong NSURL reference; no FoundationEssentials alias",
     "preserved_core": [
       "__shared string/file/base initializers",
@@ -613,9 +711,23 @@
       "Sources/FoundationEssentials/AttributedString/String.Index+ABI.swift",
       "Sources/FoundationEssentials/CodableWithConfiguration.swift",
       "Sources/FoundationEssentials/LockedState.swift",
-      "Sources/FoundationEssentials/String/StringBlocks.swift"
+      "Sources/FoundationEssentials/String/StringBlocks.swift",
+      "Sources/FoundationEssentials/SortComparator.swift",
+      "Sources/FoundationInternationalization/String/KeyPathComparator.swift",
+      "Sources/FoundationInternationalization/String/String+SortComparator.swift"
     ],
     "patches": [
+      {
+        "path": "third_party/patches/swift-foundation-sort-order.patch",
+        "sha256": "95e7ccbe90a6f48a6da4664fdbbaf53d222be2c6214151ccb7e261c4980643f2",
+        "files": [
+          {
+            "path": "Sources/FoundationEssentials/SortComparator.swift",
+            "original_sha256": "91b01610be4edcbf13bfcbd0f37f8948bcbfc1a86216b657e50842891b388295",
+            "patched_sha256": "6929f5224448d04f832ee5dbcbab900a3bd2761c291a7a4b8220bd8871c0f490"
+          }
+        ]
+      },
       {
         "path": "third_party/patches/swift-foundation-attributed-string.patch",
         "sha256": "2a8e8744a4261c90046ab0e0e60c44f64e59b8f60f4af3d053d1bf97834b4f9b",
@@ -735,7 +847,7 @@
       "path": "third_party/licenses/Swift-Collections.txt",
       "sha256": "770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55"
     },
-    "scope": "Native Unicode rope, attribute runs, mutation constraints, scopes, Codable and Objective-C conversion. Apple-only grammatical inflection and presentation attributes remain excluded."
+    "scope": "Native Unicode rope, attribute runs, mutation constraints, scopes, Codable and Objective-C conversion. Swift sorting uses the same locked Foundation archive."
   },
   "markdown_backend": {
     "dependency": "libcmark-gfm",

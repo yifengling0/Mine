@@ -14,6 +14,26 @@ NSString *const MPNowPlayingInfoPropertyElapsedPlaybackTime = @"elapsedPlaybackT
 NSString *const MPNowPlayingInfoPropertyIsLiveStream = @"isLiveStream";
 NSString *const MPNowPlayingInfoPropertyPlaybackProgress = @"playbackProgress";
 NSString *const MPNowPlayingInfoPropertyPlaybackRate = @"playbackRate";
+NSString *const MPNowPlayingInfoPropertyDefaultPlaybackRate = @"defaultPlaybackRate";
+NSString *const MPNowPlayingInfoPropertyPlaybackQueueIndex = @"playbackQueueIndex";
+NSString *const MPNowPlayingInfoPropertyPlaybackQueueCount = @"playbackQueueCount";
+NSString *const MPNowPlayingInfoPropertyChapterNumber = @"chapterNumber";
+NSString *const MPNowPlayingInfoPropertyChapterCount = @"chapterCount";
+NSString *const MPNowPlayingInfoPropertyAvailableLanguageOptions = @"availableLanguageOptions";
+NSString *const MPNowPlayingInfoPropertyCurrentLanguageOptions = @"currentLanguageOptions";
+NSString *const MPNowPlayingInfoCollectionIdentifier = @"collectionIdentifier";
+NSString *const MPNowPlayingInfoPropertyExternalContentIdentifier = @"externalContentIdentifier";
+NSString *const MPNowPlayingInfoPropertyExternalUserProfileIdentifier = @"externalUserProfileIdentifier";
+NSString *const MPNowPlayingInfoPropertyServiceIdentifier = @"serviceIdentifier";
+NSString *const MPNowPlayingInfoPropertyMediaType = @"mediaType";
+NSString *const MPNowPlayingInfoPropertyAssetURL = @"assetURL";
+NSString *const MPNowPlayingInfoPropertyCurrentPlaybackDate = @"currentPlaybackDate";
+NSString *const MPNowPlayingInfoPropertyAdTimeRanges = @"adTimeRanges";
+NSString *const MPNowPlayingInfoPropertyCreditsStartTime = @"creditsStartTime";
+NSString *const MPNowPlayingInfoPropertyInternationalStandardRecordingCode = @"internationalStandardRecordingCode";
+NSString *const MPNowPlayingInfoPropertyExcludeFromSuggestions = @"excludeFromSuggestions";
+NSString *const MPNowPlayingInfoProperty1x1AnimatedArtwork = @"1x1AnimatedArtwork";
+NSString *const MPNowPlayingInfoProperty3x4AnimatedArtwork = @"3x4AnimatedArtwork";
 
 @implementation MPNowPlayingInfoCenter {
     NSDictionary *_nowPlayingInfo;

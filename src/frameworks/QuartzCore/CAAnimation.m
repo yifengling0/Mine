@@ -8,6 +8,8 @@
 
 NSString *const kCAAnimationLinear=@"linear",*const kCAAnimationDiscrete=@"discrete",*const kCAAnimationPaced=@"paced",*const kCAAnimationCubic=@"cubic",*const kCAAnimationCubicPaced=@"cubicPaced";
 NSString *const kCAAnimationRotateAuto=@"auto",*const kCAAnimationRotateAutoReverse=@"autoReverse";
+NSString *const kCATransition=@"transition";
+NSString *const kCAValueFunctionRotateZ=@"rotateZ";
 NSString *const kCATransitionFade=@"fade",*const kCATransitionMoveIn=@"moveIn",*const kCATransitionPush=@"push",*const kCATransitionReveal=@"reveal";
 NSString *const kCATransitionFromRight=@"fromRight",*const kCATransitionFromLeft=@"fromLeft",*const kCATransitionFromTop=@"fromTop",*const kCATransitionFromBottom=@"fromBottom";
 CFTimeInterval CACurrentMediaTime(void){return NSProcessInfo.processInfo.systemUptime;}
@@ -39,6 +41,29 @@ CFTimeInterval CACurrentMediaTime(void){return NSProcessInfo.processInfo.systemU
 - (void)setValue:(id)value forUndefinedKey:(NSString *)key{if(value)_extraValues[key]=value;else [_extraValues removeObjectForKey:key];}
 - (void)runActionForKey:(NSString *)event object:(id)object arguments:(NSDictionary *)arguments{if([object isKindOfClass:CALayer.class])[object addAnimation:self forKey:event];else mineRaise(NSInvalidArgumentException,@"CAAnimation action requires a layer");}
 - (void)dealloc{[_delegate release];[_timingFunction release];[_fillMode release];[_extraValues release];[super dealloc];}
+@end
+@implementation CAValueFunction
++ (instancetype)functionWithName:(NSString *)name {
+    if (![name isEqualToString:kCAValueFunctionRotateZ]) return nil;
+    CAValueFunction *function = [[[self alloc] init] autorelease];
+    function->_name = [name copy];
+    return function;
+}
++ (BOOL)supportsSecureCoding { return YES; }
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if ((self = [super init])) {
+        NSString *name = [coder decodeObjectOfClass:NSString.class forKey:@"name"];
+        if (![name isEqualToString:kCAValueFunctionRotateZ]) {
+            [self release];
+            return nil;
+        }
+        _name = [name copy];
+    }
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder { [coder encodeObject:_name forKey:@"name"]; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return [self retain]; }
+- (void)dealloc { [_name release]; [super dealloc]; }
 @end
 @implementation CAPropertyAnimation
 + (instancetype)animationWithKeyPath:(NSString *)path{CAPropertyAnimation *a=[self animation];a.keyPath=path;return a;}

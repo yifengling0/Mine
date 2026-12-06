@@ -81,6 +81,25 @@ public struct CocoaError : _BridgedStoredNSError {
 }
 
 extension CocoaError {
+    public static var fileNoSuchFile: Code { .fileNoSuchFile }
+    public static var fileReadNoSuchFile: Code { .fileReadNoSuchFile }
+    public static var fileWriteFileExists: Code { .fileWriteFileExists }
+
+    public static func error(_ code: Code, userInfo: [AnyHashable: Any]? = nil,
+                             url: URL? = nil) -> any Error {
+        let info = NSMutableDictionary(capacity: (userInfo?.count ?? 0) + (url == nil ? 0 : 1))!
+        for (key, value) in userInfo ?? [:] {
+            if let object = (key.base as AnyObject) as? any NSCopying {
+                info.setObject(value, forKey: object)
+            }
+        }
+        if let url {
+            info.setObject(url._bridgeToObjectiveC(), forKey: (NSURLErrorKey as String)._bridgeToObjectiveC())
+        }
+        let error = NSError(domain: errorDomain, code: code.rawValue, userInfo: info)!
+        return CocoaError(_nsError: error)
+    }
+
     public var isFileError: Bool {
         let value = code.rawValue
         return (4...1023).contains(value)

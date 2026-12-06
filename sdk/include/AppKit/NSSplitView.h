@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 #import <AppKit/NSView.h>
+#import <AppKit/NSViewController.h>
 #import <Foundation/NSLayoutConstraint.h>
 @class NSColor, NSSplitView;
 typedef NSString *NSSplitViewAutosaveName;
@@ -14,6 +15,7 @@ FOUNDATION_EXPORT NSNotificationName const NSSplitViewWillResizeSubviewsNotifica
     NSSplitViewDidResizeSubviewsNotification;
 @protocol NSSplitViewDelegate <NSObject>
 @optional
+- (void)splitView:(NSSplitView *)view resizeSubviewsWithOldSize:(NSSize)oldSize;
 - (CGFloat)splitView:(NSSplitView *)view
     constrainMinCoordinate:(CGFloat)min
                ofSubviewAt:(NSInteger)index;
@@ -33,6 +35,11 @@ FOUNDATION_EXPORT NSNotificationName const NSSplitViewWillResizeSubviewsNotifica
 @property(nonatomic, copy) NSSplitViewAutosaveName autosaveName;
 @property(readonly) CGFloat dividerThickness;
 @property(readonly) NSColor *dividerColor;
+@property(readonly, copy) NSArray<NSView *> *arrangedSubviews;
+@property(nonatomic) BOOL arrangesAllSubviews;
+- (void)addArrangedSubview:(NSView *)view;
+- (void)insertArrangedSubview:(NSView *)view atIndex:(NSInteger)index;
+- (void)removeArrangedSubview:(NSView *)view;
 - (void)drawDividerInRect:(NSRect)rect;
 - (void)adjustSubviews;
 - (NSLayoutPriority)holdingPriorityForSubviewAtIndex:(NSInteger)index;
@@ -41,4 +48,24 @@ FOUNDATION_EXPORT NSNotificationName const NSSplitViewWillResizeSubviewsNotifica
 - (CGFloat)minPossiblePositionOfDividerAtIndex:(NSInteger)i;
 - (CGFloat)maxPossiblePositionOfDividerAtIndex:(NSInteger)i;
 - (void)setPosition:(CGFloat)position ofDividerAtIndex:(NSInteger)i;
+@end
+
+@interface NSSplitViewItem : NSObject
++ (instancetype)splitViewItemWithViewController:(NSViewController *)controller;
++ (instancetype)sidebarWithViewController:(NSViewController *)controller;
++ (instancetype)contentListWithViewController:(NSViewController *)controller;
+@property(nonatomic, readonly, retain) NSViewController *viewController;
+@property(nonatomic) BOOL canCollapse;
+@property(nonatomic, getter=isCollapsed) BOOL collapsed;
+@property(nonatomic) NSLayoutPriority holdingPriority;
+@end
+
+@interface NSSplitViewController : NSViewController <NSSplitViewDelegate>
+@property(nonatomic, retain) NSSplitView *splitView;
+@property(nonatomic, copy) NSArray<NSSplitViewItem *> *splitViewItems;
+- (void)addSplitViewItem:(NSSplitViewItem *)item;
+- (void)insertSplitViewItem:(NSSplitViewItem *)item atIndex:(NSInteger)index;
+- (void)removeSplitViewItem:(NSSplitViewItem *)item;
+- (NSSplitViewItem *)splitViewItemForViewController:(NSViewController *)controller;
+- (void)toggleSidebar:(id)sender;
 @end

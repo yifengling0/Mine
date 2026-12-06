@@ -23,9 +23,12 @@ FOUNDATION_EXPORT NSNotificationName const NSMenuDidAddItemNotification,NSMenuDi
 - (void)encodeWithCoder:(NSCoder *)coder;
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
 + (NSMenuItem *)separatorItem;
++ (nonnull instancetype)sectionHeaderWithTitle:(nonnull NSString *)title
+    __attribute__((swift_name("mineSectionHeader(title:)")));
 @property(class) BOOL usesUserKeyEquivalents;
 @property(readonly, copy) NSString *userKeyEquivalent;
 @property(copy) NSString *title, *keyEquivalent, *toolTip;
+@property(copy) NSAttributedString *attributedTitle;
 @property(nonatomic,copy) NSUserInterfaceItemIdentifier identifier;
 @property NSEventModifierFlags keyEquivalentModifierMask;
 @property(assign) id target;
@@ -33,9 +36,12 @@ FOUNDATION_EXPORT NSNotificationName const NSMenuDidAddItemNotification,NSMenuDi
 @property NSInteger tag, state, indentationLevel;
 @property(getter=isEnabled) BOOL enabled;
 @property(getter=isHidden) BOOL hidden;
+@property(readonly, getter=isHiddenOrHasHiddenAncestor) BOOL hiddenOrHasHiddenAncestor;
+@property(readonly, getter=isHighlighted) BOOL highlighted;
 @property(getter=isAlternate) BOOL alternate;
 @property BOOL allowsKeyEquivalentWhenHidden;
 @property(readonly, getter=isSeparatorItem) BOOL separatorItem;
+@property(readonly, getter=isSectionHeader) BOOL sectionHeader;
 @property(readonly, assign) NSMenu *menu;
 @property(retain) NSMenu *submenu;
 @property(readonly) BOOL hasSubmenu;
@@ -43,6 +49,7 @@ FOUNDATION_EXPORT NSNotificationName const NSMenuDidAddItemNotification,NSMenuDi
 @property(retain) id representedObject, image, view;
 @end
 @interface NSMenu : NSObject <NSCopying, NSCoding, NSUserInterfaceItemIdentification>
+@property(readonly) CGFloat menuBarHeight;
 - (instancetype)initWithCoder:(NSCoder *)coder;
 - (void)encodeWithCoder:(NSCoder *)coder;
 @property(nonatomic, retain) NSFont *font;
@@ -52,6 +59,11 @@ FOUNDATION_EXPORT NSNotificationName const NSMenuDidAddItemNotification,NSMenuDi
 @property(nonatomic,copy) NSUserInterfaceItemIdentifier identifier;
 @property BOOL autoenablesItems;
 @property BOOL showsStateColumn;
+@property BOOL allowsContextMenuPlugIns;
+@property(readonly) NSUInteger propertiesToUpdate;
+@property(readonly, assign) NSMenuItem *highlightedItem;
+@property NSUserInterfaceLayoutDirection userInterfaceLayoutDirection;
+@property(readonly) NSSize size;
 @property CGFloat minimumWidth;
 @property(readonly, assign) NSMenu *supermenu;
 @property(readonly) NSInteger numberOfItems;
@@ -79,7 +91,10 @@ FOUNDATION_EXPORT NSNotificationName const NSMenuDidAddItemNotification,NSMenuDi
 - (void)update;
 - (BOOL)performKeyEquivalent:(NSEvent *)event;
 - (void)performActionForItemAtIndex:(NSInteger)index;
++ (void)popUpContextMenu:(NSMenu *)menu withEvent:(NSEvent *)event forView:(NSView *)view;
 - (BOOL)popUpMenuPositioningItem:(NSMenuItem *)item atLocation:(NSPoint)location inView:(NSView *)view;
+- (void)cancelTracking;
+- (void)cancelTrackingWithoutAnimation;
 @end
 
 FOUNDATION_EXPORT NSNotificationName const NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification;

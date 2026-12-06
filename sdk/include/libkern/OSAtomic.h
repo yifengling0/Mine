@@ -30,6 +30,7 @@ bool OSAtomicCompareAndSwapIntBarrier(int, int, volatile int *);
 int32_t OSAtomicIncrement32Barrier(volatile int32_t *);
 int32_t OSAtomicDecrement32Barrier(volatile int32_t *);
 int64_t OSAtomicIncrement64(volatile int64_t *);
+int64_t OSAtomicAdd64(int64_t, volatile int64_t *);
 void OSAtomicEnqueue(OSQueueHead *, void *, size_t);
 void *OSAtomicDequeue(OSQueueHead *, size_t);
 void OSAtomicFifoEnqueue(OSFifoQueueHead *, void *, size_t);

@@ -1272,6 +1272,32 @@ static std::pair<unsigned, unsigned> variableVectorShifts() {
     return {checks, nativeChecks};
 }
 
+static void vectorMinMaxAcrossLanes() {
+    EdgeFixture f;
+    f.code[9] = 0xd65f03c0; // ret
+    for (bool wide : {false, true})
+    for (unsigned size = 0; size < (wide ? 3u : 2u); ++size)
+    for (bool unsignedLanes : {false, true})
+    for (bool minimum : {false, true}) {
+        constexpr unsigned source = 5;
+        const unsigned bits = 8u << size;
+        const uint64_t sign = uint64_t{1} << (bits - 1);
+        f.code[8] = 0x0e30a800 | (uint32_t(wide) << 30) | (uint32_t(unsignedLanes) << 29) |
+                    (size << 22) | (uint32_t(minimum) << 16) | (source << 5) | source;
+        f.cpu.invalidateTranslations(f.address(8), sizeof(uint32_t));
+        f.reset(8);
+        const uint64_t mask = (sign << 1) - 1;
+        // The upper half contains the unsigned maximum and signed maximum.
+        f.cpu.state_.v[source] = {1 | (sign << bits), mask | ((sign - 1) << bits)};
+        f.cpu.runBlock();
+        const uint64_t expected = unsignedLanes ? (minimum ? uint64_t(size == 2) : wide ? mask : sign)
+                                                 : (minimum ? sign : wide ? sign - 1 : 1);
+        require(f.cpu.state_.v[source] == std::array<uint64_t, 2>{expected, 0},
+                "SIMD min/max reduction selected the wrong lane or left stale upper bits");
+        require(f.cpu.state_.nzcv == 0xb0000000, "SIMD min/max reduction changed NZCV");
+    }
+}
+
 int main() {
     try {
         alignas(16) std::array<uint32_t, 48> code{};
@@ -1340,6 +1366,7 @@ int main() {
         directHostCalls();
         vectorLaneTransfers();
         indexedVectorMultiply();
+        vectorMinMaxAcrossLanes();
         bitfieldMerge();
         vectorBitSelect();
         scalarImmediatesAndExtract();

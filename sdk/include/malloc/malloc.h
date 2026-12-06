@@ -37,6 +37,7 @@ typedef struct {
 } vm_range_t;
 typedef kern_return_t memory_reader_t(task_t, vm_address_t, vm_size_t, void **);
 typedef void vm_range_recorder_t(task_t, void *, unsigned, vm_range_t *, unsigned);
+kern_return_t malloc_get_all_zones(task_t, memory_reader_t *, vm_address_t **, unsigned *);
 #define MALLOC_PTR_IN_USE_RANGE_TYPE 1
 #define MALLOC_PTR_REGION_RANGE_TYPE 2
 #define MALLOC_ADMIN_REGION_RANGE_TYPE 4

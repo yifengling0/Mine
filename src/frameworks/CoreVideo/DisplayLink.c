@@ -2,6 +2,7 @@
 #include <CoreVideo/CoreVideo.h>
 #include <mach/mach_time.h>
 #include <mine/display_abi.h>
+#include <mine/opengl_abi.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -234,6 +235,20 @@ CVReturn CVDisplayLinkSetCurrentCGDisplay(CVDisplayLinkRef l, uint32_t displayID
     }
     pthread_mutex_unlock(&l->mutex);
     return kCVReturnSuccess;
+}
+CVReturn CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(CVDisplayLinkRef link,
+                                                         CGLContextObj context,
+                                                         CGLPixelFormatObj format) {
+    if (!link || !context || !format)
+        return kCVReturnInvalidArgument;
+    uint32_t display = 0;
+    if (mine_cgl_display(context, format, &display) != kCGLNoError)
+        return kCVReturnInvalidArgument;
+    // The drawable may be offscreen, or its output may have disconnected.
+    CVReturn result = CVDisplayLinkSetCurrentCGDisplay(link, display);
+    if (display && result == kCVReturnInvalidDisplay)
+        return CVDisplayLinkSetCurrentCGDisplay(link, 0);
+    return result;
 }
 uint32_t CVDisplayLinkGetCurrentCGDisplay(CVDisplayLinkRef l) {
     if (!l) return 0;

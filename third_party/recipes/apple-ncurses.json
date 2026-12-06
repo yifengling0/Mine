@@ -1,0 +1,9 @@
+{
+  "extract_directories": ["ncurses"],
+  "required_source_files": [
+    "ncurses/configure",
+    "ncurses/COPYING",
+    "ncurses/ncurses/base/nc_abi.c",
+    "ncurses/panel/p_new.c"
+  ]
+}

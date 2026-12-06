@@ -42,6 +42,13 @@ extension Locale {
                 script = (locale.object(forKey: NSLocaleScriptCode) as? String).map { Script($0) }
                 region = locale.countryCode.map { Region($0) }
             }
+            fileprivate var identifier: String {
+                var values: [String: String] = [:]
+                values[NSLocaleLanguageCode] = languageCode?.identifier
+                values[NSLocaleScriptCode] = script?.identifier
+                values[NSLocaleCountryCode] = region?.identifier
+                return NSLocale.localeIdentifier(fromComponents: values as NSDictionary)
+            }
         }
         fileprivate let components: Components
         public init(components: Components) { self.components = components }
@@ -52,6 +59,24 @@ extension Locale {
         public var languageCode: LanguageCode? { components.languageCode }
         public var script: Script? { components.script }
         public var region: Region? { components.region }
+        public var maximalIdentifier: String {
+            NSLocale.mineLanguageIdentifier(components.identifier, maximize: true)
+        }
+        public var minimalIdentifier: String {
+            NSLocale.mineLanguageIdentifier(components.identifier, maximize: false)
+        }
+        public func isEquivalent(to language: Language) -> Bool {
+            maximalIdentifier == language.maximalIdentifier
+        }
+    }
+
+    public init(languageComponents: Language.Components) {
+        self.init(identifier: languageComponents.identifier)
+    }
+
+    public init(languageCode: LanguageCode? = nil, script: Script? = nil, languageRegion: Region? = nil) {
+        self.init(languageComponents: Language.Components(languageCode: languageCode, script: script,
+                                                          region: languageRegion))
     }
 
     public struct Components: Hashable, Codable, Sendable {

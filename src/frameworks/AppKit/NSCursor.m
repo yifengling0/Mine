@@ -3,6 +3,7 @@
 #include <math.h>
 #include <limits.h>
 static NSCursor *current;
+static NSMutableArray *cursorStack;
 static BOOL hiddenUntilMotion;
 @implementation NSCursor {
     const char *_waylandName;
@@ -72,6 +73,7 @@ static BOOL hiddenUntilMotion;
 + (NSCursor *)arrowCursor {return [self mineCursorNamed:@"default"];}
 + (NSCursor *)pointingHandCursor {return [self mineCursorNamed:@"pointer"];}
 + (NSCursor *)IBeamCursor {return [self mineCursorNamed:@"text"];}
++ (NSCursor *)IBeamCursorForVerticalLayout {return [self mineCursorNamed:@"vertical-text"];}
 + (NSCursor *)crosshairCursor {return [self mineCursorNamed:@"crosshair"];}
 + (NSCursor *)openHandCursor {return [self mineCursorNamed:@"grab"];}
 + (NSCursor *)closedHandCursor {return [self mineCursorNamed:@"grabbing"];}
@@ -80,6 +82,11 @@ static BOOL hiddenUntilMotion;
 + (NSCursor *)operationNotAllowedCursor {return [self mineCursorNamed:@"not-allowed"];}
 + (NSCursor *)resizeLeftRightCursor {return [self mineCursorNamed:@"ew-resize"];}
 + (NSCursor *)resizeUpDownCursor {return [self mineCursorNamed:@"ns-resize"];}
++ (NSCursor *)resizeLeftCursor {return [self mineCursorNamed:@"w-resize"];}
++ (NSCursor *)resizeRightCursor {return [self mineCursorNamed:@"e-resize"];}
++ (NSCursor *)resizeUpCursor {return [self mineCursorNamed:@"n-resize"];}
++ (NSCursor *)resizeDownCursor {return [self mineCursorNamed:@"s-resize"];}
++ (NSCursor *)contextualMenuCursor {return [self mineCursorNamed:@"context-menu"];}
 + (NSCursor *)currentCursor {
     return current ?: self.arrowCursor;
 }
@@ -103,5 +110,20 @@ static BOOL hiddenUntilMotion;
     [current release];
     current = self;
     [NSCursor mineApply];
+}
+- (void)push {
+    if (!cursorStack) cursorStack = [NSMutableArray new];
+    [cursorStack addObject:NSCursor.currentCursor];
+    [self set];
+}
++ (void)pop {
+    NSCursor *previous = cursorStack.lastObject;
+    if (previous) {
+        [previous set];
+        [cursorStack removeLastObject];
+    }
+}
+- (void)pop {
+    [NSCursor pop];
 }
 @end

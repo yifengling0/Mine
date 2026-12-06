@@ -5,8 +5,10 @@
 #import "AppKitPrivate.h"
 #import <AppKit/NSNib.h>
 #import <AppKit/NSNibOutletConnector.h>
+#import <AppKit/NSLayoutGuide.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 NSString *const NSNibOwner = @"NSOwner", *const NSNibTopLevelObjects = @"NSTopLevelObjects";
@@ -69,6 +71,11 @@ static NSRect viewRect(NSCoder *coder) {
             if (![child isKindOfClass:NSView.class])
                 archiveError(@"Invalid child view in nib");
             [self addSubview:child];
+        }
+        for (NSLayoutGuide *guide in field(c, @"NSViewLayoutGuides")) {
+            if (![guide isKindOfClass:NSLayoutGuide.class])
+                archiveError(@"Invalid layout guide in nib");
+            [self addLayoutGuide:guide];
         }
     }
     return self;
@@ -157,6 +164,7 @@ static NSRect viewRect(NSCoder *coder) {
             self.editable = (flags & 0x10000000U) != 0;
             self.highlighted = (flags & 0x40000000U) != 0;
             self.bezeled = (flags & 0x00400000U) != 0;
+            self.scrollable = (flags & 0x00100000U) != 0;
             // Archived continuous/action-on-drag bits differ from the live
             // NSCell ivar layout. Restore tracking before connecting actions.
             self.continuous = (flags & 0x00080100U) != 0;
@@ -299,6 +307,7 @@ static NSRect viewRect(NSCoder *coder) {
                     keyEquivalent:field(c, @"NSKeyEquiv") ?: @""];
     }
     if (self) {
+        if ([c decodeBoolForKey:@"NSIsSectionHeader"]) [self mineMarkAsSectionHeader];
         NSString *identifier=field(c,@"NSUserInterfaceItemIdentifier");
         if(identifier && ![identifier isKindOfClass:NSString.class])archiveError(@"Invalid menu item identifier");
         self.identifier=identifier;
@@ -383,6 +392,11 @@ static NSRect viewRect(NSCoder *coder) {
     [super dealloc];
 }
 @end
+static char outletEncodingCode(const char *type) {
+    while (*type && strchr("rnNoORV", *type)) ++type;
+    return *type;
+}
+
 @implementation NSNibOutletConnector
 - (void)establishConnection {
     id source = self.source;
@@ -392,7 +406,22 @@ static NSRect viewRect(NSCoder *coder) {
     // AppKit outlet loading is separate from KVC: only the public setter or
     // an exactly named ivar is considered. Missing outlets remain unconnected.
     SEL setter = mineKeySelector(@"set", label, @":");
-    if ([source respondsToSelector:setter]) {
+    BOOL responds = [source respondsToSelector:setter];
+    Method method = responds ? class_getInstanceMethod(object_getClass(source), setter) : NULL;
+    NSMethodSignature *signature = nil;
+    if (responds && !method)
+        signature = [source methodSignatureForSelector:setter];
+    // A forwarding owner can advertise all outlet setters. Only invoke a
+    // forwarded setter with a signature compatible with an object outlet.
+    BOOL forwardedOutlet = NO;
+    if (signature.numberOfArguments == 3 && outletEncodingCode(signature.methodReturnType) == 'v') {
+        char receiver = outletEncodingCode([signature getArgumentTypeAtIndex:0]);
+        char value = outletEncodingCode([signature getArgumentTypeAtIndex:2]);
+        forwardedOutlet = (receiver == '@' || receiver == '#') &&
+                          outletEncodingCode([signature getArgumentTypeAtIndex:1]) == ':' &&
+                          (value == '@' || value == '#');
+    }
+    if (method || forwardedOutlet) {
         ((void (*)(id, SEL, id))objc_msgSend)(source, setter, self.destination);
         return;
     }
@@ -411,9 +440,8 @@ static NSRect viewRect(NSCoder *coder) {
         }
         return;
     }
-    const char *type = ivar_getTypeEncoding(ivar);
-    while (*type && strchr("rnNoORV", *type)) ++type;
-    if (*type != '@' && *type != '#')
+    char type = outletEncodingCode(ivar_getTypeEncoding(ivar));
+    if (type != '@' && type != '#')
         mineRaise(NSInvalidArgumentException, @"A nib outlet must refer to an object instance variable");
 
     // Setter dispatch already participates in automatic KVO. Direct ivar
@@ -616,6 +644,24 @@ static NSURL *archiveURL(NSURL *url) {
     }
     return nil;
 }
+
+static NSURL *storyboardNibURL(NSURL *directory, NSString *name) {
+    if (![name isKindOfClass:NSString.class] || !name.length ||
+        ![name isEqual:name.lastPathComponent] || [name isEqual:@"."] || [name isEqual:@".."])
+        return nil;
+    return [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"nib"]];
+}
+
+@interface MineStoryboardSceneOwner : NSObject
+@property(retain) id sceneController;
+@end
+@implementation MineStoryboardSceneOwner
+- (void)dealloc {
+    [_sceneController release];
+    [super dealloc];
+}
+@end
+
 @implementation NSNib {
     NSData *_data;
     NSBundle *_bundle;
@@ -645,20 +691,33 @@ static NSURL *archiveURL(NSURL *url) {
     for(NSString *path=u.path;path.length>1;path=path.stringByDeletingLastPathComponent){
         if([@[@"app",@"bundle",@"framework"] containsObject:path.pathExtension]){bundle=[NSBundle bundleWithPath:path];break;}
     }
-    if ((self = [self initWithNibData:[NSData dataWithContentsOfURL:archiveURL(u)] bundle:bundle]))
-        _stringsTable = [u.path.lastPathComponent.stringByDeletingPathExtension copy];
+    return [self mineInitWithURL:u bundle:bundle];
+}
+- (instancetype)mineInitWithURL:(NSURL *)url bundle:(NSBundle *)bundle {
+    NSData *data = [NSData dataWithContentsOfURL:archiveURL(url)];
+    if (!data && url)
+        fprintf(stderr, "mine: nib resource unreadable: %s\n", url.lastPathComponent.UTF8String);
+    if ((self = [self initWithNibData:data bundle:bundle]))
+        _stringsTable = [url.path.lastPathComponent.stringByDeletingPathExtension copy];
     return self;
 }
 - (instancetype)initWithNibNamed:(NSString *)name bundle:(NSBundle *)bundle {
-    NSURL *u = [(bundle ?: [NSBundle mainBundle]) URLForResource:name
-                                                   withExtension:[name.pathExtension isEqual:@"nib"]
-                                                                     ? nil
-                                                                     : @"nib"];
-    if ((self = [self initWithNibData:[NSData dataWithContentsOfURL:archiveURL(u)] bundle:bundle ?: NSBundle.mainBundle]))
-        _stringsTable = [name.lastPathComponent.stringByDeletingPathExtension copy];
-    return self;
+    bundle = bundle ?: NSBundle.mainBundle;
+    NSURL *url = [bundle URLForResource:name
+                         withExtension:[name.pathExtension isEqual:@"nib"] ? nil : @"nib"];
+    return [self mineInitWithURL:url bundle:bundle];
 }
 - (BOOL)instantiateWithOwner:(id)owner topLevelObjects:(NSArray **)objects {
+    return [self mineInstantiateWithOwner:owner externalObjects:nil topLevelObjects:objects];
+}
+- (BOOL)mineInstantiateWithOwner:(id)owner externalObjects:(NSDictionary *)externalObjects
+                  topLevelObjects:(NSArray **)objects {
+    return [self mineInstantiateWithOwner:owner externalObjects:externalObjects
+                               storyboard:nil directory:nil creator:nil topLevelObjects:objects];
+}
+- (BOOL)mineInstantiateWithOwner:(id)owner externalObjects:(NSDictionary *)externalObjects
+                      storyboard:(NSStoryboard *)storyboard directory:(NSURL *)directory
+                         creator:(NSStoryboardControllerCreator)creator topLevelObjects:(NSArray **)objects {
     if (objects)
         *objects = nil;
     @try {
@@ -686,6 +745,12 @@ static NSURL *archiveURL(NSURL *url) {
                 continue;
             id item = records[i];
             NSString *type = [u mineClassNameForRecord:item];
+            if (externalObjects && [type isEqual:@"NSNibExternalObjectPlaceholder"]) {
+                NSString *key = [u mineDecodeReference:item[@"NSExternalObjectPlaceholderIdentifier"]];
+                id replacement = key ? externalObjects[key] : nil;
+                [u mineSubstitute:replacement atReference:@{@"CF$UID": @(i)}];
+                continue;
+            }
             if ([type isEqual:@"NSLocalizableString"]) {
                 NSString *key = [u mineDecodeReference:item[@"NSKey"]];
                 NSString *text = [u mineDecodeReference:item[@"NSDev"]];
@@ -739,9 +804,42 @@ static NSURL *archiveURL(NSURL *url) {
                 [u mineSubstitute:NSApplication.sharedApplication atReference:@{@"CF$UID" : @(i)}];
                 continue;
             }
-            BOOL plain = [[item objectForKey:@"NSInitializeWithInit"] boolValue] ||
+            // Custom object placeholders name the class but carry no keyed
+            // state for it. Its initializer may create the controller's view.
+            BOOL plain = [type isEqual:@"NSCustomObject"] ||
+                         [[item objectForKey:@"NSInitializeWithInit"] boolValue] ||
                          !class_getInstanceMethod(c, @selector(initWithCoder:));
             [u mineUseClass:c atIndex:i plainInit:plain];
+        }
+        if (storyboard) {
+            NSUInteger connectionsIndex = [u mineReferenceIndex:record[@"NSConnections"]];
+            id connections = connectionsIndex < records.count ? records[connectionsIndex] : nil;
+            NSArray *references = [connections isKindOfClass:NSDictionary.class] ? connections[@"NS.objects"] : nil;
+            NSUInteger ownerIndex = [u mineReferenceIndex:external];
+            for (id reference in references) {
+                NSUInteger connectionIndex = [u mineReferenceIndex:reference];
+                if (connectionIndex >= records.count) continue;
+                id connection = records[connectionIndex];
+                if (![connection isKindOfClass:NSDictionary.class] ||
+                    [u mineReferenceIndex:connection[@"NSSource"]] != ownerIndex ||
+                    ![[u mineDecodeReference:connection[@"NSLabel"]] isEqual:@"sceneController"])
+                    continue;
+                id controllerReference = connection[@"NSDestination"];
+                NSUInteger controllerIndex = [u mineReferenceIndex:controllerReference];
+                if (!controllerIndex || controllerIndex >= records.count) return NO;
+                if (creator) [u mineUseCreator:creator atIndex:controllerIndex];
+                id controller = [u mineDecodeReference:controllerReference];
+                if ([controller isKindOfClass:NSViewController.class]) {
+                    NSDictionary *scene = records[controllerIndex];
+                    NSString *name = [u mineDecodeReference:scene[@"NSNibName"]];
+                    NSDictionary *objects = [u mineDecodeReference:scene[@"NSExternalObjectsTableForViewLoading"]];
+                    [(NSViewController *)controller mineSetStoryboard:storyboard
+                        viewNib:storyboardNibURL(directory, name) externalObjects:objects bundle:_bundle];
+                } else if ([controller isKindOfClass:NSWindowController.class]) {
+                    [(NSWindowController *)controller mineSetStoryboard:storyboard];
+                }
+                break;
+            }
         }
         MineNibData *graph = nil;
         if (root) {
@@ -808,6 +906,13 @@ static NSURL *archiveURL(NSURL *url) {
             if(![view isKindOfClass:NSView.class])archiveError(@"Constraint owner is not a view");
             [view addConstraints:[u mineDecodeReference:record[@"NSViewConstraints"]]];
         }
+        for (NSUInteger i = 1; i < records.count; ++i) {
+            id record = records[i];
+            if (![record isKindOfClass:NSDictionary.class] || !record[@"NSLayoutGuideSystemConstraints"]) continue;
+            id guide = [u mineDecodeReference:@{@"CF$UID": @(i)}];
+            if (![guide isKindOfClass:NSLayoutGuide.class]) archiveError(@"Invalid system layout guide in nib");
+            [NSLayoutConstraint activateConstraints:[u mineDecodeReference:record[@"NSLayoutGuideSystemConstraints"]]];
+        }
         [u finishDecoding];
         NSHashTable *awoken = [NSHashTable hashTableWithOptions:NSHashTableObjectPointerPersonality];
         for (id obj in [u mineDecodedObjects]) {
@@ -827,6 +932,8 @@ static NSURL *archiveURL(NSURL *url) {
             *objects = out;
         return YES;
     } @catch (NSException *e) {
+        fprintf(stderr, "mine: nib %s could not be instantiated: %s: %s\n",
+                (_stringsTable ?: @"embedded").UTF8String, e.name.UTF8String, e.reason.UTF8String);
         return NO;
     }
 }
@@ -845,6 +952,70 @@ static NSURL *archiveURL(NSURL *url) {
     [_data release];
     [_bundle release];
     [_stringsTable release];
+    [super dealloc];
+}
+@end
+
+@implementation NSStoryboard {
+    NSBundle *_bundle;
+    NSURL *_directory;
+    NSDictionary *_info;
+}
++ (NSStoryboard *)mainStoryboard {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *name = bundle.infoDictionary[@"NSMainStoryboardFile"];
+    return name.length ? [self storyboardWithName:name bundle:bundle] : nil;
+}
++ (instancetype)storyboardWithName:(NSStoryboardName)name bundle:(NSBundle *)bundle {
+    bundle = bundle ?: NSBundle.mainBundle;
+    NSURL *directory = [bundle URLForResource:name withExtension:@"storyboardc"];
+    NSDictionary *info = directory ? [NSDictionary dictionaryWithContentsOfURL:
+        [directory URLByAppendingPathComponent:@"Info.plist"]] : nil;
+    if (![info[@"NSViewControllerIdentifiersToNibNames"] isKindOfClass:NSDictionary.class])
+        mineRaise(NSInvalidArgumentException, [NSString stringWithFormat:@"Could not load storyboard %@", name]);
+    NSStoryboard *storyboard = [[[self alloc] init] autorelease];
+    storyboard->_bundle = [bundle retain];
+    storyboard->_directory = [directory retain];
+    storyboard->_info = [info retain];
+    return storyboard;
+}
+- (id)instantiateInitialController {
+    return [self instantiateInitialControllerWithCreator:nil];
+}
+- (id)instantiateInitialControllerWithCreator:(NSStoryboardControllerCreator)creator {
+    NSString *identifier = _info[@"NSStoryboardDesignatedEntryPointIdentifier"];
+    return identifier.length ? [self instantiateControllerWithIdentifier:identifier creator:creator] : nil;
+}
+- (id)instantiateControllerWithIdentifier:(NSStoryboardSceneIdentifier)identifier {
+    return [self instantiateControllerWithIdentifier:identifier creator:nil];
+}
+- (id)instantiateControllerWithIdentifier:(NSStoryboardSceneIdentifier)identifier
+                                  creator:(NSStoryboardControllerCreator)creator {
+    NSString *name = _info[@"NSViewControllerIdentifiersToNibNames"][identifier];
+    NSURL *url = storyboardNibURL(_directory, name);
+    NSNib *nib = url ? [[[NSNib alloc] mineInitWithURL:url bundle:_bundle] autorelease] : nil;
+    if (!nib)
+        mineRaise(NSInvalidArgumentException, [NSString stringWithFormat:@"Unknown storyboard scene %@", identifier]);
+    MineStoryboardSceneOwner *owner = [[[MineStoryboardSceneOwner alloc] init] autorelease];
+    if (![nib mineInstantiateWithOwner:owner externalObjects:@{@"NSStoryboardPlaceholder": self}
+                            storyboard:self directory:_directory creator:creator topLevelObjects:NULL] ||
+        !owner.sceneController)
+        mineRaise(NSInternalInconsistencyException, [NSString stringWithFormat:@"Could not load storyboard scene %@", identifier]);
+    return owner.sceneController;
+}
+- (BOOL)mineLoadMainMenuForApplication:(NSApplication *)app topLevelObjects:(NSArray **)objects {
+    NSString *identifier = _info[@"NSStoryboardMainMenu"];
+    NSString *name = identifier ? _info[@"NSViewControllerIdentifiersToNibNames"][identifier] : nil;
+    if (!name) return YES;
+    NSURL *url = storyboardNibURL(_directory, name);
+    NSNib *nib = url ? [[[NSNib alloc] mineInitWithURL:url bundle:_bundle] autorelease] : nil;
+    return [nib mineInstantiateWithOwner:app externalObjects:@{@"NSStoryboardPlaceholder": self}
+                         topLevelObjects:objects];
+}
+- (void)dealloc {
+    [_bundle release];
+    [_directory release];
+    [_info release];
     [super dealloc];
 }
 @end

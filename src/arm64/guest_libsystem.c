@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <stddef.h>
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <sched.h>
 #include <stdarg.h>
@@ -176,6 +177,15 @@ off_t lseek(int fd, off_t offset, int origin) {
 int ftruncate(int fd, off_t size) { return mine_host_arm64_ftruncate(fd, size); }
 int fsync(int fd) { return mine_host_arm64_fsync(fd); }
 int issetugid(void) { return mine_host_arm64_issetugid(); }
+extern unsigned int mine_host_arm64_alarm(unsigned int);
+unsigned int alarm(unsigned int seconds) { return mine_host_arm64_alarm(seconds); }
+
+extern int mine_host_arm64_gethostuuid(unsigned char[16]);
+int gethostuuid(unsigned char id[16], const struct timespec *wait) {
+    (void)wait;
+    if (!id) { errno = EINVAL; return -1; }
+    return mine_host_arm64_gethostuuid(id);
+}
 int close(int fd) { return mine_host_arm64_close(fd); }
 int close_nocancel(int fd) __asm("_close$NOCANCEL");
 int close_nocancel(int fd) { return close(fd); }
@@ -188,6 +198,7 @@ int getpid(void) { return mine_host_arm64_getpid(); }
 int getppid(void) { return mine_host_arm64_getppid(); }
 extern int mine_host_arm64_proc_name(int, void *, uint32_t);
 extern int mine_host_arm64_proc_pidinfo(int, int, uint64_t, void *, int);
+extern int mine_host_arm64_proc_pid_rusage(int, int, void *) __attribute__((weak_import));
 extern int mine_host_arm64_proc_pidpath(int, void *, uint32_t);
 extern int mine_host_arm64_proc_listpids(uint32_t, uint32_t, void *, int);
 int proc_name(int pid, void *buffer, uint32_t buffersize) {
@@ -195,6 +206,11 @@ int proc_name(int pid, void *buffer, uint32_t buffersize) {
 }
 int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize) {
     return mine_host_arm64_proc_pidinfo(pid, flavor, arg, buffer, buffersize);
+}
+int proc_pid_rusage(int pid, int flavor, rusage_info_t *buffer) {
+    if (mine_host_arm64_proc_pid_rusage) return mine_host_arm64_proc_pid_rusage(pid, flavor, buffer);
+    errno = ENOTSUP;
+    return -1;
 }
 int proc_pidpath(int pid, void *buffer, uint32_t buffersize) {
     return mine_host_arm64_proc_pidpath(pid, buffer, buffersize);
@@ -204,6 +220,12 @@ int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize
 }
 int proc_listallpids(void *buffer, int buffersize) {
     return proc_listpids(PROC_ALL_PIDS, 0, buffer, buffersize) / (int)sizeof(pid_t);
+}
+int proc_listpgrppids(pid_t pgrpid, void *buffer, int buffersize) {
+    return proc_listpids(PROC_PGRP_ONLY, (uint32_t)pgrpid, buffer, buffersize) / (int)sizeof(pid_t);
+}
+int proc_listchildpids(pid_t ppid, void *buffer, int buffersize) {
+    return proc_listpids(PROC_PPID_ONLY, (uint32_t)ppid, buffer, buffersize) / (int)sizeof(pid_t);
 }
 unsigned getuid(void) { return mine_host_arm64_getuid(); }
 unsigned geteuid(void) { return mine_host_arm64_geteuid(); }
@@ -221,9 +243,15 @@ int gettimeofday(struct timeval *value, void *zone) {
 int sched_yield(void) { return mine_host_arm64_sched_yield(); }
 #include <ctype.h>
 int isprint(int c) { return c>=0 && c<=255 && __maskrune(c,_CTYPE_R); }
+int ispunct(int c) { return c>=0 && c<=255 && __maskrune(c,_CTYPE_P); }
 int isalpha(int c) { return c>=0 && c<=255 && __maskrune(c,_CTYPE_A); }
 int islower(int c) { return c>=0 && c<=255 && __maskrune(c,_CTYPE_L); }
 int isupper(int c) { return c>=0 && c<=255 && __maskrune(c,_CTYPE_U); }
+int isblank(int c) { return c >= 0 && c <= 255 && __maskrune(c, _CTYPE_B); }
+int iscntrl(int c) { return c >= 0 && c <= 255 && __maskrune(c, _CTYPE_C); }
+int isgraph(int c) { return c >= 0 && c <= 255 && __maskrune(c, _CTYPE_G); }
+int isascii(int c) { return (unsigned)c < 128; }
+int toascii(int c) { return c & 127; }
 int isdigit(int c) { return (unsigned)c - '0' <= 9; }
 int isalnum(int c) { return isdigit(c) || ((unsigned)c | 32u) - 'a' <= 25; }
 int isspace(int c) { return c == ' ' || (unsigned)c - '\t' <= '\r' - '\t'; }
@@ -244,6 +272,8 @@ unsigned long strtoul(const char *text, char **end, int base) {
 }
 long long strtoll(const char *text, char **end, int base) { return strtol(text, end, base); }
 unsigned long long strtoull(const char *text, char **end, int base) { return strtoul(text, end, base); }
+intmax_t strtoimax(const char *text, char **end, int base) { return strtoll(text, end, base); }
+uintmax_t strtoumax(const char *text, char **end, int base) { return strtoull(text, end, base); }
 long wcstol(const wchar_t *text, wchar_t **end, int base) {
     return (long)mine_host_arm64_parse_wide_integer(text, end, base, 1);
 }

@@ -23,6 +23,46 @@ static BOOL gifPixels(CGImageRef image,NSData *expected) {
     if(data)CFRelease(data);return okay;
 }
 static void releasePixels(void *info,const void *bytes,size_t count) { free((void *)bytes); }
+typedef struct {
+    NSData *data;
+    unsigned reads, releasePointer, releaseInfo;
+} DirectImageInput;
+static const void *directImageBytes(void *info) {
+    return ((DirectImageInput *)info)->data.bytes;
+}
+static void releaseDirectImageBytes(void *info, const void *bytes) {
+    DirectImageInput *input = info;
+    if (bytes == input->data.bytes) ++input->releasePointer;
+}
+static void releaseDirectImageInfo(void *info) {
+    ++((DirectImageInput *)info)->releaseInfo;
+}
+static size_t readDirectImageBytes(void *info, void *buffer, off_t offset, size_t length) {
+    DirectImageInput *input = info;
+    size_t count = length > 11 ? 11 : length;
+    memcpy(buffer, (const char *)input->data.bytes + offset, count);
+    ++input->reads;
+    return count;
+}
+static void checkDirectPNG(NSData *data, NSData *expected) {
+    for (unsigned usePointer = 0; usePointer <= 1; ++usePointer) {
+        DirectImageInput input = {.data = data};
+        CGDataProviderDirectCallbacks callbacks = {
+            .getBytePointer = usePointer ? directImageBytes : NULL,
+            .releaseBytePointer = releaseDirectImageBytes,
+            .getBytesAtPosition = readDirectImageBytes,
+            .releaseInfo = releaseDirectImageInfo
+        };
+        CGDataProviderRef provider = CGDataProviderCreateDirect(&input, data.length, &callbacks);
+        CGImageRef png = CGImageCreateWithPNGDataProvider(provider, NULL, false, kCGRenderingIntentDefault);
+        CGDataProviderRelease(provider);
+        check(png && CGImageGetWidth(png) == 32 && CGImageGetHeight(png) == 24 &&
+              gifPixels(png, expected), "direct provider PNG preserves dimensions and premultiplied pixels");
+        check(input.releaseInfo == 1 && input.releasePointer == usePointer &&
+              (usePointer ? input.reads == 0 : input.reads > 1), "direct provider owns its callbacks");
+        CGImageRelease(png);
+    }
+}
 static CGImageRef sampleImage(NSString *output) {
     size_t width=32,height=24;unsigned char *pixels=malloc(width*height*4);
     for(size_t y=0;y<height;++y)for(size_t x=0;x<width;++x) {
@@ -80,9 +120,25 @@ int main(int argc,char **argv) { @autoreleasepool {
         check(CGImageDestinationFinalize(dest),"PNG/JPEG encoding succeeds");
         check(!CGImageDestinationFinalize(dest),"destination finalizes once");
         NSString *leaf=[type isEqual:@"public.png"]?@"encoded.png":@"encoded.jpg";
+        if ([type isEqual:@"public.png"])
+            checkDirectPNG(data, [NSData dataWithContentsOfFile:path(output, @"original.rgba")]);
         check([data writeToFile:path(output,leaf) atomically:NO],"encoded bytes saved for independent decoding");
         CGImageSourceRef source=CGImageSourceCreateWithData((CFDataRef)data,NULL);
         check(source && CGImageSourceGetCount(source)==1 && [(id)CGImageSourceGetType(source)isEqual:type],"encoder output decodes with the correct type");
+        CGImageSourceRef stream = CGImageSourceCreateIncremental(NULL);
+        check(stream && CGImageSourceGetStatus(stream) == kCGImageStatusReadingHeader &&
+              CGImageSourceGetCount(stream) == 0, "incremental source starts empty");
+        CGImageSourceUpdateData(stream, (CFDataRef)[data subdataWithRange:NSMakeRange(0, 4)], false);
+        check(CGImageSourceGetStatus(stream) != kCGImageStatusComplete, "partial data does not complete the source");
+        CGImageSourceUpdateData(stream, (CFDataRef)data, true);
+        CGImageRef streamed = CGImageSourceCreateImageAtIndex(stream, 0, NULL);
+        check(CGImageSourceGetStatus(stream) == kCGImageStatusComplete &&
+              streamed && CGImageGetWidth(streamed) == 32 && CGImageGetHeight(streamed) == 24,
+              "final data decodes on the original incremental source");
+        CGImageSourceUpdateData(stream, (CFDataRef)[NSData data], true);
+        check(CGImageSourceGetCount(stream) == 1, "final data cannot be replaced");
+        CGImageRelease(streamed);
+        if (stream) CFRelease(stream);
         CFDictionaryRef props=CGImageSourceCopyPropertiesAtIndex(source,0,NULL);
         NSDictionary *metadata=(NSDictionary *)props;
         check([metadata[(id)kCGImagePropertyOrientation]intValue]==6 &&

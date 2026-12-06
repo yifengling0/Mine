@@ -49,13 +49,37 @@ size_t __strlcat_chk(char *out, const char *src, size_t length, size_t available
     return strlcat(out, src, length);
 }
 
-int __sprintf_chk(char *out, int flags, size_t available, const char *format, ...) {
+int __vsprintf_chk(char *out, int flags, size_t available, const char *format, va_list args) {
     (void)flags;
-    va_list args;
-    va_start(args, format);
     int written = available == (size_t)-1 ? vsprintf(out, format, args)
                                           : vsnprintf(out, available, format, args);
-    va_end(args);
     if (written >= 0 && (size_t)written >= available) abort();
     return written;
+}
+int __vsnprintf_chk(char *out, size_t maxlen, int flags, size_t available, const char *format, va_list args) {
+    (void)flags;
+    if (maxlen > available) abort();
+    return vsnprintf(out, maxlen, format, args);
+}
+int __sprintf_chk(char *out, int flags, size_t available, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int written = __vsprintf_chk(out, flags, available, format, args);
+    va_end(args);
+    return written;
+}
+int __snprintf_chk(char *out, size_t maxlen, int flags, size_t available, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int written = __vsnprintf_chk(out, maxlen, flags, available, format, args);
+    va_end(args);
+    return written;
+}
+int memset_s(void *s, size_t smax, int c, size_t n) {
+    if (!s) return 22;
+    size_t count = n < smax ? n : smax;
+    volatile unsigned char *p = (volatile unsigned char *)s;
+    for (size_t i = 0; i < count; ++i)
+        p[i] = (unsigned char)c;
+    return n > smax ? 34 : 0;
 }

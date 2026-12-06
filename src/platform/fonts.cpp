@@ -101,7 +101,27 @@ using FontSet = std::unique_ptr<FcFontSet, decltype(&FcFontSetDestroy)>;
 std::map<std::string,FontSet> registeredFonts;
 
 FcConfig *fontConfig() {
+#ifdef __OHOS__
+    // Harmony's application sandbox can read its system fonts but has no
+    // Linux fontconfig tree. Keep the same matching and shaping engine.
+    static FcConfig *configuration = []() -> FcConfig * {
+        constexpr auto rules = R"xml(<fontconfig>
+<dir>/system/fonts</dir>
+<cachedir prefix="xdg">fontconfig</cachedir>
+<alias><family>system-ui</family><prefer><family>HarmonyOS Sans</family></prefer></alias>
+<alias><family>sans-serif</family><prefer><family>HarmonyOS Sans</family></prefer></alias>
+<alias><family>Helvetica Neue</family><prefer><family>HarmonyOS Sans</family></prefer></alias>
+</fontconfig>)xml";
+        auto *config = FcConfigCreate();
+        if (config && FcConfigParseAndLoadFromMemory(config, reinterpret_cast<const FcChar8 *>(rules), FcTrue)
+            && FcConfigBuildFonts(config)) return config;
+        if (config) FcConfigDestroy(config);
+        return nullptr;
+    }();
+    FcConfig *config = configuration;
+#else
     FcConfig *config = FcConfigGetCurrent();
+#endif
     if (config && !runtimeFontDirectory.empty() && config != runtimeFontConfig) {
         FcConfigAppFontAddDir(config, reinterpret_cast<const FcChar8 *>(runtimeFontDirectory.c_str()));
         runtimeFontConfig = config;
@@ -789,6 +809,7 @@ int draw(uint64_t handle, const mine_glyph *glyphs, uint32_t count, const mine_t
     }
     return 0;
 }
+#if !defined(__OHOS__) || defined(MINE_OHOS_GPU_FONTS)
 int drawGPU(uint64_t renderer,uint64_t handle,const mine_glyph *glyphs,uint32_t count,
              const mine_text_target *t,uint64_t mask, GlyphSubmission submit, void *context) {
     if(!t || (count && !glyphs) || t->mask || !std::isfinite(t->x) || !std::isfinite(t->baseline))return -1;
@@ -836,6 +857,7 @@ int drawGPU(uint64_t renderer,uint64_t handle,const mine_glyph *glyphs,uint32_t 
     return submit ? submit(context,renderer,state,std::move(quads))
                   : mine_ui_gpu_glyphs(renderer,&state,quads.data(),quads.size());
 }
+#endif
 #include "font_data.inc"
 } // namespace
 void set_runtime_font_directory(std::string directory) {
@@ -888,10 +910,12 @@ std::string readonly_font_resource(const char *path) {
     } catch(const std::bad_alloc &) {}
     return {};
 }
+#if !defined(__OHOS__) || defined(MINE_OHOS_GPU_FONTS)
 int font_draw_gpu(uint64_t renderer,uint64_t base_font,const mine_glyph *glyphs,uint32_t count,
                   const mine_text_target *target,uint64_t mask,GlyphSubmission submit,void *context) {
     return drawGPU(renderer,base_font,glyphs,count,target,mask,submit,context);
 }
+#endif
 uintptr_t font_symbol(const std::string &name) {
 #define ENTRY(key, fn)                                                                             \
     if (name == "_mine_host_font_" #key)                                                           \

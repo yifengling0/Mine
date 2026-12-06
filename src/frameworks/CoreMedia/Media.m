@@ -102,6 +102,11 @@ CFStringRef const kCMSampleBufferDroppedFrameReason_OutOfBuffers=CFSTR("OutOfBuf
 CFStringRef const kCMSampleBufferDroppedFrameReason_Discontinuity=CFSTR("Discontinuity");
 CFStringRef const kCMSampleAttachmentKey_EarlierDisplayTimesAllowed=(CFStringRef)@"EarlierDisplayTimesAllowed";
 CFStringRef const kCMSampleAttachmentKey_DisplayImmediately=CFSTR("DisplayImmediately");
+CFStringRef const kCMSampleAttachmentKey_HEVCTemporalLevelInfo=CFSTR("HEVCTemporalLevelInfo");
+CFStringRef const kCMHEVCTemporalLevelInfoKey_LevelIndex=CFSTR("LevelIndex");
+CFStringRef const kCMHEVCTemporalLevelInfoKey_ProfileIndex=CFSTR("ProfileIndex");
+CFStringRef const kCMHEVCTemporalLevelInfoKey_TemporalLevel=CFSTR("TemporalLevel");
+CFStringRef const kCMHEVCTemporalLevelInfoKey_TierFlag=CFSTR("TierFlag");
 CFStringRef const kCMSampleAttachmentKey_HEVCSyncSampleNALUnitType=CFSTR("HEVCSyncSampleNALUnitType");
 CFStringRef const kCMSampleAttachmentKey_PostDecodeProcessingMetadata=CFSTR("PostDecodeProcessingMetadata");
 CFStringRef const kCMSampleBufferAttachmentKey_ForceKeyFrame=CFSTR("ForceKeyFrame");
@@ -689,7 +694,8 @@ OSStatus CMAudioSampleBufferCreateReadyWithPacketDescriptions(CFAllocatorRef all
     return CMAudioSampleBufferCreateWithPacketDescriptions(allocator,data,1,NULL,NULL,format,count,pts,packets,out);
 }
 static OSStatus copySample(CFAllocatorRef allocator,CMSampleBufferRef value,BOOL replaceTiming,
-        CMItemCount timingCount,const CMSampleTimingInfo *timing,CMSampleBufferRef *out) {
+        CMItemCount timingCount,const CMSampleTimingInfo *timing,
+        const CMBlockBufferRef *replacement,CMSampleBufferRef *out) {
     if (!out)return kCMSampleBufferError_RequiredParameterMissing;
     *out=NULL;
     MineCMSample *sample=sampleAttachmentBearer(value);
@@ -699,7 +705,7 @@ static OSStatus copySample(CFAllocatorRef allocator,CMSampleBufferRef value,BOOL
         if (replaceTiming && ((timingCount!=0 && timingCount!=1 && timingCount!=sample->count) || (timingCount && !timing)))return kCMSampleBufferError_InvalidEntryCount;
         MineCMSample *copy=[MineCMSample new];
         if (!copy)return kCMSampleBufferError_AllocationFailed;
-        copy->block=(CMBlockBufferRef)CFRetain(sample->block);
+        copy->block=(CMBlockBufferRef)CFRetain(replacement ? *replacement : sample->block);
         copy->format=(CMFormatDescriptionRef)CFRetain(sample->format);
         copy->image=CVPixelBufferRetain(sample->image);
         copy->tagged=(CMTaggedBufferGroupRef)CFRetain(sample->tagged);
@@ -711,7 +717,13 @@ static OSStatus copySample(CFAllocatorRef allocator,CMSampleBufferRef value,BOOL
         copy->packetDescriptions=[sample->packetDescriptions retain];
         copy->ready=sample->ready;
         copy->dataError=sample->dataError;
-        if (!copy->ready && !copy->dataError)copy->readySource=[sample retain];
+        if (!replacement && !copy->ready && !copy->dataError)copy->readySource=[sample retain];
+        if (replacement) {
+            copy->ready=YES;
+            copy->dataError=0;
+            copy->attachments[kCMAttachmentMode_ShouldNotPropagate]=
+                [sample->attachments[kCMAttachmentMode_ShouldNotPropagate] mutableCopy];
+        }
         copy->attachments[kCMAttachmentMode_ShouldPropagate]=[sample->attachments[kCMAttachmentMode_ShouldPropagate] mutableCopy];
         if (sample->sampleAttachments) {
             NSMutableArray *items=[NSMutableArray arrayWithCapacity:sample->sampleAttachments.count];
@@ -738,12 +750,18 @@ static OSStatus copySample(CFAllocatorRef allocator,CMSampleBufferRef value,BOOL
     return 0;
 }
 OSStatus CMSampleBufferCreateCopy(CFAllocatorRef allocator,CMSampleBufferRef value,CMSampleBufferRef *out) {
-    return copySample(allocator,value,NO,0,NULL,out);
+    return copySample(allocator,value,NO,0,NULL,NULL,out);
 }
 OSStatus CMSampleBufferCreateCopyWithNewTiming(CFAllocatorRef allocator,CMSampleBufferRef value,
         CMItemCount timingCount,const CMSampleTimingInfo *timing,CMSampleBufferRef *out) {
-    return copySample(allocator,value,YES,timingCount,timing,out);
+    return copySample(allocator,value,YES,timingCount,timing,NULL,out);
 }
+@implementation MineCMSample (MineFrameSiloCopy)
+- (OSStatus)mineCopyReadySampleReplacingDataBuffer:(CMBlockBufferRef)data
+                                              into:(CMSampleBufferRef *)out {
+    return copySample(NULL,(CMSampleBufferRef)self,NO,0,NULL,&data,out);
+}
+@end
 Boolean CMSampleBufferDataIsReady(CMSampleBufferRef value) {
     MineCMSample *sample=sampleAttachmentBearer(value);
     if (!sample)return NO;

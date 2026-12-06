@@ -4,16 +4,22 @@
 #include <mach-o/dyld.h>
 #include <mach-o/dyld_priv.h>
 #include <mach-o/getsect.h>
+#include <mach-o/swap.h>
 #include <mach/mach.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-__attribute__((section("__TEXT,__mine_ro"), aligned(4096),
+#if defined(__arm64__)
+#define PROBE_PAGE_ALIGNMENT 16384
+#else
+#define PROBE_PAGE_ALIGNMENT 4096
+#endif
+__attribute__((section("__TEXT,__mine_ro"), aligned(PROBE_PAGE_ALIGNMENT),
                used)) static const char readonly_data[4096] = "image metadata";
 __attribute__((section("__DATA,__mine_rw"),
-               aligned(4096))) static volatile unsigned char mutable_page[4096];
+               aligned(PROBE_PAGE_ALIGNMENT))) static volatile unsigned char mutable_page[4096];
 #define CHECK(x)                                                                                   \
     do {                                                                                           \
         if (!(x)) {                                                                                \
@@ -50,6 +56,7 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(dyld_image_path_containing_address((const void *)main), _dyld_get_image_name(0)));
     CHECK(!dyld_image_header_containing_address(&header));
     CHECK(!dyld_image_path_containing_address(0));
+    CHECK(!_dyld_shared_cache_contains_path("/usr/lib/libSystem.B.dylib"));
     unsigned long size = 99;
     CHECK(getsectiondata(header, "__TEXT", "__mine_ro", &size) == (const void *)readonly_data);
     CHECK(size == sizeof(readonly_data));
@@ -124,6 +131,23 @@ int main(int argc, char **argv) {
     CHECK(getsectiondata(&synthetic.header, "__TEXT", "abcdefghijklmnop", &size) ==
           (void *)synthetic.bytes);
     CHECK(size == sizeof(synthetic.bytes));
+    uint64_t preferredSize = 0;
+    CHECK((uintptr_t)getsectdatafromheader_64(&synthetic.header, "__TEXT", "abcdefghijklmnop", &preferredSize) ==
+          synthetic.section.addr);
+    CHECK(preferredSize == sizeof(synthetic.bytes));
+    CHECK(!getsectdatafromheader_64(&synthetic.header, "__TEXT", "__absent", &preferredSize) && !preferredSize);
+    struct fat_header fat = {FAT_CIGAM_64, 0x02000000};
+    swap_fat_header(&fat, NX_LittleEndian);
+    CHECK(fat.magic == FAT_MAGIC_64 && fat.nfat_arch == 2);
+    struct fat_arch arch = {0x07000001, 0x03000000, 0x10000000, 0x20000000, 0x04000000};
+    swap_fat_arch(&arch, 1, NX_LittleEndian);
+    CHECK(arch.cputype == CPU_TYPE_X86_64 && arch.cpusubtype == 3 &&
+          arch.offset == 16 && arch.size == 32 && arch.align == 4);
+    struct fat_arch_64 wide = {0x07000001, 0x03000000, UINT64_C(0x0100000001000000),
+                               UINT64_C(0x0200000000000000), 0x05000000, 0};
+    swap_fat_arch_64(&wide, 1, NX_LittleEndian);
+    CHECK(wide.cputype == CPU_TYPE_X86_64 && wide.cpusubtype == 3 &&
+          wide.offset == UINT64_C(0x100000001) && wide.size == 2 && wide.align == 5);
     synthetic.text.nsects = 2;
     CHECK(!getsectiondata(&synthetic.header, "__TEXT", "abcdefghijklmnop", &size));
     synthetic.text.cmdsize = 0;

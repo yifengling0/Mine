@@ -20,6 +20,17 @@ def run(arguments, timeout=30):
     return result
 
 
+def set_fixture_rotation(clip):
+    data = bytearray(clip.read_bytes())
+    # The synthetic fixture writes its video track first with a version-zero
+    # track header. Apply a 90-degree display matrix and preserve its frame size.
+    header = data.index(b'tkhd') + 4
+    if data[header] != 0 or struct.unpack_from('>II', data, header + 76) != (160 << 16, 90 << 16):
+        raise RuntimeError('Unexpected video track header in synthetic media fixture')
+    struct.pack_into('>9i', data, header + 40, 0, 1 << 16, 0, -1 << 16, 0, 0, 90 << 16, 0, 1 << 30)
+    clip.write_bytes(data)
+
+
 def check_arch(args, arch, scratch, clip, packed):
     arm = arch == 'arm64'
     runtime = args.build / ('runtime/arm64' if arm else 'runtime')
@@ -115,6 +126,7 @@ def main():
         run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=size=160x90:rate=10',
              '-f', 'lavfi', '-i', 'sine=sample_rate=48000:frequency=1000',
              '-t', '1.2', '-c:v', 'mpeg4', '-c:a', 'aac', '-threads', '1', clip])
+        set_fixture_rotation(clip)
         payload = b'mine-archive\n' * 1024
         encoded = zlib.compress(payload)
         packed = scratch / 'archive.pbzz'

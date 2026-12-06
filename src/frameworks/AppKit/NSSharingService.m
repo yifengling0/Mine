@@ -46,6 +46,93 @@ static NSString *encodeField(NSString *value) {
 }
 - (void)dealloc { [_recipients release];[_subject release];[super dealloc]; }
 @end
+
+static void showPicker(NSArray *items, id<NSSharingServicePickerDelegate> delegate, NSButton *button) {
+    if (!items.count) return;
+    NSSharingServicePicker *picker = [[[NSSharingServicePicker alloc] initWithItems:items] autorelease];
+    picker.delegate = delegate;
+    [picker showRelativeToRect:button.bounds ofView:button preferredEdge:button.isFlipped ? NSMaxYEdge : NSMinYEdge];
+}
+
+@implementation NSSharingServicePickerToolbarItem
+- (instancetype)initWithItemIdentifier:(NSToolbarItemIdentifier)identifier {
+    if ((self = [super initWithItemIdentifier:identifier])) {
+        NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(mineShowSharing:)];
+        button.frame = NSMakeRect(0, 0, 42, 24);
+        self.view = button;
+        self.label = NSLocalizedString(@"Share", nil);
+        self.image = [NSImage imageNamed:@"NSShareTemplate"];
+        self.autovalidates = NO;
+    }
+    return self;
+}
+- (void)mineShowSharing:(NSButton *)button {
+    id<NSSharingServicePickerToolbarItemDelegate> delegate = self.delegate;
+    if (self.enabled && [delegate respondsToSelector:@selector(itemsForSharingServicePickerToolbarItem:)])
+        showPicker([delegate itemsForSharingServicePickerToolbarItem:self], delegate, button);
+}
+- (void)setLabel:(NSString *)label {
+    [super setLabel:label];
+    if ([self.view isKindOfClass:NSButton.class] && !self.image) [(NSButton *)self.view setTitle:self.label];
+}
+- (void)setImage:(NSImage *)image {
+    [super setImage:image];
+    if ([self.view isKindOfClass:NSButton.class]) {
+        NSButton *button = (NSButton *)self.view;
+        button.image = image;
+        button.title = image ? @"" : self.label;
+        button.imagePosition = image ? NSImageOnly : NSNoImage;
+    }
+}
+- (id)copyWithZone:(NSZone *)zone {
+    NSSharingServicePickerToolbarItem *copy = [super copyWithZone:zone];
+    copy.delegate = self.delegate;
+    return copy;
+}
+@end
+
+@implementation NSSharingServicePickerTouchBarItem {
+    NSButton *_button;
+}
+- (instancetype)initWithIdentifier:(NSTouchBarItemIdentifier)identifier {
+    if ((self = [super initWithIdentifier:identifier])) {
+        _button = [[NSButton buttonWithTitle:NSLocalizedString(@"Share", nil) target:self
+                                     action:@selector(mineShowSharing:)] retain];
+        _button.frame = NSMakeRect(0, 0, 70, 24);
+    }
+    return self;
+}
+- (void)mineShowSharing:(NSButton *)button {
+    id<NSSharingServicePickerTouchBarItemDelegate> delegate = self.delegate;
+    if (self.enabled && [delegate respondsToSelector:@selector(itemsForSharingServicePickerTouchBarItem:)])
+        showPicker([delegate itemsForSharingServicePickerTouchBarItem:self], delegate, button);
+}
+- (NSView *)view { return _button; }
+- (BOOL)isEnabled { return _button.enabled; }
+- (void)setEnabled:(BOOL)enabled { _button.enabled = enabled; }
+- (NSString *)buttonTitle { return _button.title; }
+- (void)setButtonTitle:(NSString *)title { _button.title = title ?: @""; }
+- (NSImage *)buttonImage { return _button.image; }
+- (void)setButtonImage:(NSImage *)image {
+    _button.image = image;
+    _button.imagePosition = image ? NSImageLeft : NSNoImage;
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if ((self = [super initWithCoder:coder])) {
+        if ([coder containsValueForKey:@"NSButtonTitle"]) self.buttonTitle = [coder decodeObjectForKey:@"NSButtonTitle"];
+        self.buttonImage = [coder decodeObjectForKey:@"NSButtonImage"];
+        if ([coder containsValueForKey:@"NSEnabled"]) self.enabled = [coder decodeBoolForKey:@"NSEnabled"];
+    }
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [super encodeWithCoder:coder];
+    [coder encodeObject:self.buttonTitle forKey:@"NSButtonTitle"];
+    [coder encodeObject:self.buttonImage forKey:@"NSButtonImage"];
+    [coder encodeBool:self.enabled forKey:@"NSEnabled"];
+}
+- (void)dealloc { [_button release]; [super dealloc]; }
+@end
 @implementation NSSharingServicePicker {
     NSArray *_items;
 }

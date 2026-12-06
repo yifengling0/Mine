@@ -28,6 +28,7 @@ KEY(kCVPixelBufferCGBitmapContextCompatibilityKey,"CGBitmapContextCompatibility"
 KEY(kCVPixelBufferWidthKey,"Width");KEY(kCVPixelBufferHeightKey,"Height");
 KEY(kCVPixelBufferPixelFormatTypeKey,"PixelFormatType");KEY(kCVPixelBufferBytesPerRowAlignmentKey,"BytesPerRowAlignment");
 KEY(kCVPixelBufferIOSurfacePropertiesKey,"IOSurfaceProperties");KEY(kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey,"IOSurfaceOpenGLTextureCompatibility");
+KEY(kCVPixelBufferIOSurfaceCoreAnimationCompatibilityKey,"IOSurfaceCoreAnimationCompatibility");
 KEY(kCVPixelBufferPoolMinimumBufferCountKey,"MinimumBufferCount");KEY(kCVPixelBufferPoolMaximumBufferAgeKey,"MaximumBufferAge");
 KEY(kCVPixelBufferMemoryAllocatorKey,"MemoryAllocator");
 KEY(kCVPixelBufferExtendedPixelsLeftKey,"ExtendedPixelsLeft");KEY(kCVPixelBufferExtendedPixelsRightKey,"ExtendedPixelsRight");

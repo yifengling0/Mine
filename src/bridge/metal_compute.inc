@@ -39,8 +39,8 @@ std::shared_ptr<mine_air_module> computeModule(const Function &function,
         // original metallib HASH is identical for different constants/providers.
         auto input=renderInput(function);
         if (!entry.linkedKernelIdentity) {
-            std::array<uint8_t,SHA256_DIGEST_LENGTH> digest;
-            if (SHA256(static_cast<const unsigned char *>(input.bytes),input.byte_count,digest.data()))
+            std::array<uint8_t,mine::sha256Size> digest;
+            if (mine::sha256(static_cast<const unsigned char *>(input.bytes),input.byte_count,digest.data()))
                 entry.linkedKernelIdentity=digest;
         }
         status=MINE_AIR_NOT_FOUND;

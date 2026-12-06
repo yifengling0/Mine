@@ -2,12 +2,15 @@
 #include <locale.h>
 #include <stdint.h>
 #include <time.h>
+#include <xlocale.h>
 
 extern time_t mine_host_arm64_time(time_t *);
 extern int mine_host_arm64_calendar(time_t, struct tm *, int);
 extern void mine_host_arm64_timezone(long *, int *, char **);
 extern time_t mine_host_arm64_make_time(struct tm *, int);
 extern size_t mine_host_arm64_strftime(char *, size_t, const char *, const struct tm *, locale_t);
+extern char *mine_host_arm64_strptime(const char *, const char *, struct tm *, locale_t);
+extern size_t mine_host_arm64_wcsftime(wchar_t *, size_t, const wchar_t *, const struct tm *, locale_t);
 extern locale_t mine_host_arm64_current_locale(void);
 
 long timezone;
@@ -44,6 +47,18 @@ size_t strftime_l(char *out, size_t size, const char *format, const struct tm *v
 }
 size_t strftime(char *out, size_t size, const char *format, const struct tm *value) {
     return strftime_l(out, size, format, value, mine_host_arm64_current_locale());
+}
+char *strptime_l(const char *input, const char *format, struct tm *value, locale_t locale) {
+    return mine_host_arm64_strptime(input, format, value, locale);
+}
+char *strptime(const char *input, const char *format, struct tm *value) {
+    return strptime_l(input, format, value, mine_host_arm64_current_locale());
+}
+size_t wcsftime_l(wchar_t *out, size_t size, const wchar_t *format, const struct tm *value, locale_t locale) {
+    return mine_host_arm64_wcsftime(out, size, format, value, locale);
+}
+size_t wcsftime(wchar_t *out, size_t size, const wchar_t *format, const struct tm *value) {
+    return wcsftime_l(out, size, format, value, mine_host_arm64_current_locale());
 }
 
 #include "../system/calendar_text.inc"

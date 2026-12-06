@@ -30,6 +30,8 @@ FOUNDATION_EXPORT NSWorkspaceLaunchConfigurationKey const NSWorkspaceLaunchConfi
 FOUNDATION_EXPORT NSNotificationName const NSWorkspaceDidWakeNotification;
 FOUNDATION_EXPORT NSNotificationName const NSWorkspaceDidLaunchApplicationNotification;
 FOUNDATION_EXPORT NSNotificationName const NSWorkspaceActiveSpaceDidChangeNotification;
+FOUNDATION_EXPORT NSNotificationName const NSWorkspaceSessionDidBecomeActiveNotification;
+FOUNDATION_EXPORT NSNotificationName const NSWorkspaceSessionDidResignActiveNotification;
 FOUNDATION_EXPORT NSString *const NSWorkspaceVolumeURLKey;
 FOUNDATION_EXPORT NSString *const NSWorkspaceVolumeLocalizedNameKey;
 FOUNDATION_EXPORT NSNotificationName const NSWorkspaceDidRenameVolumeNotification, NSWorkspaceWillUnmountNotification;
@@ -39,6 +41,10 @@ FOUNDATION_EXPORT NSString *const NSWorkspaceVolumeOldURLKey, *const NSWorkspace
 @property(readonly,retain) NSNotificationCenter *notificationCenter;
 @property(readonly,copy) NSArray<NSRunningApplication *> *runningApplications;
 @property(readonly,retain) NSRunningApplication *frontmostApplication;
+@property(readonly,retain) NSRunningApplication *menuBarOwningApplication;
+@property(readonly,getter=isVoiceOverEnabled) BOOL voiceOverEnabled;
+@property(readonly,getter=isSwitchControlEnabled) BOOL switchControlEnabled;
+@property(readonly) BOOL accessibilityDisplayShouldDifferentiateWithoutColor;
 @property(readonly) BOOL accessibilityDisplayShouldIncreaseContrast;
 @property(readonly) BOOL accessibilityDisplayShouldInvertColors;
 @property(readonly) BOOL accessibilityDisplayShouldReduceMotion;
@@ -46,12 +52,16 @@ FOUNDATION_EXPORT NSString *const NSWorkspaceVolumeOldURLKey, *const NSWorkspace
 - (NSString *)fullPathForApplication:(NSString *)name;
 - (NSString *)absolutePathForAppBundleWithIdentifier:(NSString *)identifier;
 - (NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)identifier;
+- (NSArray<NSURL *> *)URLsForApplicationsWithBundleIdentifier:(NSString *)identifier;
+- (NSURL *)URLForApplicationToOpenURL:(NSURL *)url;
+- (BOOL)isFilePackageAtPath:(NSString *)path;
 - (NSImage *)iconForFile:(NSString *)path;
 - (NSImage *)iconForFileType:(NSString *)type;
 - (NSString *)preferredFilenameExtensionForType:(NSString *)type;
 - (BOOL)unmountAndEjectDeviceAtPath:(NSString *)path;
 - (BOOL)openURL:(NSURL *)url;
 - (BOOL)openFile:(NSString *)path;
+- (void)noteFileSystemChanged:(NSString *)path;
 - (BOOL)selectFile:(NSString *)path inFileViewerRootedAtPath:(NSString *)root;
 - (void)activateFileViewerSelectingURLs:(NSArray<NSURL *> *)urls;
 - (BOOL)performFileOperation:(NSString *)operation source:(NSString *)source

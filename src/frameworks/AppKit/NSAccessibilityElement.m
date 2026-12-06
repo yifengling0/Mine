@@ -96,6 +96,7 @@ NSString *NSAccessibilityRoleDescription(NSAccessibilityRole role,NSAccessibilit
     if([subrole isEqual:@"AXSecureTextField"])description=@"secure text field";
     else if([subrole isEqual:@"AXOutlineRow"])description=@"row";
     else if([subrole isEqual:NSAccessibilityTimelineSubrole])description=@"timeline";
+    else if([role isEqual:NSAccessibilitySheetRole])description=@"sheet";
     else {
         // English is the installed fallback language; normal bundle localization can override it.
         static NSDictionary *roleNames;static dispatch_once_t once;
@@ -204,7 +205,14 @@ COPY_PROPERTY(AccessibilityHelp,accessibilityHelp,_help)
 }
 @end
 @implementation NSWindow (MineAccessibilityProviderGeometry)
-- (id)accessibilityParent {return nil;}
-- (NSArray*)accessibilityChildren {return self.contentView?@[self.contentView]:@[];}
+- (id)accessibilityParent { return self.sheetParent; }
+- (NSArray *)accessibilityChildren {
+    NSArray *content = self.contentView ? @[self.contentView] : @[];
+    if (!self.attachedSheet) return content;
+    NSMutableArray *children = [NSMutableArray arrayWithArray:content];
+    for (NSWindow *sheet in self.sheets)
+        if (sheet.visible) [children addObject:sheet];
+    return children;
+}
 - (NSRect)accessibilityFrame {return self.frame;}
 @end

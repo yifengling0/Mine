@@ -49,6 +49,13 @@ public class DispatchWorkItem {
 			qos.qosClass.rawValue, Int32(qos.relativePriority), block)
 	}
 
+	@available(macOS 11.3, iOS 14.5, watchOS 7.4, tvOS 14.5, *)
+	public init(flags: DispatchWorkItemFlags = [], block: @escaping @convention(block) () -> Void) {
+		_block = _swift_dispatch_block_create_with_qos_class(
+			__dispatch_block_flags_t(rawValue: flags.rawValue),
+			DispatchQoS.unspecified.qosClass.rawValue, 0, block)
+	}
+
 	// Used by DispatchQueue.synchronously<T> to provide a path through
 	// dispatch_block_t, as we know the lifetime of the block in question.
 	internal init(flags: DispatchWorkItemFlags = [], noescapeBlock: () -> Void) {

@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
-#include "../launcher/supervisor.hpp"
+#include "darwin_errno.hpp"
+#if !defined(__OHOS__)
 #include "../launcher/native_arena.h"
 #include "../system/threads.hpp"
+#endif
+#include "kqueue.hpp"
 #include "sockets.hpp"
 #include <poll.h>
 #include "allocation.hpp"
-#include "kqueue.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstring>
 #include <cstddef>
+#include <fcntl.h>
 #include <sys/uio.h>
 #include <netdb.h>
 #include <arpa/inet.h>
@@ -23,21 +26,43 @@
 #include <sys/syscall.h>
 #include <unordered_map>
 #include <unistd.h>
+#if !defined(__OHOS__)
 #include <resolv.h>
+#endif
 #include "../../sdk/include/mine/resolver_abi.h"
+#include "../../sdk/include/sys/guarded.h"
 
 namespace mine {
+#if defined(__OHOS__)
+namespace ohos { int waitGuestSocket(int fd, short events); }
+#endif
 extern thread_local int guest_errno;
 namespace {
+#if defined(__OHOS__)
+int thread_wait_io_cancelable(int fd, short events) { return ohos::waitGuestSocket(fd, events); }
+#endif
 constexpr int guestNoSigPipe = 0x1022;
 std::mutex optionsMutex;
 std::unordered_map<int, std::shared_ptr<uint64_t>> socketOptions;
 std::atomic<size_t> configuredOptions = 0;
+std::mutex guardMutex;
+struct FileGuard { uint64_t id; unsigned flags; };
+std::unordered_map<int, FileGuard> fileGuards;
+constexpr int closeOnFork = 2;
+
+bool hasGuard(int fd, unsigned flags) {
+    const auto guard = fileGuards.find(fd);
+    return guard != fileGuards.end() && (guard->second.flags & flags);
+}
 
 bool socketCookie(int fd, uint64_t &cookie) {
     socklen_t length = sizeof(cookie);
+#if defined(__OHOS__)
+    return getsockopt(fd, SOL_SOCKET, SO_COOKIE, &cookie, &length) == 0;
+#else
     return !mine_native_bridge_syscall(SYS_getsockopt, fd, SOL_SOCKET, SO_COOKIE,
         reinterpret_cast<long>(&cookie), reinterpret_cast<long>(&length), 0);
+#endif
 }
 int sendFlags(int fd) {
     if (!configuredOptions.load(std::memory_order_acquire)) return 0;
@@ -584,7 +609,7 @@ static void removeSocketOptions(int fd) {
         configuredOptions.fetch_sub(1, std::memory_order_release);
     socketOptions.erase(it);
 }
-int socket_aware_close(int fd) {
+static int closeSocketDescriptor(int fd) {
     if (!configuredOptions.load(std::memory_order_acquire)) return kqueue_close_fd(fd);
     std::lock_guard lock(optionsMutex);
     int result = kqueue_close_fd(fd);
@@ -592,6 +617,78 @@ int socket_aware_close(int fd) {
     if (!result || error == EINTR || error == EBADF) removeSocketOptions(fd);
     errno = error;
     return result;
+}
+int socket_aware_close(int fd) {
+    std::lock_guard lock(guardMutex);
+    if (hasGuard(fd, GUARD_CLOSE)) { errno = EPERM; return -1; }
+    const int result = closeSocketDescriptor(fd);
+    if (!result || errno == EINTR || errno == EBADF) fileGuards.erase(fd);
+    return result;
+}
+
+int guarded_close(int fd, const uint64_t *guard) {
+    if (!guard) { errno = EFAULT; return -1; }
+    std::lock_guard lock(guardMutex);
+    if (::fcntl(fd, F_GETFD) < 0) return -1;
+    const auto entry = fileGuards.find(fd);
+    if (entry == fileGuards.end() || entry->second.id != *guard) { errno = EPERM; return -1; }
+    const int result = closeSocketDescriptor(fd);
+    if (!result || errno == EINTR || errno == EBADF) fileGuards.erase(entry);
+    return result;
+}
+
+int change_fdguard(int fd, const uint64_t *oldGuard, unsigned oldFlags,
+                   const uint64_t *newGuard, unsigned newFlags, int *fdFlags) {
+    constexpr unsigned known = GUARD_CLOSE | GUARD_DUP | GUARD_SOCKET_IPC | GUARD_FILEPORT | GUARD_WRITE;
+    if (newGuard && (!*newGuard || !(newFlags & GUARD_DUP) || (newFlags & ~known))) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (newFlags & GUARD_WRITE) { errno = ENOTSUP; return -1; }
+    std::lock_guard lock(guardMutex);
+    const int prior = ::fcntl(fd, F_GETFD);
+    if (prior < 0) return -1;
+    const auto entry = fileGuards.find(fd);
+    const bool guarded = entry != fileGuards.end();
+    if (bool(oldGuard) != guarded || bool(oldFlags) != guarded || (!oldGuard && !newGuard)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (oldGuard && (entry->second.id != *oldGuard || entry->second.flags != oldFlags)) {
+        errno = EPERM;
+        return -1;
+    }
+    const int requested = fdFlags ? *fdFlags : prior;
+    const int next = newGuard ? FD_CLOEXEC : requested & FD_CLOEXEC;
+    if (::fcntl(fd, F_SETFD, next) < 0) return -1;
+    try {
+        if (newGuard) fileGuards.insert_or_assign(fd, FileGuard{*newGuard, newFlags});
+        else fileGuards.erase(entry);
+    } catch (const std::bad_alloc &) {
+        ::fcntl(fd, F_SETFD, prior);
+        errno = ENOMEM;
+        return -1;
+    }
+    if (fdFlags) *fdFlags = prior | (oldFlags & GUARD_CLOSE ? closeOnFork : 0);
+    return 0;
+}
+
+int socket_aware_getfd(int fd) {
+    std::lock_guard lock(guardMutex);
+    const int result = ::fcntl(fd, F_GETFD);
+    return result >= 0 && hasGuard(fd, GUARD_CLOSE) ? result | closeOnFork : result;
+}
+
+int socket_aware_setfd(int fd, int flags) {
+    std::lock_guard lock(guardMutex);
+    if (fileGuards.contains(fd) && !(flags & FD_CLOEXEC)) { errno = EPERM; return -1; }
+    return ::fcntl(fd, F_SETFD, flags);
+}
+
+int duplicate_for_fileport(int fd) {
+    std::lock_guard lock(guardMutex);
+    if (fileGuards.contains(fd)) { errno = EPERM; return -1; }
+    return ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
 }
 template <typename Duplicate> int duplicateSocketOptions(int fd, Duplicate duplicate) {
     if (!configuredOptions.load(std::memory_order_acquire)) return duplicate();
@@ -613,17 +710,37 @@ template <typename Duplicate> int duplicateSocketOptions(int fd, Duplicate dupli
     return result;
 }
 int socket_aware_dup(int fd, int target) {
+    std::lock_guard lock(guardMutex);
+    if (hasGuard(fd, GUARD_DUP) || hasGuard(target, GUARD_CLOSE)) { errno = EPERM; return -1; }
+    if (fd != target && target >= 0) {
+        const int duplicate = duplicateSocketOptions(fd, [&] { return kqueue_dup_fd(fd, target); });
+        if (duplicate >= 0) fileGuards.erase(target);
+        return duplicate;
+    }
     return duplicateSocketOptions(fd, [&] { return kqueue_dup_fd(fd, target); });
 }
 int socket_aware_fcntl_dup(int fd, int command, int minimum) {
+    std::lock_guard lock(guardMutex);
+    if (hasGuard(fd, GUARD_DUP)) { errno = EPERM; return -1; }
     return duplicateSocketOptions(fd, [&] { return kqueue_fcntl_dup_fd(fd, command, minimum); });
 }
-void sockets_fork_prepare() { optionsMutex.lock(); }
+void sockets_fork_prepare() { guardMutex.lock(); optionsMutex.lock(); }
 void sockets_fork_finish(bool child) {
-    if (child)
+    if (child) {
         new (&optionsMutex) std::mutex;
-    else
+        new (&guardMutex) std::mutex;
+        for (auto guard = fileGuards.begin(); guard != fileGuards.end();) {
+            if (guard->second.flags & GUARD_CLOSE) {
+                closeSocketDescriptor(guard->first);
+                guard = fileGuards.erase(guard);
+            } else {
+                ++guard;
+            }
+        }
+    } else {
         optionsMutex.unlock();
+        guardMutex.unlock();
+    }
 }
 int darwin_socket_errno(int error) {
     return socketError(error);
@@ -636,6 +753,7 @@ static const char *addressText(int family,const void *address,char *buffer,uint3
     return result;
 }
 // Host resolver objects stay native; only explicitly encoded values cross.
+#if !defined(__OHOS__)
 static int resolverSnapshot(mine_resolver_config *out) {
     if(!out)return fail(EFAULT);
     struct __res_state state{};
@@ -665,6 +783,7 @@ static int resolverSnapshot(mine_resolver_config *out) {
     for(int i=0;i<value.sort_count;i++){value.sort[i].address=state.sort_list[i].addr.s_addr;value.sort[i].mask=state.sort_list[i].mask;}
     *out=value;return 0;
 }
+#endif
 int guest_socket(int family,int type,int protocol) { return createSocket(family,type,protocol); }
 int guest_socketpair(int family,int type,int protocol,int descriptors[2]) { return createSocketPair(family,type,protocol,descriptors); }
 int guest_bind(int fd,const SocketAddress *address,uint32_t length) { return inputAddress<::bind>(fd,address,length); }
@@ -684,11 +803,17 @@ void guest_freeaddrinfo(SocketInfo *info) { freeInfo(info); }
 const char *guest_gai_strerror(int code) { return resolverMessage(code); }
 int guest_getnameinfo(const SocketAddress *address,uint32_t length,char *host,uint32_t hostLength,char *service,uint32_t serviceLength,int flags) { return nameOf(address,length,host,hostLength,service,serviceLength,flags); }
 const char *guest_inet_ntop(int family,const void *address,char *buffer,uint32_t length) { return addressText(family,address,buffer,length); }
+int guest_inet_pton(int family, const char *text, void *address) {
+    if (family != 2 && family != 30) return fail(EAFNOSUPPORT);
+    return checked(inet_pton(nativeFamily(family), text, address));
+}
 uintptr_t socket_symbol(const std::string &name) {
 #define ENTRY(symbol, address)                                                                     \
     if (name == "_mine_host_" #symbol)                                                             \
     return reinterpret_cast<uintptr_t>(address)
+#if !defined(__OHOS__)
     ENTRY(resolver_snapshot, &resolverSnapshot);
+#endif
     ENTRY(socket, &createSocket);
     ENTRY(socketpair, &createSocketPair);
     ENTRY(bind, &inputAddress<::bind>);

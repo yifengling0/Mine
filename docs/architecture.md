@@ -2,6 +2,12 @@
 
 ## Runtime overview
 
+Mine shares Mach-O loading, guest ABI definitions and source-built frameworks
+across its Linux and HarmonyOS hosts. The execution engine and system-service
+adapters are selected by the host and guest architecture.
+
+### Linux execution
+
 ![Mine runtime architecture from Mach-O loading through x86_64 native execution and ARM64 translation to Linux backends](media/mine-runtime-architecture.png)
 
 The Linux `mine` launcher selects a Mach-O architecture. The shared loader
@@ -17,7 +23,76 @@ libraries and probes.
 
 [Editable diagram source](media/mine-runtime-architecture.svg)
 
-## Two executable formats
+### HarmonyOS ARM64 execution
+
+```mermaid
+flowchart LR
+    UI["ArkUI launcher and desktop"] --> Host["Harmony native host"]
+    Host -->|MineSessionBus| Child["Native child process"]
+    Child --> Loader["ARM64 Mach-O loader"]
+    Loader --> Guest["App and Mine guest frameworks"]
+    Guest --> ABI["Darwin ABI adapters"]
+    ABI --> Services["HarmonyOS native services"]
+    Guest -->|Wayland buffers and input| Display["Desktop compositor"]
+    Display --> Surface["HarmonyOS window surfaces"]
+```
+
+`harmony/entry/` contains the ArkUI desktop and the NDK host. The host starts
+`MineNativeChild` for a guest application. Code in `src/platform/ohos/`
+maps the ARM64 Mach-O images, resolves imports, establishes Darwin thread state
+and enters guest code on the ARM64 CPU. The host reserves register `x18` at the
+Darwin boundary and routes guest system calls into its ARM64 adapters.
+
+MineSessionBus carries child-process control, menu state and document-open
+requests. The desktop compositor combines guest surfaces and forwards
+pointer, keyboard and touch input. Fullscreen uses a separate HarmonyOS
+surface. The desktop and other app windows stay available while a guest is
+fullscreen. Guest document copies live under that app's directory. The host
+imports and exports files through the system picker.
+
+The standard desktop compositor uses EGL/GLES and HarmonyOS native buffers.
+With the corresponding libraries staged, MobileGL supplies a desktop OpenGL
+path, and the Metal subset delegates to the Vulkan backend. Backend availability
+depends on the packaged adapters and the device's GPU driver.
+
+Selected HSM shell code and assets, including the existing HarmonyOS bundle
+identity, are reused here. The guest runtime is built from Mine and its locked
+dependencies. HSL's separately licensed System V IPC component is listed with
+its source and license. [Third-party notices](../THIRD_PARTY_NOTICES.md)
+
+## HarmonyOS build and validation
+
+1. Build the Linux tools and ARM64 guest runtime using the root build recipe.
+   Generate the runtime ZIP and Mach-O probes from that build.
+
+   ```sh
+   python3 harmony/build_probe.py --runtime build/runtime/arm64 \
+     --host-stub build/arm64-objects/libArmHost.tbd --output build/ohos-probes
+   ```
+
+2. Open `harmony/` in DevEco Studio with the HarmonyOS SDK and ARM64 NDK.
+   Prepare the locked curl and Mbed TLS sources and the ARM64 Wayland and
+   xkbcommon development files expected by the native build. The host CMake
+   file lists the cache prefixes, optional font, OpenSSL, XAR and Metal
+   backends, and their required files. Generate the local US keymap with
+   `xkbcli compile-keymap --layout us` and write it to
+   `harmony/entry/src/main/resources/rawfile/mine-us.xkb`. [Native dependency configuration](../harmony/entry/src/main/cpp/CMakeLists.txt)
+
+3. Run `python harmony/build_release.py --help` to see the packaging inputs.
+   Supply the DevEco installation, the probe runtime ZIP, and the MobileGL
+   source and ARM64 library. Build MobileGL with the HarmonyOS ARM64 toolchain
+   at the revision listed in the third-party notices and apply the platform
+   patch before building its shared library. Select a `.hap` output for device testing or an
+   `.app` output for distribution packaging. Keep signing material in the
+   local DevEco configuration for `com.pomelotech.hsm`. [MobileGL patch](../third_party/patches/mobilegl-ohos-exclude-glx.patch) · [Third-party notices](../THIRD_PARTY_NOTICES.md)
+
+4. Exercise the ARM64 runtime and startup diagnostics on the target device,
+   then use the same HAP for the application workflows. The closure auditor
+   checks missing libraries, strong imports and the correspondence of build
+   runtime bytes to the HAP. Startup, rendering, document output and input
+   latency are verified through device workflows. [Closure audit tool](../tools/audit_guest_closure.py)
+
+## Two executable formats on Linux
 
 `mine` is a Linux ELF executable. `libSystem.B.dylib` is real Mach-O, compiled
 from `src/system/*.c`, locked compiler-rt helpers and the Apple open-source error

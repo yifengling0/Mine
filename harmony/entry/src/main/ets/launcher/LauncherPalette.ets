@@ -1,0 +1,20 @@
+// Authentic macOS-inspired theme palettes: [0] Light (浅色), [1] Sequoia Green (森林), [2] Dark (暗色)
+export const INK: string[] = ['#1D1D1F', '#142622', '#F5F5F7'];
+export const SECONDARY: string[] = ['#6E6E73', '#466159', '#A1A1A6'];
+export const GLASS: string[] = ['#D6F5F5F7', '#D6EEF6F2', '#D41E1E22'];
+export const POPOVER_GLASS: string[] = ['#CCFFFFFF', '#CCF2FAF6', '#CC222226'];
+export const SURFACE: string[] = ['#F2FFFFFF', '#F0F7FBF9', '#EB2C2C30'];
+export const TOOL_GLASS: string[] = ['#A8FFFFFF', '#A8F4FAF7', '#5234343A'];
+export const TOOL_EDGE: string[] = ['#66FFFFFF', '#72FFFFFF', '#26FFFFFF'];
+export const OUTLINE: string[] = ['#1A000000', '#1E142622', '#24FFFFFF'];
+export const CONTROL: string[] = ['#14000000', '#16142622', '#24FFFFFF'];
+export const HOVER_FILL: string[] = ['#12000000', '#14142622', '#1CFFFFFF'];
+export const ACCENT_FILL: string[] = ['#007AFF', '#248A3D', '#0A84FF'];
+export const ACCENT_TEXT: string[] = ['#0066D6', '#1C7432', '#409CFF'];
+export const DESTRUCTIVE: string[] = ['#FF3B30', '#D72B24', '#FF453A'];
+export const MENUBAR_BG: string[] = ['#B8F3F5F8', '#B8E8F2EE', '#B8181A1F'];
+export const MENUBAR_INK: string[] = ['#1D1D1F', '#142622', '#F5F5F7'];
+export const MENUBAR_EDGE: string[] = ['#1E000000', '#1E142622', '#22FFFFFF'];
+export const DOCK_BG_TOP: string[] = ['#88FFFFFF', '#84F2FAF6', '#6632343A'];
+export const DOCK_BG_BOTTOM: string[] = ['#58E8ECF2', '#52DAEAE2', '#4D1C1E24'];
+export const DOCK_EDGE: string[] = ['#88FFFFFF', '#88F5FFF9', '#36FFFFFF'];

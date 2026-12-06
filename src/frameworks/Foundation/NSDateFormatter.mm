@@ -2,16 +2,126 @@
 #import "MineICU.hpp"
 #import <Foundation/NSDateFormatter.h>
 #import <Foundation/NSArray.h>
+#import <Foundation/NSCalendar.h>
 #import <Foundation/NSDateIntervalFormatter.h>
 #import <Foundation/NSISO8601DateFormatter.h>
 #import <Foundation/NSByteCountFormatter.h>
 #import <Foundation/NSNumberFormatter.h>
+#import <Foundation/MineValueShims.h>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <iterator>
 #include <memory>
+#include <unicode/listformatter.h>
+#include <unicode/plurrule.h>
 #include <unicode/udat.h>
 #include <unicode/udatpg.h>
 #include <unicode/udateintervalformat.h>
+#include <unicode/uloc.h>
+#include "plurrule_impl.h"
 using namespace mine::intl;
+
+@interface NSDateFormatter (MineFormattingContext)
+- (NSString *)mineStringFromDate:(NSDate *)date capitalization:(UDisplayContext)capitalization;
+@end
+
+@interface NSByteCountFormatter (MineFormattingParts)
+- (NSString *)mineStringFromByteCount:(long long)bytes locale:(NSLocale *)locale parts:(MineByteCountParts *)parts;
+@end
+
+namespace {
+#include "MineCLDRListPatterns.inc"
+
+const ListLocale *findListLocale(const char *locale) {
+    auto entry = std::lower_bound(std::begin(listLocales), std::end(listLocales), locale,
+        [](const ListLocale &candidate, const char *name) { return std::strcmp(candidate.name, name) < 0; });
+    return entry != std::end(listLocales) && std::strcmp(entry->name, locale) == 0 ? entry : nullptr;
+}
+
+const ListLocale *listLocaleForIdentifier(const char *identifier) {
+    char locale[ULOC_FULLNAME_CAPACITY];
+    UErrorCode status = U_ZERO_ERROR;
+    uloc_getBaseName(identifier, locale, sizeof(locale), &status);
+    if (U_FAILURE(status) || status == U_STRING_NOT_TERMINATED_WARNING) return findListLocale("und");
+    if (const auto *entry = findListLocale(locale)) return entry;
+
+    // Prefer the inferred script before falling back to the bare language.
+    // For example zh-TW selects zh-Hant, and sr-ME selects sr-Latn.
+    char expanded[ULOC_FULLNAME_CAPACITY];
+    status = U_ZERO_ERROR;
+    uloc_addLikelySubtags(locale, expanded, sizeof(expanded), &status);
+    if (U_SUCCESS(status) && status != U_STRING_NOT_TERMINATED_WARNING) {
+        for (char *end = std::strrchr(expanded, '_'); end; end = std::strrchr(expanded, '_')) {
+            if (const auto *entry = findListLocale(expanded)) return entry;
+            *end = '\0';
+        }
+        if (const auto *entry = findListLocale(expanded)) return entry;
+    }
+    for (char *end = std::strrchr(locale, '_'); end; end = std::strrchr(locale, '_')) {
+        *end = '\0';
+        if (const auto *entry = findListLocale(locale)) return entry;
+    }
+    return findListLocale("und");
+}
+}
+
+NSString *MineFormatList(NSArray<NSString *> *members, NSString *locale, NSString *style) {
+    if (members.count == 0) return @"";
+    if (members.count == 1) return members.firstObject;
+    if (members.count > INT32_MAX) return nil;
+    const auto *localeEntry = listLocaleForIdentifier(locale.UTF8String);
+    const char *styleName = style.UTF8String;
+    const auto position = std::find_if(std::begin(listStyles), std::end(listStyles),
+        [styleName](const char *candidate) { return std::strcmp(candidate, styleName) == 0; });
+    if (position == std::end(listStyles)) return nil;
+    const auto &pattern = listPatterns[localeEntry->patterns[position - std::begin(listStyles)]];
+    icu::ListFormatData data(icu::UnicodeString::fromUTF8(pattern.two),
+        icu::UnicodeString::fromUTF8(pattern.start), icu::UnicodeString::fromUTF8(pattern.middle),
+        icu::UnicodeString::fromUTF8(pattern.end));
+    icu::ListFormatter formatter(data);
+    std::vector<icu::UnicodeString> strings;
+    strings.reserve(members.count);
+    for (NSString *member in members) {
+        auto text = units(member);
+        strings.emplace_back(text.data(), (int32_t)text.size());
+    }
+    icu::UnicodeString result;
+    UErrorCode status = U_ZERO_ERROR;
+    formatter.format(strings.data(), (int32_t)strings.size(), result, status);
+    return U_SUCCESS(status) ? string(result.getBuffer(), result.length()) : nil;
+}
+
+NSString *MineDurationTimePattern(NSString *locale, NSUInteger pattern) {
+    if (pattern >= std::size(durationTimePatterns[0])) return nil;
+    const auto *entry = listLocaleForIdentifier(locale.UTF8String);
+    return [NSString stringWithUTF8String:durationTimePatterns[entry->time][pattern]];
+}
+
+NSString *MineDurationUnitPattern(NSString *locale, NSUInteger unit, NSUInteger width, double value,
+                                 NSUInteger fractionDigits) {
+    constexpr NSUInteger unitCount = 8;
+    constexpr NSUInteger widthCount = 3;
+    if (unit >= unitCount || width >= widthCount) return nil;
+    const auto *entry = listLocaleForIdentifier(locale.UTF8String);
+    const auto &patterns = durationUnitPatterns[durationUnitProfiles[entry->units][width * unitCount + unit]];
+
+    // CLDR plural selection includes the visible trailing fractional zeroes.
+    const double magnitude = std::fabs(value);
+    const double operand = magnitude < 0x1p63 ? magnitude : 100.0 + std::fmod(magnitude, 100.0);
+    icu::FixedDecimal decimal(operand);
+    decimal.adjustForMinFractionDigits(static_cast<int32_t>(std::min<NSUInteger>(fractionDigits, 18)));
+    UErrorCode status = U_ZERO_ERROR;
+    std::unique_ptr<icu::PluralRules> rules(icu::PluralRules::forLocale(icu::Locale(locale.UTF8String), status));
+    icu::UnicodeString category = U_SUCCESS(status) && rules ? rules->select(decimal) : icu::UnicodeString();
+    constexpr const char *categories[] = {"zero", "one", "two", "few", "many", "other"};
+    for (NSUInteger i = 0; i < std::size(categories); ++i) {
+        if (patterns[i] && category == icu::UnicodeString::fromUTF8(categories[i]))
+            return [NSString stringWithUTF8String:patterns[i]];
+    }
+    return [NSString stringWithUTF8String:patterns[std::size(categories) - 1]];
+}
+
 @implementation NSFormatter
 // NSFormatter has no archived fields. Subclasses encode their own state.
 - (instancetype)initWithCoder:(NSCoder *)coder { return [super init]; }
@@ -43,6 +153,10 @@ using namespace mine::intl;
     return [formatter stringFromByteCount:byteCount];
 }
 - (NSString *)stringFromByteCount:(long long)byteCount {
+    return [self mineStringFromByteCount:byteCount locale:NSLocale.currentLocale parts:nullptr];
+}
+- (NSString *)mineStringFromByteCount:(long long)byteCount locale:(NSLocale *)locale parts:(MineByteCountParts *)parts {
+    if (parts) *parts = {};
     NSUInteger allowed = self.allowedUnits ?: NSByteCountFormatterUseAll;
     if (!(allowed & NSByteCountFormatterUseAll)) return @"";
     double base = (self.countStyle == NSByteCountFormatterCountStyleMemory ||
@@ -54,6 +168,7 @@ using namespace mine::intl;
     for (NSUInteger unit = first+1; unit < 16; ++unit)
         if ((allowed & (1UL<<unit)) && magnitude >= pow(base,unit)) chosen = unit;
     NSNumberFormatter *numbers = [[[NSNumberFormatter alloc] init] autorelease];
+    numbers.locale = locale;
     numbers.numberStyle = NSNumberFormatterDecimalStyle;
     numbers.usesGroupingSeparator = YES;
     numbers.maximumFractionDigits = !chosen ? 0 : self.adaptive ? (chosen < 3 ? chosen-1 : 2) : 2;
@@ -61,20 +176,31 @@ using namespace mine::intl;
     double scaled = byteCount / pow(base,chosen);
     NSString *count = [numbers stringFromNumber:chosen ? @(scaled) : @(byteCount)];
     NSString *unit;
+    BOOL spelled = NO;
     if (!chosen) {
         unit = magnitude == 1 ? @"byte" : @"bytes";
-        if (byteCount == 0 && self.allowsNonnumericFormatting &&
-            [NSLocale.currentLocale.languageCode isEqual:@"en"]) count = @"Zero";
+        if (byteCount == 0 && self.allowsNonnumericFormatting && [locale.languageCode isEqual:@"en"]) {
+            count = @"Zero";
+            spelled = YES;
+        }
     } else {
         NSArray *names = @[@"",@"KB",@"MB",@"GB",@"TB",@"PB",@"EB",@"ZB",@"YB",@"RB",@"QB"];
         unit = chosen < names.count ? names[chosen] : [NSString stringWithFormat:@"10^%lu bytes",(unsigned long)(chosen*3)];
     }
     NSString *formatted = self.includesCount ? (self.includesUnit ? [NSString stringWithFormat:@"%@ %@",count,unit] : count)
                                             : (self.includesUnit ? unit : @"");
+    if (parts) {
+        parts->unitIndex = chosen;
+        parts->countSpelledOut = spelled;
+        if (self.includesCount) parts->count = NSMakeRange(0, count.length);
+        if (self.includesUnit) parts->unit = NSMakeRange(self.includesCount ? count.length + 1 : 0, unit.length);
+    }
     if (self.includesActualByteCount && chosen) {
         numbers.maximumFractionDigits = numbers.minimumFractionDigits = 0;
-        formatted = [NSString stringWithFormat:@"%@ (%@ %@)",formatted,
-                     [numbers stringFromNumber:@(byteCount)],magnitude == 1 ? @"byte" : @"bytes"];
+        NSString *actual = [NSString stringWithFormat:@"%@ %@",[numbers stringFromNumber:@(byteCount)],
+                            magnitude == 1 ? @"byte" : @"bytes"];
+        if (parts) parts->actual = NSMakeRange(formatted.length + 2, actual.length);
+        formatted = [NSString stringWithFormat:@"%@ (%@)",formatted,actual];
     }
     return formatted;
 }
@@ -94,6 +220,16 @@ using namespace mine::intl;
     return copy;
 }
 @end
+
+NSString *MineFormatByteCount(long long bytes, NSInteger style, NSUInteger units, BOOL spellZero,
+                              BOOL includeActual, NSLocale *locale, MineByteCountParts *parts) {
+    NSByteCountFormatter *formatter = [[[NSByteCountFormatter alloc] init] autorelease];
+    formatter.countStyle = style;
+    formatter.allowedUnits = units;
+    formatter.allowsNonnumericFormatting = spellZero;
+    formatter.includesActualByteCount = includeActual;
+    return [formatter mineStringFromByteCount:bytes locale:locale parts:parts];
+}
 
 @implementation NSDateInterval
 + (BOOL)supportsSecureCoding { return YES; }
@@ -160,7 +296,13 @@ const SymbolField symbols[] = {
     {@"veryShortWeekdaySymbols",UDAT_NARROW_WEEKDAYS,1,-1},
     {@"standaloneWeekdaySymbols",UDAT_STANDALONE_WEEKDAYS,1,-1},
     {@"shortStandaloneWeekdaySymbols",UDAT_STANDALONE_SHORT_WEEKDAYS,1,-1},
-    {@"veryShortStandaloneWeekdaySymbols",UDAT_STANDALONE_NARROW_WEEKDAYS,1,-1}
+    {@"veryShortStandaloneWeekdaySymbols",UDAT_STANDALONE_NARROW_WEEKDAYS,1,-1},
+    {@"eraSymbols",UDAT_ERAS,0,-1},
+    {@"longEraSymbols",UDAT_ERA_NAMES,0,-1},
+    {@"quarterSymbols",UDAT_QUARTERS,0,-1},
+    {@"shortQuarterSymbols",UDAT_SHORT_QUARTERS,0,-1},
+    {@"standaloneQuarterSymbols",UDAT_STANDALONE_QUARTERS,0,-1},
+    {@"shortStandaloneQuarterSymbols",UDAT_STANDALONE_SHORT_QUARTERS,0,-1}
 };
 using DateFormat = std::unique_ptr<UDateFormat, decltype(&udat_close)>;
 UDateFormatStyle style(NSUInteger s) {
@@ -184,11 +326,30 @@ DateFormat dateFormat(NSDateFormatter *formatter, NSString *pattern) {
         date = time = UDAT_PATTERN;
     const UChar empty = 0;
     UErrorCode e = U_ZERO_ERROR;
-    DateFormat f(udat_open(time, date, formatter.locale.localeIdentifier.UTF8String, zone.data(),
+    NSString *locale = formatter.locale.localeIdentifier;
+    NSCalendar *calendar = formatter.calendar;
+    char calendarLocale[ULOC_FULLNAME_CAPACITY];
+    if (calendar && strlcpy(calendarLocale, locale.UTF8String ?: "", sizeof(calendarLocale)) < sizeof(calendarLocale)) {
+        uloc_setKeywordValue("calendar", calendar.calendarIdentifier.UTF8String,
+                             calendarLocale, sizeof(calendarLocale), &e);
+        if (U_SUCCESS(e)) locale = [NSString stringWithUTF8String:calendarLocale];
+        e = U_ZERO_ERROR;
+    }
+    DateFormat f(udat_open(time, date, locale.UTF8String, zone.data(),
                            zone.size(), pat.empty() ? &empty : pat.data(), pat.size(), &e),
                  udat_close);
     if (U_FAILURE(e))
         f.reset();
+    if (f && calendar) {
+        UErrorCode status = U_ZERO_ERROR;
+        UCalendar *settings = ucal_clone(udat_getCalendar(f.get()), &status);
+        if (settings) {
+            ucal_setAttribute(settings, UCAL_FIRST_DAY_OF_WEEK, calendar.firstWeekday);
+            ucal_setAttribute(settings, UCAL_MINIMAL_DAYS_IN_FIRST_WEEK, calendar.minimumDaysInFirstWeek);
+            udat_setCalendar(f.get(), settings);
+            ucal_close(settings);
+        }
+    }
     if (f)
         udat_setLenient(f.get(), formatter.lenient);
     if (f && ![formatter mineApplySymbols:f.get()])
@@ -196,6 +357,16 @@ DateFormat dateFormat(NSDateFormatter *formatter, NSString *pattern) {
     return f;
 }
 } // namespace
+
+extern "C" NSString *MineFormatDateWithContext(NSDateFormatter *formatter, NSDate *date, NSUInteger capitalization) {
+    static const UDisplayContext contexts[] = {
+        UDISPCTX_CAPITALIZATION_NONE, UDISPCTX_CAPITALIZATION_FOR_STANDALONE, UDISPCTX_CAPITALIZATION_FOR_UI_LIST_OR_MENU,
+        UDISPCTX_CAPITALIZATION_FOR_BEGINNING_OF_SENTENCE, UDISPCTX_CAPITALIZATION_FOR_MIDDLE_OF_SENTENCE,
+    };
+    auto context = capitalization < sizeof(contexts) / sizeof(contexts[0])
+        ? contexts[capitalization] : UDISPCTX_CAPITALIZATION_NONE;
+    return [formatter mineStringFromDate:date capitalization:context];
+}
 
 namespace {
 NSString *isoPattern(NSUInteger options) {
@@ -445,6 +616,18 @@ NSString *isoPattern(NSUInteger options) {
 - (void)setShortStandaloneWeekdaySymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:12]; }
 - (NSArray *)veryShortStandaloneWeekdaySymbols { return [self mineSymbolAtIndex:13]; }
 - (void)setVeryShortStandaloneWeekdaySymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:13]; }
+- (NSArray *)eraSymbols { return [self mineSymbolAtIndex:14]; }
+- (void)setEraSymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:14]; }
+- (NSArray *)longEraSymbols { return [self mineSymbolAtIndex:15]; }
+- (void)setLongEraSymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:15]; }
+- (NSArray *)quarterSymbols { return [self mineSymbolAtIndex:16]; }
+- (void)setQuarterSymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:16]; }
+- (NSArray *)shortQuarterSymbols { return [self mineSymbolAtIndex:17]; }
+- (void)setShortQuarterSymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:17]; }
+- (NSArray *)standaloneQuarterSymbols { return [self mineSymbolAtIndex:18]; }
+- (void)setStandaloneQuarterSymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:18]; }
+- (NSArray *)shortStandaloneQuarterSymbols { return [self mineSymbolAtIndex:19]; }
+- (void)setShortStandaloneQuarterSymbols:(NSArray *)value { [self mineSetSymbol:value atIndex:19]; }
 - (void)setDateFormat:(NSString *)s {
     NSString *old = _pattern;
     _pattern = [s copy];
@@ -469,11 +652,19 @@ NSString *isoPattern(NSUInteger options) {
     self.dateFormat = nil;
 }
 - (NSString *)stringFromDate:(NSDate *)d {
+    return [self mineStringFromDate:d capitalization:UDISPCTX_CAPITALIZATION_NONE];
+}
+- (NSString *)mineStringFromDate:(NSDate *)d capitalization:(UDisplayContext)capitalization {
     if (!d)
         return nil;
     auto fmt = dateFormat(self, _pattern);
     if (!fmt)
         return nil;
+    if (capitalization != UDISPCTX_CAPITALIZATION_NONE) {
+        UErrorCode status = U_ZERO_ERROR;
+        udat_setContext(fmt.get(), capitalization, &status);
+        if (U_FAILURE(status)) return nil;
+    }
     return output([&](UChar *p, int32_t n, UErrorCode *e) {
         return udat_format(fmt.get(), d.timeIntervalSince1970 * 1000, p, n, NULL, e);
     });
@@ -529,6 +720,7 @@ NSString *isoPattern(NSUInteger options) {
     NSDateFormatter *f = [[[self class] alloc] init];
     f.locale = self.locale;
     f.timeZone = self.timeZone;
+    f.calendar = self.calendar;
     f.dateStyle = _dateStyle;
     f.timeStyle = _timeStyle;
     f.dateFormat = _pattern;
@@ -539,6 +731,7 @@ NSString *isoPattern(NSUInteger options) {
 - (void)dealloc {
     [_locale release];
     [_timeZone release];
+    [_calendar release];
     [_pattern release];
     [_symbolOverrides release];
     [super dealloc];

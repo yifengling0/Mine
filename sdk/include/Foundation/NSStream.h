@@ -3,7 +3,7 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSRunLoop.h>
 #include <stdint.h>
-@class NSURL, NSError, NSStream;
+@class NSURL, NSError, NSStream, NSInputStream, NSOutputStream;
 typedef NSUInteger NSStreamStatus;
 enum {
     NSStreamStatusNotOpen,
@@ -29,8 +29,15 @@ typedef NS_OPTIONS(NSUInteger, NSStreamEvent) {
 @end
 typedef NSString *NSStreamPropertyKey;
 FOUNDATION_EXPORT NSStreamPropertyKey const NSStreamDataWrittenToMemoryStreamKey,
-    NSStreamFileCurrentOffsetKey;
+    NSStreamFileCurrentOffsetKey, NSStreamSocketSecurityLevelKey, NSStreamSOCKSProxyConfigurationKey,
+    NSStreamNetworkServiceType;
+FOUNDATION_EXPORT NSString *const NSStreamSOCKSProxyHostKey, *const NSStreamSOCKSProxyPortKey,
+    *const NSStreamSOCKSProxyUserKey, *const NSStreamSOCKSProxyPasswordKey;
+FOUNDATION_EXPORT NSString *const NSStreamNetworkServiceTypeBackground, *const NSStreamNetworkServiceTypeVideo,
+    *const NSStreamNetworkServiceTypeVoIP, *const NSStreamNetworkServiceTypeVoice;
 @interface NSStream : NSObject
++ (void)getStreamsToHostWithName:(NSString *)host port:(NSInteger)port
+                    inputStream:(NSInputStream **)input outputStream:(NSOutputStream **)output;
 - (void)open;
 - (void)close;
 @property(nonatomic, weak) id<NSStreamDelegate> delegate;

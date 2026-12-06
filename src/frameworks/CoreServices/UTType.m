@@ -16,6 +16,9 @@ CFStringRef const kUTTypeBundle=(CFStringRef)@"com.apple.bundle";
 CFStringRef const kUTTypeApplication=(CFStringRef)@"com.apple.application";
 CFStringRef const kUTTypeText=(CFStringRef)@"public.text";
 CFStringRef const kUTTypePlainText=(CFStringRef)@"public.plain-text";
+CFStringRef const kUTTypeUTF8PlainText=(CFStringRef)@"public.utf8-plain-text";
+CFStringRef const kUTTypeUTF16PlainText=(CFStringRef)@"public.utf16-plain-text";
+CFStringRef const kUTTypePICT=(CFStringRef)@"com.apple.pict";
 CFStringRef const kUTTypeXML=(CFStringRef)@"public.xml";
 CFStringRef const kUTTypeImage=(CFStringRef)@"public.image";
 CFStringRef const kUTTypeJPEG=(CFStringRef)@"public.jpeg";
@@ -26,6 +29,9 @@ CFStringRef const kUTTypeGIF=(CFStringRef)@"com.compuserve.gif";
 CFStringRef const kUTTypeBMP=(CFStringRef)@"com.microsoft.bmp";
 CFStringRef const kUTTypeICO=(CFStringRef)@"com.microsoft.ico";
 CFStringRef const kUTTypeICNS=(CFStringRef)@"com.apple.icns";
+CFStringRef const kUTTypeAppleICNS=(CFStringRef)@"com.apple.icns";
+CFStringRef const kUTTypeQuickTimeImage=(CFStringRef)@"com.apple.quicktime-image";
+CFStringRef const kUTTypeRawImage=(CFStringRef)@"public.camera-raw-image";
 CFStringRef const kUTTypeSVG=(CFStringRef)@"public.svg-image";
 CFStringRef const kUTTypeMovie=(CFStringRef)@"public.movie";
 CFStringRef const kUTTypeVideo=(CFStringRef)@"public.video";
@@ -66,7 +72,20 @@ static void ensure(void) {
         add(@"public.item",@[],@{},@"Item",NO,NO);
         add(@"public.content",@[],@{},@"Content",NO,NO);
         add(@"public.data",@[@"public.item"],@{},@"Data",NO,NO);
-        add(@"public.archive",@[],@{},@"Archive",NO,NO);
+        add(@"public.archive",@[@"public.data"],@{},@"Archive",NO,NO);
+        add(@"public.zip-archive", @[@"public.archive"], @{}, @"ZIP Archive", NO, NO);
+        add(@"com.pkware.zip-archive", @[@"public.zip-archive"],
+            @{@"public.filename-extension": @[@"zip"], @"public.mime-type": @[@"application/zip"]}, @"ZIP Archive", NO, NO);
+        add(@"org.7-zip.7-zip-archive", @[@"public.archive"],
+            @{@"public.filename-extension": @[@"7z"], @"public.mime-type": @[@"application/x-7z-compressed"]}, @"7-Zip Archive", NO, NO);
+        add(@"com.rarlab.rar-archive", @[@"public.archive"],
+            @{@"public.filename-extension": @[@"rar"], @"public.mime-type": @[@"application/vnd.rar", @"application/x-rar-compressed"]}, @"RAR Archive", NO, NO);
+        add(@"public.tar-archive", @[@"public.archive"],
+            @{@"public.filename-extension": @[@"tar"], @"public.mime-type": @[@"application/x-tar"]}, @"Tar Archive", NO, NO);
+        add(@"org.gnu.gnu-zip-archive", @[@"public.archive"],
+            @{@"public.filename-extension": @[@"gz"], @"public.mime-type": @[@"application/gzip", @"application/x-gzip"]}, @"Gzip Archive", NO, NO);
+        add(@"org.gnu.gnu-zip-tar-archive", @[@"public.archive"],
+            @{@"public.filename-extension": @[@"tgz"]}, @"Gzip Tar Archive", NO, NO);
         add(@"public.bookmark",@[@"public.data"],@{},@"Bookmark",NO,NO);
         add(@"public.composite-content",@[@"public.content"],@{},@"CompositeContent",NO,NO);
         add(@"public.directory",@[@"public.item"],@{},@"Directory",NO,NO);
@@ -76,9 +95,45 @@ static void ensure(void) {
         add(@"public.executable",@[],@{},@"Executable",NO,NO);
         add(@"com.apple.application",@[@"public.executable"],@{},@"Application",NO,NO);
         add(@"com.apple.application-bundle",@[@"com.apple.package",@"com.apple.bundle",@"com.apple.application"],@{@"public.filename-extension":@[@"app"]},@"ApplicationBundle",NO,NO);
+        add(@"public.unix-executable", @[@"public.data", @"public.executable"], @{}, @"Unix Executable", NO, NO);
         add(@"public.text",@[@"public.data",@"public.content"],@{},@"Text",NO,NO);
         add(@"public.plain-text",@[@"public.text"],@{@"public.filename-extension":@[@"txt",@"text"],@"public.mime-type":@[@"text/plain"]},@"PlainText",NO,NO);
         add(@"public.utf8-plain-text", @[@"public.plain-text"], @{}, @"UTF-8 Plain Text", NO, NO);
+        add(@"public.delimited-values-text", @[@"public.text"], @{}, @"Delimited Text", NO, NO);
+        add(@"public.tab-separated-values-text", @[@"public.delimited-values-text"],
+            @{@"public.filename-extension": @[@"tsv"], @"public.mime-type": @[@"text/tab-separated-values"]},
+            @"Tab-Separated Values", NO, NO);
+        add(@"public.rtf", @[@"public.text"], @{@"public.filename-extension": @[@"rtf"],
+            @"public.mime-type": @[@"text/rtf", @"application/rtf"]}, @"Rich Text Format", NO, NO);
+        add(@"public.json", @[@"public.text"], @{@"public.filename-extension": @[@"json"],
+            @"public.mime-type": @[@"application/json"]}, @"JSON", NO, NO);
+        add(@"public.yaml", @[@"public.text"], @{@"public.filename-extension": @[@"yaml", @"yml"],
+            @"public.mime-type": @[@"application/yaml", @"text/yaml"]}, @"YAML", NO, NO);
+        add(@"com.apple.property-list", @[@"public.data"], @{@"public.filename-extension": @[@"plist"]},
+            @"Property List", NO, NO);
+        add(@"public.source-code", @[@"public.plain-text"], @{}, @"Source Code", NO, NO);
+        add(@"public.swift-source", @[@"public.source-code"], @{@"public.filename-extension": @[@"swift"]},
+            @"Swift Source", NO, NO);
+        add(@"com.netscape.javascript-source", @[@"public.source-code", @"public.executable"],
+            @{@"public.filename-extension": @[@"js", @"mjs"], @"public.mime-type": @[@"text/javascript", @"application/javascript"]},
+            @"JavaScript", NO, NO);
+        add(@"public.script", @[@"public.source-code", @"public.executable"], @{}, @"Script", NO, NO);
+        add(@"public.shell-script", @[@"public.script"], @{@"public.filename-extension": @[@"sh", @"bash", @"zsh"]},
+            @"Shell Script", NO, NO);
+        add(@"public.perl-script", @[@"public.shell-script"], @{@"public.filename-extension": @[@"pl", @"pm"]},
+            @"Perl Script", NO, NO);
+        add(@"public.python-script", @[@"public.shell-script"], @{@"public.filename-extension": @[@"py", @"pyw"]},
+            @"Python Script", NO, NO);
+        add(@"public.ruby-script", @[@"public.shell-script"], @{@"public.filename-extension": @[@"rb"]},
+            @"Ruby Script", NO, NO);
+        add(@"public.php-script", @[@"public.shell-script"], @{@"public.filename-extension": @[@"php"]},
+            @"PHP Script", NO, NO);
+        add(@"com.apple.applescript.text", @[@"public.script"], @{@"public.filename-extension": @[@"applescript"]},
+            @"AppleScript", NO, NO);
+        add(@"com.apple.applescript.script", @[@"public.data", @"public.script"],
+            @{@"public.filename-extension": @[@"scpt"]}, @"Compiled AppleScript", NO, NO);
+        add(@"com.apple.applescript.script-bundle", @[@"com.apple.bundle", @"com.apple.package", @"public.script"],
+            @{@"public.filename-extension": @[@"scptd"]}, @"AppleScript Bundle", NO, NO);
         add(@"public.xml",@[@"public.text"],@{@"public.filename-extension":@[@"xml"],@"public.mime-type":@[@"application/xml",@"text/xml"]},@"XML",NO,NO);
         add(@"public.image",@[@"public.data",@"public.content"],@{},@"Image",NO,NO);
         add(@"public.jpeg",@[@"public.image"],@{@"public.filename-extension":@[@"jpeg",@"jpg",@"jpe"],@"public.mime-type":@[@"image/jpeg"]},@"JPEG",NO,NO);
@@ -92,6 +147,10 @@ static void ensure(void) {
         add(@"com.microsoft.bmp",@[@"public.image"],@{@"public.filename-extension":@[@"bmp"],@"public.mime-type":@[@"image/bmp"]},@"BMP",NO,NO);
         add(@"com.microsoft.ico",@[@"public.image"],@{@"public.filename-extension":@[@"ico"],@"public.mime-type":@[@"image/vnd.microsoft.icon"]},@"ICO",NO,NO);
         add(@"com.apple.icns",@[@"public.image"],@{@"public.filename-extension":@[@"icns"],@"public.mime-type":@[@"image/x-icns"]},@"ICNS",NO,NO);
+        add(@"com.apple.quicktime-image", @[@"public.image"],
+            @{@"public.filename-extension": @[@"qtif", @"qti"], @"public.mime-type": @[@"image/x-quicktime"]},
+            @"QuickTime Image", NO, NO);
+        add(@"public.camera-raw-image", @[@"public.image"], @{}, @"Camera Raw Image", NO, NO);
         add(@"public.html",@[@"public.text"],@{@"public.filename-extension":@[@"html",@"htm"],@"public.mime-type":@[@"text/html"]},@"HTML Document",NO,NO);
         add(@"com.apple.internet-location",@[@"public.data"],@{@"public.filename-extension":@[@"webloc"]},@"Internet Location",NO,NO);
         add(@"public.svg-image",@[@"public.image",@"public.xml"],@{@"public.filename-extension":@[@"svg",@"svgz"],@"public.mime-type":@[@"image/svg+xml"]},@"SVG",NO,NO);
@@ -106,6 +165,9 @@ static void ensure(void) {
         add(@"com.apple.quicktime-movie",@[@"public.movie"],@{@"public.filename-extension":@[@"mov",@"qt"],@"public.mime-type":@[@"video/quicktime"]},@"QuickTimeMovie",NO,NO);
         add(@"public.mpeg",@[@"public.movie"],@{@"public.filename-extension":@[@"mpg",@"mpeg",@"mpe"],@"public.mime-type":@[@"video/mpeg"]},@"MPEG",NO,NO);
         add(@"public.mpeg-2-video",@[@"public.video"],@{@"public.filename-extension":@[@"m2v"]},@"MPEG2Video",NO,NO);
+        add(@"public.mpeg-2-transport-stream", @[@"public.movie"],
+            @{@"public.filename-extension": @[@"ts", @"m2ts", @"mts"], @"public.mime-type": @[@"video/mp2t"]},
+            @"MPEG-2 Transport Stream", NO, NO);
         add(@"public.mpeg-4",@[@"public.movie"],@{@"public.filename-extension":@[@"mp4",@"mpg4"],@"public.mime-type":@[@"video/mp4"]},@"MPEG4Movie",NO,NO);
         add(@"com.apple.m4v-video",@[@"public.movie"],@{@"public.filename-extension":@[@"m4v"],@"public.mime-type":@[@"video/x-m4v"]},@"M4V",NO,NO);
         add(@"public.avi",@[@"public.movie"],@{@"public.filename-extension":@[@"avi"],@"public.mime-type":@[@"video/x-msvideo"]},@"AVI",NO,NO);
@@ -143,8 +205,8 @@ Boolean MineUTTypeRegisterExportedIdentifier(CFStringRef type, CFStringRef super
         return YES;
     }
 }
-static NSString *tagValue(NSString *tag,NSString *tagClass) { return [tagClass isEqual:(id)kUTTagClassOSType]?tag:[tag lowercaseString]; }
-static BOOL validTagClass(NSString *c) { return [c isEqual:(id)kUTTagClassFilenameExtension]||[c isEqual:(id)kUTTagClassMIMEType]||[c isEqual:(id)kUTTagClassOSType]; }
+static NSString *tagValue(NSString *tag,NSString *tagClass) { return ([tagClass isEqual:(id)kUTTagClassOSType]||[tagClass isEqual:@"com.apple.nspboard-type"])?tag:[tag lowercaseString]; }
+static BOOL validTagClass(NSString *c) { return [c isEqual:(id)kUTTagClassFilenameExtension]||[c isEqual:(id)kUTTagClassMIMEType]||[c isEqual:(id)kUTTagClassOSType]||[c isEqual:@"com.apple.nspboard-type"]; }
 // No reverse engineering of Apple's opaque dynamic wire representation.
 static NSString *dynamic(NSString *tag,NSString *tagClass,NSString *parent) {
     NSArray *parts=@[tagClass,tag,parent?:@"public.data"];

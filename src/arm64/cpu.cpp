@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "cpu.hpp"
+#include "../bridge/darwin_arm64_syscall.hpp"
+#include "../bridge/sockets.hpp"
 #include <thread>
 #include <chrono>
 #include "aes.hpp"
@@ -350,6 +352,19 @@ template<class T> void packedFloating(State &state, uint32_t word) {
     const unsigned lanes = scalar ? 1 : (word >> 30 & 1 ? 16 : 8) / sizeof(T);
     for (unsigned i = 0; i < lanes; ++i) {
         T a = left[i], b = right[i];
+        if (word & (1u << 24)) {
+            const bool sign = !(word & (1u << 29));
+            constexpr unsigned bits = sizeof(T) * 8;
+            const int fraction = 2 * bits - (word >> 16 & 127);
+            if (word & 0x1000) { // FCVTZS / FCVTZU with a fixed-point destination.
+                result[i] = std::bit_cast<T>(Int(floatingToInteger(state, a, bits, sign, 3, fraction)));
+            } else { // SCVTF / UCVTF with a fixed-point source.
+                const auto value = std::bit_cast<Int>(a);
+                const T converted = sign ? T(std::bit_cast<std::make_signed_t<Int>>(value)) : T(value);
+                result[i] = std::scalbn(converted, -fraction);
+            }
+            continue;
+        }
         switch (word & 0xbfa0fc00) {
         case 0x0ea0d800: case 0x1ea0d800: // FCMEQ #0
         case 0x0ea0c800: case 0x1ea0c800: // FCMGT #0
@@ -398,9 +413,11 @@ template<class T> void packedFloating(State &state, uint32_t word) {
         case 0x0e209800: result[i] = std::floor(a); break;
         case 0x0e20d800: result[i] = static_cast<T>(std::bit_cast<std::make_signed_t<Int>>(std::bit_cast<Int>(a))); break;
         case 0x2e20d800: result[i] = static_cast<T>(std::bit_cast<Int>(a)); break;
-        case 0x0ea0b800:
-            result[i] = std::bit_cast<T>(Int(floatingToInteger(state, a, sizeof(T) * 8, true, 3, 0)));
+        case 0x0ea0b800: case 0x2ea0b800: {
+            const bool sign = (word & (1u << 29)) == 0;
+            result[i] = std::bit_cast<T>(Int(floatingToInteger(state, a, sizeof(T) * 8, sign, 3, 0)));
             break;
+        }
         }
     }
     state.v[word & 31] = std::bit_cast<std::array<uint64_t, 2>>(result);
@@ -565,6 +582,9 @@ Operation decode(uint32_t word) {
              ((word >> 14 & 3) == 0 || ((word >> 14 & 3) == 1 && !(word & 0x400)) ||
               ((word >> 14 & 3) == 2 && (!(word & 0xc00) || (word & 0x1c00) == 0x400))))
         op = Opcode::VectorLaneStructure;
+    else if ((match(0x9f80fc00, 0x0f00e400) || match(0x9f80fc00, 0x0f00fc00)) &&
+             (word >> 16 & 127) >= 32 && ((word & (1u << 30)) || !(word & (1u << 22))))
+        op = Opcode::PackedFloating;
     else if ((match(0xafbffc00, 0x0ea0d800) || match(0x8fbffc00, 0x0ea0c800) ||
               match(0xafbffc00, 0x0ea0e800) || match(0xafbffc00, 0x2ea0d800) ||
               match(0xafa0fc00, 0x0e20e400) || match(0xaf20fc00, 0x2e20e400)) &&
@@ -575,7 +595,7 @@ Operation decode(uint32_t word) {
               match(0xffbffc00, 0x7e30d800) || match(0x9fbffc00, 0x0ea0f800) ||
               match(0xbfa0fc00, 0x2e20fc00) || match(0xbf20fc00, 0x0e20c400) ||
               match(0xbf20fc00, 0x0e20f400) ||
-              match(0xbfbffc00, 0x0e219800) || match(0xbfbffc00, 0x0ea1b800) ||
+              match(0xbfbffc00, 0x0e219800) || match(0x9fbffc00, 0x0ea1b800) ||
               match(0x9fbffc00, 0x0e21d800)) &&
              ((word >> 30 & 1) || !(word >> 22 & 1))) op = Opcode::PackedFloating;
     else if (match(0xbfffec00, 0x0e616800) ||
@@ -635,6 +655,8 @@ Operation decode(uint32_t word) {
         op = Opcode::VectorExtract;
     else if ((match(0xbf3ffc00, 0x0e31b800) || match(0x9f3ffc00, 0x0e303800)) &&
              (word >> 22 & 3) < ((word >> 30 & 1) ? 3u : 2u)) op = Opcode::VectorSum;
+    else if (match(0x9f3efc00, 0x0e30a800) &&
+             (word >> 22 & 3) < ((word >> 30 & 1) ? 3u : 2u)) op = Opcode::VectorMinMax;
     else if (match(0xffe08400, 0x6e000400) || match(0x9fe08400, 0x0e000400) ||
              match(0xffe0fc00, 0x5e000400))
         op = Opcode::VectorCopy;
@@ -651,6 +673,8 @@ Operation decode(uint32_t word) {
              (!(word & (1u << 28)) || (word & (1u << 30))) &&
              (!(word & (1u << 22)) || ((word & (1u << 30)) && !(word & (1u << 21)))))
         op = Opcode::IndexedFloating;
+    else if (match(0xbfbffc00, 0x2e218800) && ((word >> 30 & 1) || !(word >> 22 & 1)))
+        op = Opcode::VectorRoundAway;
     else if (decodeLaneComparison(word)) op = Opcode::VectorCompare;
     else if ((match(0x9f20fc00, 0x0e208400) && ((word >> 30 & 1) || (word >> 22 & 3) != 3)) ||
              match(0xdfe0fc00, 0x5ee08400) ||
@@ -663,6 +687,7 @@ Operation decode(uint32_t word) {
     else if (match(0xbf208c00, 0x0e000800) && ((word >> 12) & 3) &&
              ((word >> 30 & 1) || (word >> 22 & 3) != 3)) op = Opcode::VectorPermute;
     else if (match(0xffffffe0, 0xd53bd060) || match(0xffdfffc0, 0xd51b4400) ||
+             match(0xffffffc0, 0xd53be000) || match(0xffffffe0, 0xd53be040) ||
              match(0xffdfffe0, 0xd51b4200))
         op = Opcode::SystemRegister;
     else if ((match(0xffff8000, 0xdac10000) && ((word >> 10 & 31) < 8 ||
@@ -944,14 +969,14 @@ Cpu::Region Cpu::region(uint64_t address, size_t size, unsigned access, bool fet
             return item;
     }
     Region mapping{};
-    if (translated_vm_region(address, mapping.start, mapping.end, mapping.access) &&
-        size <= mapping.end - address && (mapping.access & access) == access)
+    if (translated_vm_range(address, size, access, mapping.start, mapping.end, mapping.access))
         return mapping;
     // execute() advances state_.pc before running the instruction, so the
     // instruction that faulted is the previous word, not the current pc.
     const uint64_t faultingPc = state_.pc >= 4 ? state_.pc - 4 : state_.pc;
     std::string detail = "ARM64 access at " + hex(address) + " (PC " + hex(faultingPc) + ")";
     if (std::getenv("MINE_TRACE_FAULTS")) {
+        if (activeHostCall_) detail += " host=" + std::string(activeHostCall_);
         detail += " bytes=" + std::to_string(size) + " x0=" + hex(state_.x[0]) + " x1=" + hex(state_.x[1]) +
                   " x2=" + hex(state_.x[2]) + " x3=" + hex(state_.x[3]) +
                   " lr=" + hex(state_.x[30]) + " sp=" + hex(state_.sp);
@@ -959,12 +984,24 @@ Cpu::Region Cpu::region(uint64_t address, size_t size, unsigned access, bool fet
             const uint64_t argument = state_.x[index];
             Region available{};
             auto containing = memory.upper_bound(argument);
-            if (containing != memory.begin() && argument < std::prev(containing)->second.end)
+            const bool local = containing != memory.begin() && argument < std::prev(containing)->second.end;
+            if (local)
                 available = std::prev(containing)->second;
             else if (!translated_vm_region(argument, available.start, available.end, available.access))
                 available = {};
             detail += " x" + std::to_string(index) + "_range=";
             detail += available.end ? hex(available.start) + "-" + hex(available.end) : "unmapped";
+            if (available.end && size > available.end - argument) {
+                Region adjacent{};
+                if (auto it = memory.find(available.end); it != memory.end())
+                    adjacent = it->second;
+                else
+                    translated_vm_region(available.end, adjacent.start, adjacent.end, adjacent.access);
+                detail += local ? "(cpu)" : "(vm)";
+                if (adjacent.end)
+                    detail += " next=" + hex(adjacent.start) + "-" + hex(adjacent.end) +
+                        "/" + std::to_string(adjacent.access);
+            }
         }
         std::array<uint64_t, 12> callers{};
         captureCallers(callers);
@@ -1631,7 +1668,11 @@ void Cpu::runBlock(bool allowAsyncCancel) {
             clearExclusive();
             state_.hostCallSite = 0;
             activeHostCall_ = process_.calls[index].name.c_str();
+            if (process_.jscBorrowedBuffer && process_.calls[index].name.starts_with("_mine_host_jsc_"))
+                removeRegion(std::exchange(process_.jscBorrowedBuffer, 0));
             process_.calls[index].function(*this, state_);
+            if (process_.jscFinalizers && process_.calls[index].name.starts_with("_mine_host_jsc_"))
+                drainJscFinalizers();
             activeHostCall_ = nullptr;
             state_.pc = state_.x[30];
             if (auto mask = std::exchange(suspendDeliveryMask_, std::nullopt))
@@ -1723,18 +1764,14 @@ void Cpu::supervisorCall(uint32_t word) {
         }
         break;
     }
-    case 6: case 399: result = ::close(int(x[first])); break;
+    case 6: case 399: result = socket_aware_close(int(x[first])); break;
     case 5: case 398: result = openFile(-2, x[first], int(x[first + 1]), unsigned(x[first + 2])); break;
     case 463: case 464:
         result = openFile(int(x[first]), x[first + 1], int(x[first + 2]), unsigned(x[first + 3]));
         break;
-    case 20: result = ::getpid(); secondResult = ::getppid(); break;
-    case 24: result = ::getuid(); secondResult = ::geteuid(); break;
-    case 25: result = ::geteuid(); break;
-    case 39: result = ::getppid(); break;
-    case 43: result = ::getegid(); break;
-    case 47: result = ::getgid(); secondResult = ::getegid(); break;
-    default: error = ENOSYS; break;
+    default:
+        if (!darwin_arm64_process_syscall(number, result, secondResult)) error = ENOSYS;
+        break;
     }
     if (result < 0)
         error = errno;
@@ -2444,6 +2481,20 @@ void Cpu::execute(const Operation &operation) {
     case Opcode::PackedFloating:
         executePackedFloating(&state_, word);
         return;
+    case Opcode::VectorRoundAway: {
+        if (word & (1u << 22)) {
+            auto lanes = std::bit_cast<std::array<double, 2>>(state_.v[n]);
+            for (auto &lane : lanes) lane = std::round(lane);
+            state_.v[d] = std::bit_cast<decltype(state_.v)::value_type>(lanes);
+        } else {
+            auto lanes = std::bit_cast<std::array<float, 4>>(state_.v[n]);
+            unsigned count = word & (1u << 30) ? 4 : 2;
+            for (unsigned i = 0; i < count; ++i) lanes[i] = std::round(lanes[i]);
+            for (unsigned i = count; i < lanes.size(); ++i) lanes[i] = 0;
+            state_.v[d] = std::bit_cast<decltype(state_.v)::value_type>(lanes);
+        }
+        return;
+    }
     case Opcode::IndexedFloating:
         if (word >> 22 & 1) indexedFloating<double>(state_, word);
         else indexedFloating<float>(state_, word);
@@ -2936,6 +2987,21 @@ void Cpu::execute(const Operation &operation) {
         state_.v[d] = {sum & lowMask(widen ? bits * 2 : bits), 0};
         return;
     }
+    case Opcode::VectorMinMax: {
+        const unsigned bits = 8u << (word >> 22 & 3);
+        const unsigned vectorBits = (word & (1u << 30)) ? 128 : 64;
+        const uint64_t mask = lowMask(bits);
+        const uint64_t signBit = (word & (1u << 29)) ? 0 : uint64_t{1} << (bits - 1);
+        const bool minimum = word & (1u << 16);
+        const auto input = state_.v[n];
+        uint64_t best = (input[0] & mask) ^ signBit;
+        for (unsigned at = bits; at < vectorBits; at += bits) {
+            const uint64_t lane = ((input[at / 64] >> (at % 64)) & mask) ^ signBit;
+            best = minimum ? std::min(best, lane) : std::max(best, lane);
+        }
+        state_.v[d] = {best ^ signBit, 0};
+        return;
+    }
     case Opcode::VectorNarrowWiden: {
         const bool upper = word >> 30 & 1;
         const auto input = state_.v[n];
@@ -3055,8 +3121,23 @@ void Cpu::execute(const Operation &operation) {
             std::atomic_thread_fence(std::memory_order_seq_cst);
         return;
     case Opcode::SystemRegister: {
-        if ((word & ~31u) == 0xd53bd060) {
+        const auto reg = word & ~31u;
+        if (reg == 0xd53bd060) {
             set(state_, d, threadPointer(), 64);
+            return;
+        }
+        // Match the guest's 1:1 mach_timebase_info. Expose a single monotonic
+        // timeline through both generic counters and report its frequency.
+        if (reg == 0xd53be000 || reg == 0xd53be020 || reg == 0xd53be040) {
+            constexpr uint64_t frequency = 1'000'000'000;
+            uint64_t value = frequency;
+            if (reg != 0xd53be000) {
+                struct timespec time;
+                if (::clock_gettime(CLOCK_MONOTONIC_RAW, &time) != 0)
+                    throw Error("host_clock", "cannot read the monotonic clock", "host");
+                value = uint64_t(time.tv_sec) * frequency + uint64_t(time.tv_nsec);
+            }
+            set(state_, d, value, 64);
             return;
         }
         if ((word & 0xffdfffe0) == 0xd51b4200) {

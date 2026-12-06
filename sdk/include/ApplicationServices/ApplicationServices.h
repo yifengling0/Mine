@@ -3,6 +3,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 #include <ApplicationServices/Processes.h>
+#include <ApplicationServices/AXUIElement.h>
 #include <ApplicationServices/Icons.h>
 #include <ApplicationServices/Pasteboard.h>
 #ifdef __cplusplus

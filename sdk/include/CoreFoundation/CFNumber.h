@@ -15,6 +15,7 @@ CFTypeID CFNumberGetTypeID(void);
 CFNumberRef CFNumberCreate(CFAllocatorRef,CFNumberType,const void *);
 Boolean CFNumberGetValue(CFNumberRef,CFNumberType,void *);
 CFNumberType CFNumberGetType(CFNumberRef);
+CFIndex CFNumberGetByteSize(CFNumberRef);
 Boolean CFNumberIsFloatType(CFNumberRef);
 CFComparisonResult CFNumberCompare(CFNumberRef, CFNumberRef, void *);
 #ifdef __cplusplus

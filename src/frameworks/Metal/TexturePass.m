@@ -2,8 +2,10 @@
 #import <Metal/Metal.h>
 #import "RenderPassStorage.h"
 static void badIndex(void){[[NSException exceptionWithName:NSRangeException reason:@"Metal color attachment index outside 0..7" userInfo:nil]raise];}
-@implementation MTLTextureDescriptor
-@synthesize textureType=_textureType,pixelFormat=_pixelFormat,width=_width,height=_height,depth=_depth,mipmapLevelCount=_mipmapLevelCount,sampleCount=_sampleCount,arrayLength=_arrayLength,resourceOptions=_resourceOptions,usage=_usage,storageMode=_storageMode;
+@implementation MTLTextureDescriptor {
+    BOOL _allowGPUOptimizedContents;
+}
+@synthesize textureType=_textureType,pixelFormat=_pixelFormat,width=_width,height=_height,depth=_depth,mipmapLevelCount=_mipmapLevelCount,sampleCount=_sampleCount,arrayLength=_arrayLength,resourceOptions=_resourceOptions,usage=_usage,storageMode=_storageMode,allowGPUOptimizedContents=_allowGPUOptimizedContents;
 - (void)setResourceOptions:(NSUInteger)options {
     _resourceOptions=options;
     _storageMode=(options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift;
@@ -29,6 +31,7 @@ static void badIndex(void){[[NSException exceptionWithName:NSRangeException reas
         _textureType = MTLTextureType2D;
         _width = _height = _depth = _mipmapLevelCount = _sampleCount = _arrayLength = 1;
         _usage = MTLTextureUsageShaderRead;
+        _allowGPUOptimizedContents = YES;
     }
     return self;
 }

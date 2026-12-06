@@ -15,6 +15,15 @@ using namespace mine::uri;
 const CFStringRef kCFNetworkProxiesHTTPEnable=(CFStringRef)@"HTTPEnable";
 const CFStringRef kCFNetworkProxiesHTTPProxy=(CFStringRef)@"HTTPProxy";
 const CFStringRef kCFNetworkProxiesHTTPPort=(CFStringRef)@"HTTPPort";
+const CFStringRef kCFNetworkProxiesHTTPSEnable = (CFStringRef)@"HTTPSEnable";
+const CFStringRef kCFNetworkProxiesHTTPSPort = (CFStringRef)@"HTTPSPort";
+const CFStringRef kCFNetworkProxiesHTTPSProxy = (CFStringRef)@"HTTPSProxy";
+const CFStringRef kCFNetworkProxiesProxyAutoConfigEnable = (CFStringRef)@"ProxyAutoConfigEnable";
+const CFStringRef kCFNetworkProxiesProxyAutoConfigURLString = (CFStringRef)@"ProxyAutoConfigURLString";
+const CFStringRef kCFNetworkProxiesProxyAutoDiscoveryEnable = (CFStringRef)@"ProxyAutoDiscoveryEnable";
+const CFStringRef kCFNetworkProxiesSOCKSEnable = (CFStringRef)@"SOCKSEnable";
+const CFStringRef kCFNetworkProxiesSOCKSPort = (CFStringRef)@"SOCKSPort";
+const CFStringRef kCFNetworkProxiesSOCKSProxy = (CFStringRef)@"SOCKSProxy";
 namespace {
 enum class Kind { HTTP,SOCKS };
 struct Endpoint {Kind kind;std::string host;int port;};
@@ -111,7 +120,7 @@ CFArrayRef CFNetworkCopyProxiesForURL(CFURLRef target,CFDictionaryRef preference
         if (host.length && !mine::proxy::bypassProxy(settings,host)) {
             if (mine::proxy::proxyFlag(settings,@"ProxyAutoConfigEnable")) {
                 NSString *script=settings[@"ProxyAutoConfigJavaScript"];
-                NSString *source=settings[@"ProxyAutoConfigURLString"];
+                NSString *source=settings[(id)kCFNetworkProxiesProxyAutoConfigURLString];
                 if ([script isKindOfClass:NSString.class] && script.length)
                     [entries addObject:@{(id)kCFProxyTypeKey:(id)kCFProxyTypeAutoConfigurationJavaScript,
                                          (id)kCFProxyAutoConfigurationJavaScriptKey:script}];

@@ -23,6 +23,7 @@
     NSMutableArray *registrations;
 }
 - (void)signalSource;
+- (void)signalSourceAndWakeLoops;
 - (void)invalidate;
 - (BOOL)isValid;
 - (void)performActivity:(NSUInteger)activity;

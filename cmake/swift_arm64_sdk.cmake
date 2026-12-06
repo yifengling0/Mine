@@ -6,14 +6,21 @@ function(mine_arm64_overlay module tag lock sources after extra_args)
   set(record "${build}/${module}-record.json")
   set(image "${MINE_ARM64_RUNTIME}/usr/lib/swift/libswift${module}.dylib")
   set(interface "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/${module}.swiftmodule")
-  add_custom_command(OUTPUT "${record}" "${image}" "${interface}"
+  set(compatibility_images)
+  if(module STREQUAL "Darwin")
+    foreach(index RANGE 1 3)
+      list(APPEND compatibility_images
+        "${MINE_ARM64_RUNTIME}/usr/lib/swift/libswift_DarwinFoundation${index}.dylib")
+    endforeach()
+  endif()
+  add_custom_command(OUTPUT "${record}" "${image}" "${interface}" ${compatibility_images}
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_swift_sdk_overlays.py"
       ${module} ${extra_args} --build "${build}" ${MINE_SWIFT_ARM64_ARGS}
       --clang "${MINE_ARM64_CLANG}"
     DEPENDS "${MINE_ARM64_BUILD_MANIFEST}" "${MINE_SWIFT_ARM64_BUILD}/build-record.json"
       "${MINE_SWIFT_ARM64_CORE}" tools/build_swift_sdk_overlays.py tools/build_swift_runtime.py
       "${lock}" ${sources} sdk/include/module.modulemap ${ARGN} VERBATIM)
-  add_custom_target(mine_swift_arm64_${tag} ALL DEPENDS "${record}" "${image}" "${interface}")
+  add_custom_target(mine_swift_arm64_${tag} ALL DEPENDS "${record}" "${image}" "${interface}" ${compatibility_images})
   add_dependencies(mine_swift_arm64_${tag} ${after})
   install(FILES "${lock}" "${record}" "${build}/${module}-commands.json"
     DESTINATION share/mine/upstream/swift/arm64/${tag} COMPONENT SwiftRuntime)
@@ -32,11 +39,11 @@ mine_arm64_overlay(_errno errno third_party/swift-errno.lock.json
   "src/runtime/swift/Errno.swift;sdk/include/errno.h;sdk/include/mine/system.h"
   mine_swift_arm64_corefoundation "")
 mine_arm64_overlay(Darwin darwin third_party/swift-darwin.lock.json
-  "src/runtime/swift/Darwin.swift;sdk/include/MacTypes.h;sdk/include/fcntl.h;sdk/include/unistd.h"
+  "src/runtime/swift/Darwin.swift;sdk/include/MacTypes.h;sdk/include/fcntl.h;sdk/include/unistd.h;sdk/include/stdio.h;sdk/include/math.h;sdk/include/signal.h;sdk/include/time.h;sdk/include/sys/time.h"
   mine_swift_arm64_errno ""
   "${MINE_SWIFT_ARM64_ERRNO_RECORD}" "${MINE_SWIFT_ARM64_ERRNO_IMAGE}" "${MINE_SWIFT_ARM64_ERRNO_MODULE}")
 
-if(MINE_BUILD_SWIFT_DISPATCH)
+if(MINE_BUILD_SWIFT_ARM64_SDK AND MINE_BUILD_SWIFT_DISPATCH)
   set(MINE_SWIFT_ARM64_DISPATCH_ARGS)
   set(MINE_SWIFT_ARM64_DISPATCH_DEPS)
   if(TARGET mine_swift_arm64_concurrency)
@@ -44,6 +51,13 @@ if(MINE_BUILD_SWIFT_DISPATCH)
     list(APPEND MINE_SWIFT_ARM64_DISPATCH_DEPS
       "${MINE_SWIFT_ARM64_CONCURRENCY_BUILD}/build-record.json"
       "${MINE_SWIFT_ARM64_CONCURRENCY}" "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/_Concurrency.swiftmodule")
+  endif()
+  if(MINE_BUILD_SWIFT_COMBINE)
+    list(APPEND MINE_SWIFT_ARM64_DISPATCH_ARGS --dispatch-combine)
+    list(APPEND MINE_SWIFT_ARM64_DISPATCH_DEPS
+      "${CMAKE_BINARY_DIR}/swift-arm64-combine/Combine-record.json"
+      "${MINE_ARM64_RUNTIME}/System/Library/Frameworks/Combine.framework/Versions/A/Combine"
+      "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/Combine.swiftmodule")
   endif()
   file(GLOB MINE_SWIFT_ARM64_DISPATCH_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/src/libraries/SwiftDispatch/*.swift")
@@ -55,7 +69,7 @@ if(MINE_BUILD_SWIFT_DISPATCH)
     "${MINE_ARM64_RUNTIME}/usr/lib/system/libdispatch.dylib" ${MINE_SWIFT_ARM64_DISPATCH_DEPS})
 endif()
 
-if(MINE_BUILD_SWIFT_COMBINE)
+if(MINE_BUILD_SWIFT_ARM64_SDK AND MINE_BUILD_SWIFT_COMBINE)
   set(MINE_SWIFT_ARM64_COMBINE_BUILD "${CMAKE_BINARY_DIR}/swift-arm64-combine")
   set(MINE_SWIFT_ARM64_COMBINE_RECORD "${MINE_SWIFT_ARM64_COMBINE_BUILD}/Combine-record.json")
   set(MINE_SWIFT_ARM64_COMBINE_IMAGE "${MINE_ARM64_RUNTIME}/System/Library/Frameworks/Combine.framework/Versions/A/Combine")
@@ -74,10 +88,9 @@ if(MINE_BUILD_SWIFT_COMBINE)
       sdk/include/os/lock.h sdk/include/signal.h src/system/raise.c VERBATIM)
   add_custom_target(mine_swift_arm64_combine ALL DEPENDS "${MINE_SWIFT_ARM64_COMBINE_RECORD}"
     "${MINE_SWIFT_ARM64_COMBINE_IMAGE}" "${MINE_SWIFT_ARM64_COMBINE_MODULE}")
+  add_dependencies(mine_swift_arm64_combine mine_swift_arm64_darwin)
   if(TARGET mine_swift_arm64_dispatch)
-    add_dependencies(mine_swift_arm64_combine mine_swift_arm64_dispatch)
-  else()
-    add_dependencies(mine_swift_arm64_combine mine_swift_arm64_darwin)
+    add_dependencies(mine_swift_arm64_dispatch mine_swift_arm64_combine)
   endif()
   set(MINE_SWIFT_ARM64_FOUNDATION_COMBINE_ARGS --with-combine)
   set(MINE_SWIFT_ARM64_FOUNDATION_COMBINE_DEPENDS

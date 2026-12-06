@@ -53,5 +53,7 @@
                            options:(NSStringCompareOptions)options
                              range:(NSRange)range;
 - (NSString *)stringByAddingPercentEncodingWithAllowedCharacters:(NSCharacterSet *)set;
+- (NSString *)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding;
+- (NSString *)stringByReplacingPercentEscapesUsingEncoding:(NSStringEncoding)encoding;
 @property(readonly, copy) NSString *stringByRemovingPercentEncoding;
 @end

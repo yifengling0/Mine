@@ -13,7 +13,11 @@
 #include <map>
 #include <mutex>
 #include <new>
+#if defined(__OHOS__)
+#include <CryptoArchitectureKit/crypto_digest.h>
+#else
 #include <openssl/sha.h>
+#endif
 #include <poll.h>
 #include <string>
 #include <sys/epoll.h>
@@ -28,6 +32,7 @@
 namespace mine {
 namespace {
 using Descriptor = BootstrapDescriptor;
+std::string runtimeDirectory;
 struct Registry {
     int epoll = epoll_create1(EPOLL_CLOEXEC);
     uint64_t next = 1;
@@ -36,7 +41,7 @@ struct Registry {
 };
 Registry &registry(){ static auto *instance = new Registry; return *instance; }
 int directory(){
-    const char *base = getenv("XDG_RUNTIME_DIR");
+    const char *base = runtimeDirectory.empty() ? getenv("XDG_RUNTIME_DIR") : runtimeDirectory.c_str();
     Descriptor root{open(base && *base=='/' ? base : "/tmp", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)};
     if(root.value < 0) return -1;
     const auto name="mine-mach-"+std::to_string(geteuid());
@@ -49,10 +54,23 @@ int directory(){
     return fd.release();
 }
 std::string entryName(const char *name){
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char *>(name),strlen(name),hash);
+    std::array<unsigned char, 32> hash{};
+#if defined(__OHOS__)
+    OH_CryptoDigest *digest = nullptr;
+    if (OH_CryptoDigest_Create("SHA256", &digest) != CRYPTO_SUCCESS) return {};
+    Crypto_DataBlob input{reinterpret_cast<uint8_t *>(const_cast<char *>(name)), strlen(name)}, output{};
+    const bool okay = OH_CryptoDigest_Update(digest, &input) == CRYPTO_SUCCESS &&
+                      OH_CryptoDigest_Final(digest, &output) == CRYPTO_SUCCESS &&
+                      output.len == hash.size();
+    if (okay) memcpy(hash.data(), output.data, hash.size());
+    OH_Crypto_FreeDataBlob(&output);
+    OH_DigestCrypto_Destroy(digest);
+    if (!okay) return {};
+#else
+    if (!SHA256(reinterpret_cast<const unsigned char *>(name), strlen(name), hash.data())) return {};
+#endif
     const char hex[]="0123456789abcdef";std::string result;
-    result.reserve(sizeof(hash)*2);
+    result.reserve(hash.size()*2);
     for(unsigned char v:hash){result+=hex[v>>4];result+=hex[v&15];}
     return result;
 }
@@ -69,6 +87,7 @@ bool sameSocket(int directory,const std::string &name,const struct stat &identit
 struct BootstrapChannel {
     Descriptor socket, parent;
     std::string name;
+    std::string serviceName;
     struct stat identity{};
     uint64_t token=0;
     uint32_t port=0;
@@ -162,18 +181,22 @@ int observe(BootstrapRef &c,uint32_t port,BootstrapInput input){
     c->token=token;c->port=port;c->input=input;return 0;
 }
 }
+void bootstrap_set_directory(std::string path) { runtimeDirectory = std::move(path); }
 int bootstrap_connect(const char *name,BootstrapRef &out){
     Descriptor parent{directory()};if(parent.value<0)return errno;
     auto c=std::make_shared<BootstrapChannel>();
     c->socket.value=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(c->socket.value<0)return errno;
-    sockaddr_un address{};auto size=addressFor(parent.value,entryName(name),address);
+    const auto key=entryName(name);if(key.empty())return EIO;
+    sockaddr_un address{};auto size=addressFor(parent.value,key,address);
     if(connect(c->socket.value,reinterpret_cast<sockaddr *>(&address),size))return errno;
     out=std::move(c);return 0;
 }
 int bootstrap_bind(const char *name,uint32_t port,BootstrapInput input,BootstrapRef &out){
     auto c=std::make_shared<BootstrapChannel>();c->parent.value=directory();if(c->parent.value<0)return errno;
+    c->serviceName = name;
     c->socket.value=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(c->socket.value<0)return errno;
-    const auto key=entryName(name);sockaddr_un address{};auto size=addressFor(c->parent.value,key,address);
+    const auto key=entryName(name);if(key.empty())return EIO;
+    sockaddr_un address{};auto size=addressFor(c->parent.value,key,address);
     if(flock(c->parent.value,LOCK_EX))return errno;
     struct Unlock {int fd;~Unlock(){flock(fd,LOCK_UN);} } unlock{c->parent.value};
     if(bind(c->socket.value,reinterpret_cast<sockaddr *>(&address),size)){
@@ -190,6 +213,18 @@ int bootstrap_bind(const char *name,uint32_t port,BootstrapInput input,Bootstrap
     c->name=key;
     int error=observe(c,port,input);if(error)return error;
     out=std::move(c);return 0;
+}
+bool bootstrap_channel_names_service(const BootstrapRef &channel, const char *name) {
+    return channel && channel->owner == getpid() && channel->serviceName == name;
+}
+void bootstrap_unbind(const BootstrapRef &channel) {
+    if (!channel || channel->owner != getpid()) return;
+    if (channel->parent.value >= 0 && !channel->name.empty() && !flock(channel->parent.value, LOCK_EX)) {
+        if (sameSocket(channel->parent.value, channel->name, channel->identity))
+            unlinkat(channel->parent.value, channel->name.c_str(), 0);
+        flock(channel->parent.value, LOCK_UN);
+    }
+    bootstrap_stop_port_channel(channel);
 }
 int bootstrap_port_channel(uint32_t port, BootstrapInput input, BootstrapRef &listener, BootstrapRef &sender) {
     if (sender) return 0;

@@ -1,0 +1,13 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Mac 应用启动器" },
+    { "name": "EntryAbility_desc", "value": "Mac 应用启动器" },
+    { "name": "EntryAbility_label", "value": "旧柚鸿果引擎" },
+    { "name": "DesktopAbility_label", "value": "桌面工作台" },
+    { "name": "WordAbility_label", "value": "Microsoft Word" },
+    { "name": "ExcelAbility_label", "value": "Microsoft Excel" },
+    { "name": "PowerPointAbility_label", "value": "Microsoft PowerPoint" },
+    { "name": "GeekbenchAbility_label", "value": "Geekbench 7" },
+    { "name": "CinebenchAbility_label", "value": "Cinebench R23" }
+  ]
+}

@@ -8,4 +8,22 @@
 + (NSArray<NSImageRep *> *)imageRepsWithContentsOfURL:(NSURL *)url;
 @property(nonatomic) NSSize size;
 @property(readonly) NSInteger pixelsWide,pixelsHigh;
+- (BOOL)draw;
+- (BOOL)drawInRect:(NSRect)rect;
+- (BOOL)drawAtPoint:(NSPoint)point;
+@end
+
+@interface NSEPSImageRep : NSImageRep
++ (instancetype)imageRepWithData:(NSData *)data;
+- (instancetype)initWithData:(NSData *)data;
+@property(readonly, copy) NSData *EPSRepresentation;
+@property(readonly) NSRect boundingBox;
+@end
+
+@interface NSCustomImageRep : NSImageRep
+- (instancetype)initWithDrawSelector:(SEL)selector delegate:(id)delegate;
+- (instancetype)initWithSize:(NSSize)size flipped:(BOOL)flipped
+              drawingHandler:(BOOL (^)(NSRect))handler;
+@property(readonly) SEL drawSelector;
+@property(readonly, assign) id delegate;
 @end

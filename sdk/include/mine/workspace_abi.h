@@ -15,7 +15,8 @@ enum {
     MINE_VOLUME_HIDDEN = 128,
 };
 enum { MINE_WORKSPACE_SLEEP=1, MINE_WORKSPACE_WAKE=2, MINE_WORKSPACE_SHUTDOWN=4,
-       MINE_WORKSPACE_VOLUMES_UNCHANGED=8 };
+       MINE_WORKSPACE_VOLUMES_UNCHANGED=8, MINE_WORKSPACE_SESSION_ACTIVE=16,
+       MINE_WORKSPACE_SESSION_INACTIVE=32 };
 struct mine_workspace_info {
     char *name, *mime, *filesystem, *volume;
     unsigned flags;

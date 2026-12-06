@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT -- local RSA and elliptic-curve keys using the locked Mbed TLS provider. */
 #import <Foundation/Foundation.h>
 #include <Security/SecKey.h>
+#include "MineCSSMProvider.h"
 #include <mbedtls/asn1.h>
 #include <mbedtls/bignum.h>
 #include <mbedtls/pk.h>
@@ -20,8 +21,12 @@ const SecKeyAlgorithm kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256=CFSTR("al
     mbedtls_pk_context key;
     NSLock *operationLock;
     BOOL privateKey;
+    CSSM_KEY cssmKey;
+    uint64_t cssmIdentity;
 }
 @end
+static NSMapTable *cssmKeys;
+static uint64_t nextCSSMIdentity = 1;
 @implementation MineSecKey
 - (instancetype)init {
     if ((self=[super init])) {
@@ -32,15 +37,91 @@ const SecKeyAlgorithm kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256=CFSTR("al
     return self;
 }
 - (void)dealloc {
+    if (cssmIdentity) {
+        @autoreleasepool {
+            @synchronized(MineSecKey.class) { [cssmKeys removeObjectForKey:@(cssmIdentity)]; }
+        }
+    }
     mbedtls_pk_free(&key);
     [operationLock release];
     [super dealloc];
 }
 @end
 
+// A certificate carries SubjectPublicKeyInfo. The public import API accepts
+// other encodings too, including X9.63 points for elliptic-curve callers.
+__attribute__((visibility("hidden")))
+OSStatus mineCertificatePublicKey(const unsigned char *der, size_t length, SecKeyRef *out) {
+    MineSecKey *value = [MineSecKey new];
+    if (!value) return errSecAllocate;
+    int status = mbedtls_pk_parse_public_key(&value->key, der, length);
+    if (status) {
+        [value release];
+        return status == MBEDTLS_ERR_PK_ALLOC_FAILED ? errSecAllocate : errSecDecode;
+    }
+    *out = (SecKeyRef)value;
+    return errSecSuccess;
+}
+
 static MineSecKey *keyObject(SecKeyRef reference) {
     id object=(id)reference;
     return [object isKindOfClass:MineSecKey.class] ? object : nil;
+}
+
+OSStatus SecKeyGetCSPHandle(SecKeyRef reference, CSSM_CSP_HANDLE *result) {
+    if (!result) return errSecParam;
+    *result = CSSM_INVALID_HANDLE;
+    MineSecKey *key = keyObject(reference);
+    if (!key) return errSecParam;
+    if (mbedtls_pk_get_type(&key->key) != MBEDTLS_PK_RSA) return errSecUnimplemented;
+    *result = MINE_SECURITY_RSA_CSP_HANDLE;
+    return errSecSuccess;
+}
+
+OSStatus SecKeyGetCSSMKey(SecKeyRef reference, const CSSM_KEY **result) {
+    if (!result) return errSecParam;
+    *result = NULL;
+    CSSM_CSP_HANDLE provider;
+    OSStatus status = SecKeyGetCSPHandle(reference, &provider);
+    if (status) return status;
+    MineSecKey *key = (MineSecKey *)reference;
+    @autoreleasepool {
+        @synchronized(MineSecKey.class) {
+            if (!key->cssmIdentity) {
+                if (!nextCSSMIdentity) return errSecAllocate;
+                if (!cssmKeys) cssmKeys = [[NSMapTable strongToWeakObjectsMapTable] retain];
+                key->cssmIdentity = nextCSSMIdentity++;
+                key->cssmKey.KeyHeader = (CSSM_KEYHEADER){
+                    .HeaderVersion = CSSM_KEYHEADER_VERSION,
+                    .CspId = {0xe12fe0a0, 0x1b93, 0x11d4, {0x81,0xc1,0,5,2,7,0xc1,0xe5}},
+                    .BlobType = CSSM_KEYBLOB_REFERENCE,
+                    .Format = CSSM_KEYBLOB_REF_FORMAT_INTEGER,
+                    .AlgorithmId = CSSM_ALGID_RSA,
+                    .KeyClass = key->privateKey ? CSSM_KEYCLASS_PRIVATE_KEY : CSSM_KEYCLASS_PUBLIC_KEY,
+                    .LogicalKeySizeInBits = (uint32_t)mbedtls_pk_get_bitlen(&key->key),
+                };
+                key->cssmKey.KeyData = (CSSM_DATA){sizeof(key->cssmIdentity), (uint8_t *)&key->cssmIdentity};
+                [cssmKeys setObject:key forKey:@(key->cssmIdentity)];
+            }
+            *result = &key->cssmKey;
+        }
+    }
+    return errSecSuccess;
+}
+
+__attribute__((visibility("hidden")))
+SecKeyRef mineCopyKeyForCSSMReference(const CSSM_KEY *key) {
+    uint64_t identifier;
+    if (key->KeyHeader.Format != CSSM_KEYBLOB_REF_FORMAT_INTEGER ||
+        !key->KeyData.Data || key->KeyData.Length != sizeof(identifier)) return NULL;
+    memcpy(&identifier, key->KeyData.Data, sizeof(identifier));
+    @autoreleasepool {
+        @synchronized(MineSecKey.class) {
+            MineSecKey *value = [cssmKeys objectForKey:@(identifier)];
+            if (!value || memcmp(&key->KeyHeader, &value->cssmKey.KeyHeader, sizeof(key->KeyHeader))) return NULL;
+            return (SecKeyRef)[value retain];
+        }
+    }
 }
 static void keyError(CFErrorRef *out, OSStatus status, NSString *description) {
     if (out)
@@ -297,6 +378,7 @@ static BOOL signatureAlgorithm(MineSecKey *key,SecKeyAlgorithm requested,Signatu
     struct { const SecKeyAlgorithm *algorithm;Signature value; } entries[]={
         {&kSecKeyAlgorithmRSASignatureRaw,{SignatureRaw,MBEDTLS_MD_NONE,kSecPaddingNone,NO}},
         {&kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA1,{SignaturePKCS1,MBEDTLS_MD_SHA1,kSecPaddingPKCS1SHA1,NO}},
+        {&kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA1,{SignaturePKCS1,MBEDTLS_MD_SHA1,kSecPaddingPKCS1SHA1,YES}},
         {&kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256,{SignaturePKCS1,MBEDTLS_MD_SHA256,kSecPaddingPKCS1SHA256,NO}},
         {&kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA384,{SignaturePKCS1,MBEDTLS_MD_SHA384,kSecPaddingPKCS1SHA384,NO}},
         {&kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA512,{SignaturePKCS1,MBEDTLS_MD_SHA512,kSecPaddingPKCS1SHA512,NO}},
@@ -376,6 +458,7 @@ Boolean SecKeyVerifySignature(SecKeyRef ref,SecKeyAlgorithm algorithm,CFDataRef 
 const CFStringRef kSecKeyAlgorithmECDSASignatureMessageX962SHA256 = CFSTR("algid:sign:ECDSA:message-X962:SHA256");
 const CFStringRef kSecKeyAlgorithmRSASignatureRaw = CFSTR("algid:sign:RSA:raw");
 const CFStringRef kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA1 = CFSTR("algid:sign:RSA:digest-PKCS1v15:SHA1");
+const CFStringRef kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA1 = CFSTR("algid:sign:RSA:message-PKCS1v15:SHA1");
 const CFStringRef kSecKeyAlgorithmECDSASignatureDigestX962SHA1 = CFSTR("algid:sign:ECDSA:digest-X962:SHA1");
 const CFStringRef kSecKeyAlgorithmRSASignatureDigestPSSSHA256 = CFSTR("algid:sign:RSA:digest-PSS:SHA256:SHA256:32");
 const CFStringRef kSecKeyAlgorithmRSASignatureDigestPSSSHA384 = CFSTR("algid:sign:RSA:digest-PSS:SHA384:SHA384:48");

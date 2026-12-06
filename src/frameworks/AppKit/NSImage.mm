@@ -16,9 +16,79 @@ NSString * const NSImageEXIFData = @"NSImageEXIFData";
 }
 - (NSImage *)mineImage;
 @end
+@interface NSPDFImageRep : NSImageRep {
+    NSData *_pdfData;
+    NSInteger _currentPage;
+    NSInteger _pageCount;
+    NSRect _bounds;
+}
++ (instancetype)imageRepWithData:(NSData *)pdfData;
+- (instancetype)initWithData:(NSData *)pdfData;
+@property(readonly, strong) NSData *PDFRepresentation;
+@property(readonly) NSRect bounds;
+@property NSInteger currentPage;
+@property(readonly) NSInteger pageCount;
+@end
+@implementation NSPDFImageRep
+@synthesize PDFRepresentation=_pdfData, bounds=_bounds, currentPage=_currentPage, pageCount=_pageCount;
++ (instancetype)imageRepWithData:(NSData *)pdfData {
+    return [[[self alloc] initWithData:pdfData] autorelease];
+}
+- (instancetype)initWithData:(NSData *)pdfData {
+    if (!pdfData.length || pdfData.length < 5 || memcmp(pdfData.bytes, "%PDF-", 5) != 0) {
+        [self release];
+        return nil;
+    }
+    if ((self = [super init])) {
+        _pdfData = [pdfData copy];
+        _pageCount = 1;
+        _currentPage = 0;
+        NSImage *img = [[NSImage alloc] initWithData:pdfData];
+        if (img) {
+            _representation = img;
+            _bounds = NSMakeRect(0, 0, img.size.width, img.size.height);
+            _pixelWidth = (NSInteger)ceil(img.size.width);
+            _pixelHeight = (NSInteger)ceil(img.size.height);
+        }
+    }
+    return self;
+}
+- (void)dealloc { [_pdfData release]; [super dealloc]; }
+@end
+static uint32_t epsOffset(const unsigned char *bytes) {
+    return bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+static NSData *epsTIFFPreview(NSData *data) {
+    const unsigned char *bytes = (const unsigned char *)data.bytes;
+    if (data.length < 30 || memcmp(bytes, "\xc5\xd0\xd3\xc6", 4)) return nil;
+    uint32_t offset = epsOffset(bytes + 20), length = epsOffset(bytes + 24);
+    if (offset < 30 || !length || offset > data.length || length > data.length - offset) return nil;
+    return [data subdataWithRange:NSMakeRange(offset, length)];
+}
+@implementation NSEPSImageRep
++ (instancetype)imageRepWithData:(NSData *)data { return [[[self alloc] initWithData:data] autorelease]; }
+- (instancetype)initWithData:(NSData *)data {
+    if (!(self = [super init])) return nil;
+    NSData *preview = epsTIFFPreview(data);
+    _representation = preview ? [[NSImage alloc] initWithData:preview] : nil;
+    if (!_representation) { [self release]; return nil; }
+    _EPSRepresentation = [data copy];
+    NSSize size = _representation.size;
+    _pixelWidth = (NSInteger)ceil(size.width);
+    _pixelHeight = (NSInteger)ceil(size.height);
+    _boundingBox = (NSRect){NSZeroPoint, size};
+    return self;
+}
+- (void)dealloc { [_EPSRepresentation release]; [super dealloc]; }
+@end
 @implementation NSImageRep
 + (NSArray *)mineRepsWithData:(NSData *)data all:(BOOL)all {
     if (!data.length) return nil;
+    if (self == NSEPSImageRep.class || (self == NSImageRep.class && data.length >= 4 &&
+        !memcmp(data.bytes, "\xc5\xd0\xd3\xc6", 4))) {
+        NSEPSImageRep *rep = [NSEPSImageRep imageRepWithData:data];
+        return rep ? @[rep] : nil;
+    }
     if (data.length>=5 && !memcmp(data.bytes,"%PDF-",5)) {
         if (self!=NSImageRep.class) return nil;
         NSImage *image=[[[NSImage alloc] initWithData:data] autorelease];
@@ -64,6 +134,24 @@ NSString * const NSImageEXIFData = @"NSImageEXIFData";
     return [self mineRepsWithData:[NSData dataWithContentsOfURL:url] all:YES];
 }
 - (NSImage *)mineImage { return _representation; }
+- (BOOL)draw {
+    NSImage *image=[self mineImage];
+    if (!image) return NO;
+    [image drawInRect:(NSRect){NSZeroPoint,self.size}];
+    return YES;
+}
+- (BOOL)drawInRect:(NSRect)rect {
+    NSSize size=self.size;
+    if (!(size.width>0 && size.height>0) || NSIsEmptyRect(rect)) return NO;
+    NSGraphicsContext *context=NSGraphicsContext.currentContext;
+    [context saveGraphicsState];
+    @try {
+        [context mineSetTransform:{NSWidth(rect)/size.width,0,0,NSHeight(rect)/size.height,
+                                   NSMinX(rect),NSMinY(rect)} append:YES];
+        return [self draw];
+    } @finally { [context restoreGraphicsState]; }
+}
+- (BOOL)drawAtPoint:(NSPoint)point { return [self drawInRect:(NSRect){point,self.size}]; }
 - (NSSize)size { return _representation.size; }
 - (void)setSize:(NSSize)size { _representation.size=size; }
 - (NSInteger)pixelsWide { return _pixelWidth; }
@@ -71,6 +159,55 @@ NSString * const NSImageEXIFData = @"NSImageEXIFData";
 - (void)dealloc { [_representation release];[super dealloc]; }
 @end
 #include "BitmapRepresentation.inc"
+
+@implementation NSCustomImageRep {
+    NSSize _customSize;
+    SEL _drawSelector;
+    __weak id _delegate;
+    BOOL (^_drawingHandler)(NSRect);
+    BOOL _flipped;
+}
+- (instancetype)initWithDrawSelector:(SEL)selector delegate:(id)delegate {
+    if ((self = [super init])) {
+        _drawSelector = selector;
+        _delegate = delegate;
+    }
+    return self;
+}
+- (instancetype)initWithSize:(NSSize)size flipped:(BOOL)flipped drawingHandler:(BOOL (^)(NSRect))handler {
+    if ((self = [super init])) {
+        _customSize = size;
+        _drawingHandler = [handler copy];
+        _flipped = flipped;
+    }
+    return self;
+}
+- (NSSize)size { return _customSize; }
+- (void)setSize:(NSSize)size { _customSize = size; }
+- (SEL)drawSelector { return _drawSelector; }
+- (id)delegate { return _delegate; }
+- (BOOL)draw {
+    if (_drawingHandler) {
+        NSGraphicsContext *context = NSGraphicsContext.currentContext;
+        if (!_flipped || !context) return _drawingHandler((NSRect){NSZeroPoint, _customSize});
+        [context saveGraphicsState];
+        @try {
+            [context mineSetTransform:{1, 0, 0, -1, 0, _customSize.height} append:YES];
+            return _drawingHandler((NSRect){NSZeroPoint, _customSize});
+        } @finally {
+            [context restoreGraphicsState];
+        }
+    }
+    id delegate = _delegate;
+    if (!_drawSelector || ![delegate respondsToSelector:_drawSelector]) return NO;
+    using Draw = BOOL (*)(id, SEL, NSImageRep *);
+    return reinterpret_cast<Draw>([delegate methodForSelector:_drawSelector])(delegate, _drawSelector, self);
+}
+- (void)dealloc {
+    [_drawingHandler release];
+    [super dealloc];
+}
+@end
 
 static bool drawable(NSSize size) {
     return size.width > 0 && size.height > 0 && size.width <= (double)MINE_PDF_MAX_SIDE &&
@@ -415,7 +552,9 @@ static double capCoordinate(double position,double destination,double source,dou
     return std::clamp(mapped,start+margin,start+length-margin);
 }
 struct MineImageGPUCache { uint64_t image=0,version=0; };
+static NSMutableDictionary *bundleImages, *registeredImages;
 @implementation NSImage {
+    NSString *_imageName;
     NSSize _size;
     NSGraphicsContext *_bitmap;
     int _pdf;
@@ -475,6 +614,12 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     }
     return self;
 }
+- (instancetype)initWithMineImageLiteralResourceName:(NSString *)name {
+    NSImage *image = [[[self class] imageNamed:name] copy];
+    if (!image) return [self initWithSize:NSZeroSize];
+    [self release];
+    return image;
+}
 - (instancetype)initWithSize:(NSSize)size {
     if ((self = [self init]))
         _size = size;
@@ -482,6 +627,16 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
 }
 - (NSArray<NSImageRep *> *)representations {
     [self mineLoadReferencedImage];
+    if (!_representations && _vectorData) {
+        _representations=[[NSImageRep mineRepsWithData:_vectorData all:YES] mutableCopy];
+    } else if (!_representations && _bitmap) {
+        // Callers can move these representations to another image. Share the
+        // backing through an independent image so the rep never retains its owner.
+        NSImage *backing=[[[NSImage alloc] initWithSize:_size] autorelease];
+        backing->_bitmap=[_bitmap retain];
+        NSBitmapImageRep *rep=[[[NSBitmapImageRep alloc] initWithMineImage:backing raster:_size] autorelease];
+        if (rep) _representations=[[NSMutableArray alloc] initWithObjects:rep, nil];
+    }
     return _representations ? [[_representations copy] autorelease] : @[];
 }
 - (void)addRepresentation:(NSImageRep *)representation {
@@ -503,7 +658,7 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     [_representations removeObjectIdenticalTo:representation];
     ++_bitmapVersion;
 }
-- (NSGraphicsContext *)mineRepresentationAtWidth:(int)width height:(int)height {
+- (NSImageRep *)mineBestRepAtWidth:(CGFloat)width height:(CGFloat)height {
     NSImageRep *best=nil;
     double distance=INFINITY;
     for(NSImageRep *representation in _representations) {
@@ -512,7 +667,49 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
                      fabs(log((double)representation.pixelsHigh/height));
         if(error<distance){distance=error;best=representation;}
     }
-    NSImage *image=[best mineImage];
+    return best;
+}
+- (NSImageRep *)bestRepresentationForRect:(NSRect)rect context:(NSGraphicsContext *)context hints:(NSDictionary *)hints {
+    NSArray *reps=self.representations;
+    if (reps.count<=1) return reps.firstObject;
+    if (NSIsEmptyRect(rect)) rect=(NSRect){NSZeroPoint,self.size};
+    NSSize size=rect.size;
+    if (context) {
+        auto t=context.mineCanvas.transform;
+        size.width*=hypot(t.m11,t.m12);
+        size.height*=hypot(t.m21,t.m22);
+    }
+    return [self mineBestRepAtWidth:size.width height:size.height] ?: reps.firstObject;
+}
+- (BOOL)hitTestRect:(NSRect)testRect withImageDestinationRect:(NSRect)imageRect
+            context:(NSGraphicsContext *)context hints:(NSDictionary<NSImageHintKey, id> *)hints flipped:(BOOL)flipped {
+    if (!drawable(imageRect.size) || !isfinite(NSMaxX(imageRect)) || !isfinite(NSMaxY(imageRect)))
+        return NO;
+    NSRect overlap = NSIntersectionRect(testRect, imageRect);
+    if (NSIsEmptyRect(overlap))
+        return NO;
+
+    NSImageRep *representation = [self bestRepresentationForRect:imageRect context:context hints:hints];
+    if (![representation isKindOfClass:NSBitmapImageRep.class])
+        return representation != nil || self.valid;
+    NSBitmapImageRep *bitmap = (NSBitmapImageRep *)representation;
+    NSInteger width = bitmap.pixelsWide, height = bitmap.pixelsHigh;
+    if (width <= 0 || height <= 0) return NO;
+    if (!bitmap.hasAlpha) return YES;
+
+    CGFloat xScale = width / NSWidth(imageRect), yScale = height / NSHeight(imageRect);
+    CGFloat left = (NSMinX(overlap) - NSMinX(imageRect)) * xScale;
+    CGFloat right = (NSMaxX(overlap) - NSMinX(imageRect)) * xScale;
+    CGFloat top = (flipped ? NSMinY(overlap) - NSMinY(imageRect) : NSMaxY(imageRect) - NSMaxY(overlap)) * yScale;
+    CGFloat bottom = (flipped ? NSMaxY(overlap) - NSMinY(imageRect) : NSMaxY(imageRect) - NSMinY(overlap)) * yScale;
+    NSInteger firstColumn = std::clamp<NSInteger>((NSInteger)floor(left), 0, width);
+    NSInteger firstRow = std::clamp<NSInteger>((NSInteger)floor(top), 0, height);
+    NSInteger lastColumn = std::clamp<NSInteger>((NSInteger)ceil(right), 0, width);
+    NSInteger lastRow = std::clamp<NSInteger>((NSInteger)ceil(bottom), 0, height);
+    return [bitmap mineHasVisiblePixelsFromColumn:firstColumn toColumn:lastColumn fromRow:firstRow toRow:lastRow];
+}
+- (NSGraphicsContext *)mineRepresentationAtWidth:(int)width height:(int)height {
+    NSImage *image=[[self mineBestRepAtWidth:width height:height] mineImage];
     return image!=self ? [image mineBitmapAtWidth:width height:height] : nil;
 }
 - (instancetype)initWithCGImage:(CGImageRef)image size:(NSSize)size {
@@ -561,6 +758,7 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     } else {
         int w, h;
         uint32_t *pixels = mineDecodeBitmap(data.bytes, data.length, &w, &h);
+
         if (pixels) {
             _size = NSMakeSize(w, h);
             _bitmap = [[NSGraphicsContext mineContextWithPixels:pixels width:w height:h] retain];
@@ -608,7 +806,30 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     return [self initWithData:[NSData dataWithContentsOfURL:url]];
 }
 + (instancetype)imageNamed:(NSString *)name {
-    return [self mineImageNamed:name inBundle:NSBundle.mainBundle];
+    if (!name.length) return nil;
+    @synchronized(NSImage.class) {
+        return [[registeredImages[name] retain] autorelease] ?: [self mineImageNamed:name inBundle:NSBundle.mainBundle];
+    }
+}
+- (NSString *)name {
+    @synchronized(NSImage.class) { return [[_imageName retain] autorelease]; }
+}
+- (BOOL)setName:(NSString *)name {
+    @synchronized(NSImage.class) {
+        if ([name isEqual:_imageName] || (!name && !_imageName)) return YES;
+        if (name && (registeredImages[name] || bundleImages[@[NSBundle.mainBundle.bundlePath ?: @"", name, @YES]]))
+            return NO;
+        if (!registeredImages) registeredImages = [NSMutableDictionary new];
+        [[self retain] autorelease];
+        if (_imageName && registeredImages[_imageName] == self)
+            [registeredImages removeObjectForKey:_imageName];
+        for (id key in [bundleImages allKeysForObject:self])
+            [bundleImages removeObjectForKey:key];
+        [_imageName release];
+        _imageName = [name copy];
+        if (name) registeredImages[name] = self;
+        return YES;
+    }
 }
 + (instancetype)imageWithSystemSymbolName:(NSString *)name accessibilityDescription:(NSString *)description {
     (void)description;
@@ -632,12 +853,11 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
 + (instancetype)mineImageNamed:(NSString *)name inBundle:(NSBundle *)bundle allowSystemImages:(BOOL)system {
     if (!name.length)
         return nil;
-    static NSMutableDictionary *images;
     @synchronized(NSImage.class) {
-        if (!images)
-            images = [NSMutableDictionary new];
+        if (!bundleImages)
+            bundleImages = [NSMutableDictionary new];
         NSArray *key = @[ bundle.bundlePath ?: @"", name, @(system) ];
-        NSImage *image = images[key];
+        NSImage *image = bundleImages[key];
         if (image)
             return image;
         NSString *stem=name.stringByDeletingPathExtension;
@@ -651,7 +871,6 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
                     image.size = NSMakeSize(image.size.width / 2, image.size.height / 2);
                 NSString *logicalStem=[stem hasSuffix:@"@2x"] ? [stem substringToIndex:stem.length-3] : stem;
                 [image setTemplate:[logicalStem hasSuffix:@"Template"]];
-                images[key] = image;
                 break;
             }
             if(image)break;
@@ -672,7 +891,10 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
                 if (image) break;
             }
         }
-        if(image)images[key]=image;
+        if(image) {
+            if (!image->_imageName) image->_imageName = [name copy];
+            bundleImages[key]=image;
+        }
         return image;
     }
 }
@@ -773,6 +995,9 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     return ctx;
 }
 - (void)lockFocus {
+    [self lockFocusFlipped:NO];
+}
+- (void)lockFocusFlipped:(BOOL)flipped {
     [self mineLoadReferencedImage];
     if (!drawable(_size))
         mineRaise(NSInvalidArgumentException, @"Invalid image size");
@@ -807,7 +1032,10 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     [ctx saveGraphicsState];
     [NSGraphicsContext setCurrentContext:ctx];
     MineCanvas c = ctx.mineCanvas;
-    [ctx mineSetTransform:{c.width / _size.width, 0, 0, c.height / _size.height, 0, 0} append:NO];
+    const CGFloat scaleY = c.height / _size.height;
+    [ctx mineSetFlipped:flipped];
+    [ctx mineSetTransform:{c.width / _size.width, 0, 0, flipped ? -scaleY : scaleY,
+                           0, flipped ? (CGFloat)c.height : 0} append:NO];
 }
 + (instancetype)mineImageWithPremultipliedPixels:(const uint32_t *)pixels width:(NSUInteger)width height:(NSUInteger)height {
     if (!pixels || !drawable(NSMakeSize(width,height))) return nil;
@@ -817,16 +1045,19 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     memcpy(bitmap.mineCanvas.pixels,pixels,width*height*sizeof(*pixels));
     return image;
 }
-- (NSImage *)mineBitmapCropAtX:(NSUInteger)x y:(NSUInteger)y width:(NSUInteger)width height:(NSUInteger)height {
+- (NSImage *)mineAtlasImageAtX:(NSUInteger)x bottom:(NSUInteger)y width:(NSUInteger)width height:(NSUInteger)height {
     if (!_bitmap || !width || !height) return nil;
     MineCanvas src=_bitmap.mineCanvas;
     if (x>NSUInteger(src.width) || y>NSUInteger(src.height) || width>src.width-x || height>src.height-y) return nil;
+    // CoreUI atlas links count pixels from the bottom. The decoded scanlines
+    // start at the top, including inside the extracted image.
+    NSUInteger topRow = src.height - y - height;
     NSImage *part=[[[NSImage alloc] initWithSize:NSMakeSize(width,height)] autorelease];
     NSGraphicsContext *bitmap=[part mineBitmapAtWidth:(int)width height:(int)height];
     if (!bitmap) return nil;
     uint32_t *pixels=bitmap.mineCanvas.pixels;
     for (NSUInteger row=0;row<height;++row)
-        memcpy(pixels+row*width,src.pixels+(y+row)*src.width+x,width*sizeof(*pixels));
+        memcpy(pixels+row*width,src.pixels+(topRow+row)*src.width+x,width*sizeof(*pixels));
     return part;
 }
 - (void)unlockFocus {
@@ -889,8 +1120,13 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     }
     return YES;
 }
+
 - (void)drawInRect:(NSRect)rect {
     [self drawInRect:rect fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+}
+- (void)drawAtPoint:(NSPoint)point fromRect:(NSRect)src operation:(NSCompositingOperation)op fraction:(CGFloat)fraction {
+    NSSize size = NSEqualRects(src, NSZeroRect) ? self.size : src.size;
+    [self drawInRect:(NSRect){point, size} fromRect:src operation:op fraction:fraction respectFlipped:NO hints:nil];
 }
 - (void)drawInRect:(NSRect)rect
           fromRect:(NSRect)src
@@ -941,8 +1177,10 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     NSGraphicsContext *ctx = NSGraphicsContext.currentContext;
     if (!ctx || NSIsEmptyRect(dst) || !drawable(_size) || !(alpha > 0))
         return;
-    if (op != NSCompositeCopy && op != NSCompositeSourceOver && op != NSCompositeClear)
+    if (op > 27)
         mineRaise(NSInvalidArgumentException, @"Unsupported image compositing operation");
+    if (op != NSCompositeCopy && op != NSCompositeSourceOver && op != NSCompositeClear)
+        op = NSCompositeSourceOver;
     if (NSEqualRects(src, NSZeroRect))
         src = (NSRect){NSZeroPoint, _size};
     if (NSIsEmptyRect(src))
@@ -973,6 +1211,36 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
         return;
     MineCanvas image = bitmap.mineCanvas;
     BOOL linear=[hints[NSImageHintInterpolation] unsignedIntegerValue]!=NSImageInterpolationNone;
+    CGContextRef destination = [ctx mineActiveQuartzTarget];
+    if (destination) {
+        CGImageRef source = CGBitmapContextCreateImage(bitmap.CGContext);
+        if (!source) return;
+        CGContextSaveGState(destination);
+        @try {
+            CGContextClipToRect(destination, dst);
+            CGContextSetBlendMode(destination, op == NSCompositeCopy ? kCGBlendModeCopy :
+                                  op == NSCompositeClear ? kCGBlendModeClear : kCGBlendModeNormal);
+            if (alpha < 1) CGContextSetAlpha(destination, alpha);
+            if (!linear) CGContextSetInterpolationQuality(destination, kCGInterpolationNone);
+            if (respect && ctx.isFlipped) {
+                CGContextTranslateCTM(destination, 0, NSMinY(dst) + NSMaxY(dst));
+                CGContextScaleCTM(destination, 1, -1);
+            }
+            if (repeated) {
+                CGContextDrawTiledImage(destination, (CGRect){dst.origin, period}, source);
+            } else {
+                CGFloat scaleX = dst.size.width / src.size.width, scaleY = dst.size.height / src.size.height;
+                CGRect fullImage = CGRectMake(dst.origin.x - src.origin.x * scaleX,
+                                             dst.origin.y - src.origin.y * scaleY,
+                                             _size.width * scaleX, _size.height * scaleY);
+                CGContextDrawImage(destination, fullImage, source);
+            }
+        } @finally {
+            CGContextRestoreGState(destination);
+            CGImageRelease(source);
+        }
+        return;
+    }
     if(c.gpu) {
         [ctx saveGraphicsState];
         @try {
@@ -1128,12 +1396,12 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
 - (id)copyWithZone:(NSZone *)zone {
     NSImage *copy;
     if (_vectorData)
-        copy = [[NSImage alloc] initWithData:_vectorData];
+        copy = [[[self class] allocWithZone:zone] initWithData:_vectorData];
     else if (_painter)
-        copy = [[NSImage imageWithSize:_size flipped:_flippedPainter
+        copy = [[[self class] imageWithSize:_size flipped:_flippedPainter
                         drawingHandler:_painter] retain];
     else {
-        copy = [[NSImage alloc] initWithSize:_size];
+        copy = [[[self class] allocWithZone:zone] initWithSize:_size];
         if (_bitmap) {
             MineCanvas c = _bitmap.mineCanvas;
             size_t n = c.width * c.height * sizeof(uint32_t);
@@ -1145,6 +1413,7 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
         }
     }
     copy.size = _size;
+    [copy->_representations release];
     copy->_representations=[_representations mutableCopy];
     copy->_referencedFile=[_referencedFile copy];
     copy->_referenceLoadAttempted=_referenceLoadAttempted;
@@ -1167,6 +1436,7 @@ struct MineImageGPUCache { uint64_t image=0,version=0; };
     [_symbolName release];
     [_symbolConfiguration release];
     [_referencedFile release];
+    [_imageName release];
     [_bitmap release];
     [super dealloc];
 }

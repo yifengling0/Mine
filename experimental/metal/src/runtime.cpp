@@ -3,6 +3,7 @@
 #include "pipeline_cache.hpp"
 #include "storage8_support.hpp"
 #include <vulkan/vulkan.h>
+#include "vulkan_instance.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -230,7 +231,7 @@ int mine_vk_device_create(uint32_t vendor,uint32_t flags,mine_vk_device **out,ch
             instance.pNext=&features;instance.enabledLayerCount=1;instance.ppEnabledLayerNames=&layer;
             instance.enabledExtensionCount=1;instance.ppEnabledExtensionNames=&extension;
         }
-        vkcheck(vkCreateInstance(&instance,nullptr,&d->instance),"vkCreateInstance");
+        vkcheck(mine::createVulkanInstance(instance,&d->instance),"vkCreateInstance");
         if(flags&MINE_VK_VALIDATION) {
             auto f=(PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(d->instance,"vkCreateDebugUtilsMessengerEXT");
             need(f,"validation debug messenger unavailable");

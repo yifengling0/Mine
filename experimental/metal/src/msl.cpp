@@ -148,6 +148,7 @@ struct Attr {
     std::string semantic;
     bool fixedLocation = false;
     bool flat = false;
+    std::string condition{};
 };
 struct Field {
     Token token;
@@ -162,10 +163,12 @@ struct Structure {
     unsigned size = 0, align = 1;
 };
 struct Symbol {
-    enum Role { Input, Buffer, Local, ReadOnlyLocal, Texture, Sampler, ConstexprSampler, Constant, GridPosition } role;
+    enum Role { Input, Buffer, Local, ReadOnlyLocal, Texture, Sampler, ConstexprSampler, Constant,
+                GridPosition, VertexIndex, DeviceBuffer } role;
     int type;
     unsigned binding = 0;
     bool constantReference = false;
+    std::string condition{};
 };
 /* Metal constexpr sampler state, captured from the source declaration. */
 struct SamplerOptions {
@@ -174,7 +177,7 @@ struct SamplerOptions {
 };
 struct Helper;
 struct Expr {
-    enum Kind { Literal, Variable, Member, MatrixColumn, Swizzle, Subscript, Construct, Convert, Negate, Not, Binary,
+    enum Kind { Literal, Variable, Member, MatrixColumn, Swizzle, Subscript, DeviceElement, Construct, Convert, Negate, Not, Binary,
                 Call, HelperCall, Conditional, FunctionConstantDefined, ImageSize, ImageRead, ImageWrite } kind;
     Token token;
     int type = 0;
@@ -205,6 +208,7 @@ struct Stmt {
     unsigned member = 0;
     int containerType = 0;
     char compound = 0;
+    bool uninitialized = false;
     std::vector<unsigned> components;
     std::unique_ptr<Expr> expression;  /* condition / returned value / switch selector */
     std::unique_ptr<Stmt> init, step;  /* for-loop initializer and increment */
@@ -386,12 +390,10 @@ class Parser {
     int namedType(const std::string &name) const {
         if (auto t = typeParameters.find(name); t != typeParameters.end()) return t->second;
         if (auto type = p.types.find(name); type != p.types.end()) return type->second;
-        if (p.stage == MINE_MSL_COMPUTE) {
-            constexpr std::string_view narrowTypes[]{"ushort","ushort2","ushort3","ushort4",
-                                                     "half","half2","half3","half4"};
-            for (int i=0; i<8; ++i)
-                if (name == narrowTypes[i]) return ushortType+i;
-        }
+        constexpr std::string_view narrowTypes[]{"ushort","ushort2","ushort3","ushort4",
+                                                 "half","half2","half3","half4"};
+        for (int i = 0; i < 8; ++i)
+            if (name == narrowTypes[i] && (i >= 4 || p.stage == MINE_MSL_COMPUTE)) return ushortType + i;
         return 0;
     }
     int type() {
@@ -453,6 +455,18 @@ class Parser {
             a.flat = true;
             return;
         }
+        if (token.text == "function_constant" && tok().text == "(" &&
+            !tokens.at(pos + 1).text.empty() && !std::isdigit(static_cast<unsigned char>(tokens.at(pos + 1).text[0]))) {
+            require("(");
+            const auto name = identifier();
+            const auto found = p.constants.find(name.text);
+            if (!a.condition.empty() || found == p.constants.end() ||
+                found->second.type != boolType || !found->second.index)
+                bad(name, "conditional interface requires one Boolean function constant", MINE_MSL_INVALID);
+            a.condition = name.text;
+            require(")");
+            return;
+        }
         if (!a.name.empty())
             bad(token, "multiple binding or stage attributes", MINE_MSL_INVALID);
         a.name = token.text;
@@ -479,7 +493,8 @@ class Parser {
                 a.fixedLocation=true;
             }
             require(")");
-        } else if (a.name != "position" && a.name != "stage_in" && a.name != "thread_position_in_grid")
+        } else if (a.name != "position" && a.name != "stage_in" && a.name != "thread_position_in_grid" &&
+                   a.name != "vertex_id")
             bad(tok(), "unsupported attribute '" + a.name + "'");
     }
     Attr attribute(bool field = false) {
@@ -887,6 +902,20 @@ class Parser {
         }
         while (tok().text == "[" || tok().text == ".") {
             if (take("[")) {
+                if (e->kind == Expr::Variable && p.symbols.at(e->text).role == Symbol::DeviceBuffer) {
+                    auto index = expression();
+                    if (!integerType(index->type) || vectorWidth(index->type) != 1)
+                        bad(index->token, "device buffer subscript requires a scalar integer");
+                    require("]");
+                    auto element = std::make_unique<Expr>();
+                    element->kind = Expr::DeviceElement;
+                    element->token = e->token;
+                    element->text = e->text;
+                    element->type = e->type;
+                    element->operands.push_back(std::move(index));
+                    e = std::move(element);
+                    continue;
+                }
                 if (const int columns = matrixWidth(e->type)) {
                     auto index = consume();
                     unsigned column = 0;
@@ -1086,9 +1115,9 @@ class Parser {
             return e;
         }
         if (floatType(lhs->type) && halfValueType(rhs->type))
-            convertScalar(rhs, lhs->type);
+            convertScalar(rhs, vectorWidth(rhs->type));
         if (halfValueType(lhs->type) && floatType(rhs->type))
-            convertScalar(lhs, rhs->type);
+            convertScalar(lhs, vectorWidth(lhs->type));
         if (lhs->type!=rhs->type) {
             if (floatType(rhs->type)) convertScalar(lhs,1);
             if (floatType(lhs->type)) convertScalar(rhs,1);
@@ -1148,8 +1177,9 @@ class Parser {
             f.type = type();
             if (f.type >= 100)
                 bad(tok(), "nested structs unsupported");
-            if (!floatType(f.type) && matrixWidth(f.type) < 3 && f.type!=intType)
-                bad(tok(), "struct fields require int, float, vector or matrix");
+            if (!floatType(f.type) && matrixWidth(f.type) < 3 &&
+                (!integerType(f.type) || booleanType(f.type) || ushortValueType(f.type)))
+                bad(tok(), "struct fields require 32-bit integer, float, vector or matrix");
             f.token = identifier();
             f.name = f.token.text;
             f.attr = attribute(true);
@@ -1202,9 +1232,10 @@ class Parser {
         if (p.symbols.count(n.text))
             bad(n, "duplicate local", MINE_MSL_INVALID);
         const bool initialized = take("=");
-        if (!initialized && (readOnly || !localValueType(st.type)))
-            require("=");
-        if (st.type >= 100) {
+        st.uninitialized = !initialized;
+        if (!initialized && (readOnly || (st.type < 100 && !localValueType(st.type))))
+            bad(n, "local declaration requires an initializer", MINE_MSL_INVALID);
+        if (st.type >= 100 && initialized) {
             if (!take("{"))
                 bad(tok(), "struct locals require a {} initializer");
             auto saved = p.symbols;
@@ -1442,6 +1473,10 @@ class Parser {
                 convertScalar(st.expression, helperResult);
                 if (st.expression->type != helperResult)
                     bad(st.token, "Metal helper return type mismatch", MINE_MSL_INVALID);
+            } else if (p.resultType < 100) {
+                convertScalar(st.expression, p.resultType);
+                if (st.expression->type != p.resultType)
+                    bad(st.token, "fragment return type mismatch", MINE_MSL_INVALID);
             } else {
                 if (st.expression->type != p.resultType || st.expression->kind != Expr::Variable)
                     bad(st.token, "return requires a local result struct");
@@ -1486,8 +1521,9 @@ class Parser {
             require("void");
         } else {
             p.resultType=type();
-            if (p.resultType < 100)
-                bad(tok(), "graphics entry must return a struct");
+            if (p.resultType < 100 &&
+                (stage != MINE_MSL_FRAGMENT || (!floatType(p.resultType) && !halfValueType(p.resultType))))
+                bad(tok(), "graphics entry must return a stage structure or a fragment color");
         }
         auto name = identifier();
         p.entry = name.text;
@@ -1506,18 +1542,29 @@ class Parser {
             return a.index;
         };
         unsigned inputs = 0;
+        bool vertexIndex = false;
         if (!take(")")) {
             do {
+                const bool leadingConst = take("const");
+                const bool device = take("device");
+                const bool readOnly = leadingConst || (device && take("const"));
                 bool constant = take("constant");
                 int t = type();
                 if (constant)
                     require("&");
+                if (device) require("*");
                 auto n = identifier();
                 auto a = attribute();
                 if (p.symbols.count(n.text))
                     bad(n, "duplicate argument", MINE_MSL_INVALID);
                 p.arguments.push_back(n.text);
-                if (compute) {
+                if (device) {
+                    if (compute || constant || !readOnly || (!floatType(t) && !integerType(t)) || booleanType(t))
+                        bad(n, "device argument requires a read-only graphics buffer of 32-bit elements");
+                    p.symbols[n.text] = {Symbol::DeviceBuffer, t, binding(n, a, "buffer", bufferIndices, implicitBuffers)};
+                } else if (readOnly) {
+                    bad(n, "const entry arguments require device storage");
+                } else if (compute) {
                     if (!constant && computeTextureType(t)) {
                         p.symbols[n.text]={Symbol::Texture,t,
                             binding(n,a,"texture",textureIndices,implicitTextures)};
@@ -1538,17 +1585,28 @@ class Parser {
                 } else if (constant) {
                     if (t>=100) {
                         for (auto &f : p.structure(t).fields)
-                            if (!f.attr.name.empty() || f.attr.flat)
+                            if (!f.attr.name.empty() || f.attr.flat || !f.attr.condition.empty())
                                 bad(f.token, "buffer field cannot have stage attribute");
                     } else if (!floatType(t) && matrixWidth(t) < 3 && !integerType(t)) {
                         bad(n,"unsupported constant buffer type");
                     }
                     p.symbols[n.text] = {Symbol::Buffer, t, binding(n, a, "buffer", bufferIndices, implicitBuffers)};
+                } else if (a.name == "vertex_id") {
+                    if (stage != MINE_MSL_VERTEX || vertexIndex || t != uintScalarType)
+                        bad(n, "vertex_id requires one unsigned scalar vertex argument");
+                    vertexIndex = true;
+                    p.symbols[n.text] = {Symbol::VertexIndex, t, 0};
                 } else {
                     if (a.name != "stage_in" || t<100 || inputs++)
                         bad(n, "one structured stage_in argument supported");
                     p.symbols[n.text] = {Symbol::Input, t, 0};
                 }
+                auto &symbol = p.symbols.at(n.text);
+                if (!a.condition.empty() && symbol.role != Symbol::Buffer &&
+                    symbol.role != Symbol::Texture && symbol.role != Symbol::Sampler &&
+                    symbol.role != Symbol::DeviceBuffer)
+                    bad(n, "conditional attribute requires a shader resource binding");
+                symbol.condition = std::move(a.condition);
             } while (take(","));
             require(")");
         }
@@ -1576,9 +1634,11 @@ class Parser {
             bool position = false, depth = false;
             for (auto &f : fields) {
                 auto &a = f.attr;
+                if (!a.condition.empty() && (!varyings || (!a.name.empty() && a.name != "user")))
+                    bad(f.token, "conditional attribute requires a user-defined stage varying");
                 if (a.flat && (!varyings || (!a.name.empty() && a.name != "user")))
                     bad(f.token, "flat requires a user-defined stage varying", MINE_MSL_INVALID);
-                if (output && stage == MINE_MSL_VERTEX && a.name == "position") {
+                if ((output == (stage == MINE_MSL_VERTEX)) && a.name == "position") {
                     if (position || f.type != 4)
                         bad(f.token, "position must be unique float4");
                     position = true;
@@ -1611,7 +1671,7 @@ class Parser {
                 bad(name, "vertex has no position output");
         };
         if (!compute) {
-            validateFields(p.resultType, true);
+            if (p.resultType >= 100) validateFields(p.resultType, true);
             for (auto &s : p.symbols)
                 if (s.second.role == Symbol::Input)
                     validateFields(s.second.type, false);
@@ -1684,6 +1744,8 @@ class Parser {
         if (p.symbols.contains(name.text))
             bad(name, "duplicate global constant", MINE_MSL_INVALID);
         const auto attr = attribute();
+        if (!attr.condition.empty())
+            bad(name, "function constant declaration requires a numeric index", MINE_MSL_INVALID);
         GlobalConstant value{valueType, {}, {}};
         if (attr.name == "function_constant") {
             if (std::any_of(p.constants.begin(), p.constants.end(), [&](const auto &entry) {
@@ -1852,6 +1914,8 @@ class Emitter {
     std::map<std::string, std::vector<uint32_t>> stageInputs;
     std::map<std::string, LocalValue> locals;
     std::map<std::string, uint32_t> buffers, resourceVariables;
+    std::map<std::string, uint32_t> deviceBuffers;
+    uint32_t deviceOffsets = 0, vertexIndexInput = 0;
     std::map<std::string, SamplerOptions> constexprSamplers;
     std::vector<uint32_t> outputs, interfaces;
     uint32_t defaultPointSize=0;
@@ -2092,6 +2156,13 @@ class Emitter {
         if (e.type == intType) return signedConstant(std::bit_cast<int32_t>(value));
         return unsignedConstant(value);
     }
+    bool interfaceEnabled(const std::string &condition) const {
+        if (condition.empty()) return true;
+        const auto supplied = bindings.find(condition);
+        if (supplied == bindings.end())
+            throw Error(MINE_MSL_INVALID, "missing function constant '" + condition + "'");
+        return supplied->second != 0;
+    }
     uint32_t convertValue(uint32_t source,int from,int to) {
         if (from==to) return source;
         if (vectorWidth(from)!=vectorWidth(to))
@@ -2180,6 +2251,12 @@ class Emitter {
         if (e.kind == Expr::Variable) {
             if (auto definition = p.constants.find(e.text); definition != p.constants.end())
                 return globalValue(e, definition->second);
+            if (auto symbol = p.symbols.find(e.text); symbol != p.symbols.end() &&
+                !interfaceEnabled(symbol->second.condition))
+                bad(e.token, "resource is disabled by a function constant", MINE_MSL_INVALID);
+            if (auto symbol = p.symbols.find(e.text); symbol != p.symbols.end() &&
+                symbol->second.role == Symbol::VertexIndex)
+                return load(e.type, vertexIndexInput);
             auto i = locals.find(e.text);
             if(e.type<100) {
                 if(i!=locals.end())
@@ -2204,10 +2281,19 @@ class Emitter {
             }
             const auto &sym = p.symbols.at(base.text);
             if (sym.role == Symbol::Input) {
+                const auto id = stageInputs.at(base.text).at(e.member);
+                if (!id) bad(e.token, "varying is disabled by a function constant", MINE_MSL_INVALID);
                 usedInputs.insert(p.structure(sym.type).fields.at(e.member).attr.index);
-                return load(e.type, stageInputs.at(base.text).at(e.member));
+                return load(e.type, id);
             }
+            if (!interfaceEnabled(sym.condition))
+                bad(e.token, "resource is disabled by a function constant", MINE_MSL_INVALID);
             return uniform(base.text,e.type,e.member);
+        }
+        if (e.kind == Expr::DeviceElement) {
+            if (!deviceBuffers.contains(e.text))
+                bad(e.token, "device buffer is disabled by a function constant", MINE_MSL_INVALID);
+            return readDeviceElement(e);
         }
         if (e.kind == Expr::Subscript) {
             uint32_t container=expr(*e.operands[0]);
@@ -2468,8 +2554,17 @@ class Emitter {
         varyings.push_back(result);
     }
     void input(const std::string &name, const Symbol &s) {
-        for (auto &f : p.structure(s.type).fields) {
+        for (const auto &f : p.structure(s.type).fields) {
+            if (!interfaceEnabled(f.attr.condition)) {
+                stageInputs[name].push_back(0);
+                continue;
+            }
             uint32_t id = variable(f.type, spv::StorageClass::Input);
+            if (f.attr.name == "position") {
+                decorate(id, spv::Decoration::BuiltIn, uint32_t(spv::BuiltIn::FragCoord));
+                stageInputs[name].push_back(id);
+                continue;
+            }
             decorate(id, spv::Decoration::Location, f.attr.index);
             stageInputs[name].push_back(id);
             if (p.stage==MINE_MSL_FRAGMENT) varying(f,id);
@@ -2505,6 +2600,64 @@ class Emitter {
         decorate(id, spv::Decoration::DescriptorSet, p.stage == MINE_MSL_VERTEX ? 0 : 1);
         decorate(id, spv::Decoration::Binding, s.binding);
         buffers[name] = id;
+    }
+    void deviceBuffer(const std::string &name, const Symbol &symbol) {
+        using Op = spv::Op;
+        const uint32_t set = p.stage == MINE_MSL_VERTEX ? 0 : 1;
+        const uint32_t word = type(uintScalarType);
+        const uint32_t array = w.id(), block = w.id(), buffer = w.id();
+        Words::op(w.types, Op::OpTypeRuntimeArray, {array, word});
+        decorate(array, spv::Decoration::ArrayStride, 4);
+        Words::op(w.types, Op::OpTypeStruct, {block, array});
+        Words::op(w.annotations, Op::OpDecorate, {block, uint32_t(spv::Decoration::BufferBlock)});
+        Words::op(w.annotations, Op::OpMemberDecorate, {block, 0, uint32_t(spv::Decoration::Offset), 0});
+        Words::op(w.annotations, Op::OpMemberDecorate, {block, 0, uint32_t(spv::Decoration::NonWritable)});
+        const uint32_t storage = uint32_t(spv::StorageClass::Uniform);
+        Words::op(w.types, Op::OpVariable, {ptr(storage, block), buffer, storage});
+        decorate(buffer, spv::Decoration::DescriptorSet, set);
+        decorate(buffer, spv::Decoration::Binding, symbol.binding);
+        deviceBuffers.emplace(name, buffer);
+        resources.push_back({MINE_MSL_DEVICE_STORAGE_BUFFER, symbol.binding, 0, 0, 0,
+                             sizeOf(symbol.type), set, MINE_MSL_DEVICE_WORD_ALIGNED});
+        if (deviceOffsets) return;
+        const uint32_t offsetsArray = w.id(), offsetsBlock = w.id();
+        Words::op(w.types, Op::OpTypeArray, {offsetsArray, word, index(MINE_MSL_DEVICE_OFFSET_WORDS)});
+        decorate(offsetsArray, spv::Decoration::ArrayStride, 4);
+        Words::op(w.types, Op::OpTypeStruct, {offsetsBlock, offsetsArray});
+        Words::op(w.annotations, Op::OpDecorate, {offsetsBlock, uint32_t(spv::Decoration::Block)});
+        Words::op(w.annotations, Op::OpMemberDecorate,
+                  {offsetsBlock, 0, uint32_t(spv::Decoration::Offset), set * 4 * MINE_MSL_DEVICE_OFFSET_WORDS});
+        const uint32_t push = uint32_t(spv::StorageClass::PushConstant);
+        deviceOffsets = w.id();
+        Words::op(w.types, Op::OpVariable, {ptr(push, offsetsBlock), deviceOffsets, push});
+    }
+    uint32_t readDeviceElement(const Expr &expression) {
+        using Op = spv::Op;
+        const auto &symbol = p.symbols.at(expression.text);
+        const uint32_t word = type(uintScalarType);
+        const uint32_t packedAddress = w.id();
+        Words::op(w.body, Op::OpAccessChain,
+                  {ptr(uint32_t(spv::StorageClass::PushConstant), word), packedAddress, deviceOffsets,
+                   index(0), index(symbol.binding / 4)});
+        const uint32_t offset = valueOp(Op::OpBitFieldUExtract, uintScalarType,
+            {load(uintScalarType, packedAddress), index((symbol.binding % 4) * 8 + 2), index(6)});
+        const auto &subscript = *expression.operands.front();
+        const uint32_t element = convertValue(expr(subscript), subscript.type, uintScalarType);
+        const uint32_t first = valueOp(Op::OpIAdd, uintScalarType,
+            {offset, valueOp(Op::OpIMul, uintScalarType, {element, index(sizeOf(symbol.type) / 4)})});
+        usedResources.insert(expression.text);
+        const uint32_t buffer = deviceBuffers.at(expression.text);
+        const int scalarType = withWidth(expression.type, 1);
+        std::vector<uint32_t> lanes;
+        for (int lane = 0; lane < vectorWidth(expression.type); ++lane) {
+            const uint32_t address = w.id();
+            const uint32_t wordIndex = lane ? valueOp(Op::OpIAdd, uintScalarType, {first, index(lane)}) : first;
+            Words::op(w.body, Op::OpAccessChain,
+                      {ptr(uint32_t(spv::StorageClass::Uniform), word), address, buffer, index(0), wordIndex});
+            const uint32_t bits = load(uintScalarType, address);
+            lanes.push_back(scalarType == uintScalarType ? bits : valueOp(Op::OpBitcast, scalarType, {bits}));
+        }
+        return lanes.size() == 1 ? lanes.front() : valueOp(Op::OpCompositeConstruct, expression.type, lanes);
     }
     void bindResource(const std::string &name, const Symbol &s) {
         const bool isSampler = s.role == Symbol::Sampler;
@@ -2549,7 +2702,7 @@ class Emitter {
         if (memoryLocals()) {
             const uint32_t id = functionVariable(s.type);
             value.variable=id;
-            if (s.type>=100) {
+            if (s.type>=100 && !s.uninitialized) {
                 Words::op(w.body, spv::Op::OpStore, {id, zero(s.type)});
                 for (const auto &assignment:s.body) {
                     uint32_t memberPointer=w.id();
@@ -2563,8 +2716,15 @@ class Emitter {
                 Words::op(w.body,spv::Op::OpStore,{id,expr(*s.expression)});
             }
         } else if (s.type >= 100) {
-            for (const auto &f : p.structure(s.type).fields)
-                value.slots.push_back(zero(f.type));
+            for (const auto &f : p.structure(s.type).fields) {
+                if (s.uninitialized) {
+                    const uint32_t id = w.id();
+                    Words::op(w.types, spv::Op::OpUndef, {type(f.type), id});
+                    value.slots.push_back(id);
+                } else {
+                    value.slots.push_back(zero(f.type));
+                }
+            }
             for (const auto &assignment:s.body) {
                 auto &slot=value.slots.at(assignment.member);
                 uint32_t rhs=expr(*assignment.expression);
@@ -2652,6 +2812,7 @@ class Emitter {
     void writeOutputs(const std::string &name) {
         auto &local=locals.at(name);
         for(unsigned i=0;i<outputs.size();i++) {
+            if (!outputs[i]) continue;
             int fieldType=p.structure(p.resultType).fields[i].type;
             uint32_t v;
             if(local.variable) {
@@ -2853,6 +3014,11 @@ class Emitter {
         } else if (p.stage==MINE_MSL_COMPUTE) {
             Words::op(w.body,spv::Op::OpReturn,{});
             terminated=true;
+        } else if (p.resultType < 100) {
+            const uint32_t result = convertValue(expr(*s.expression), p.resultType, vectorWidth(p.resultType));
+            Words::op(w.body, spv::Op::OpStore, {outputs.front(), result});
+            Words::op(w.body, spv::Op::OpReturn, {});
+            terminated = true;
         } else {
             writeOutputs(s.expression->text);
         }
@@ -2978,16 +3144,34 @@ class Emitter {
             positionInput=variable(uint3Type,spv::StorageClass::Input);
             decorate(positionInput,spv::Decoration::BuiltIn,uint32_t(spv::BuiltIn::GlobalInvocationId));
         }
-        for (const auto &s : p.symbols)
+        for (const auto &s : p.symbols) {
+            if (!interfaceEnabled(s.second.condition)) continue;
             if (s.second.role == Symbol::Input)
                 input(s.first, s.second);
             else if (s.second.role == Symbol::Buffer)
                 buffer(s.first, s.second);
+            else if (s.second.role == Symbol::DeviceBuffer)
+                deviceBuffer(s.first, s.second);
+            else if (s.second.role == Symbol::VertexIndex) {
+                vertexIndexInput = variable(s.second.type, spv::StorageClass::Input);
+                decorate(vertexIndexInput, spv::Decoration::BuiltIn, uint32_t(spv::BuiltIn::VertexIndex));
+            }
             else if (s.second.role == Symbol::Texture || s.second.role == Symbol::Sampler)
                 bindResource(s.first, s.second);
+        }
         std::string depthQualifier;
-        if (!compute) {
+        if (p.stage == MINE_MSL_FRAGMENT && p.resultType < 100) {
+            const int colorType = vectorWidth(p.resultType);
+            const uint32_t id = variable(colorType, spv::StorageClass::Output);
+            decorate(id, spv::Decoration::Location, 0);
+            outputs.push_back(id);
+            resources.push_back({MINE_MSL_OUTPUT, 0, ~0u, uint32_t(colorType), 0, sizeOf(colorType)});
+        } else if (!compute) {
             for (const auto &f : p.structure(p.resultType).fields) {
+                if (!interfaceEnabled(f.attr.condition)) {
+                    outputs.push_back(0);
+                    continue;
+                }
                 uint32_t id = variable(f.type, spv::StorageClass::Output);
                 outputs.push_back(id);
                 if (f.attr.name == "position") {
@@ -3045,10 +3229,12 @@ class Emitter {
         if (writesStorageImage)
             Words::op(result,spv::Op::OpCapability,{uint32_t(spv::Capability::StorageImageWriteWithoutFormat)});
         uint32_t computeRequirements=0;
-        if (compute && types.contains(halfType)) {
-            computeRequirements=MINE_AIR_REQUIRE_FLOAT16_IEEE;
-            if (!p.fastMathEnabled)
-                computeRequirements|=MINE_AIR_REQUIRE_FLOAT32_DENORM;
+        if (types.contains(halfType)) {
+            if (compute) {
+                computeRequirements=MINE_AIR_REQUIRE_FLOAT16_IEEE;
+                if (!p.fastMathEnabled)
+                    computeRequirements|=MINE_AIR_REQUIRE_FLOAT32_DENORM;
+            }
             for (const auto capability:{spv::Capability::Float16,spv::Capability::DenormPreserve,
                                       spv::Capability::SignedZeroInfNanPreserve,spv::Capability::RoundingModeRTE})
                 Words::op(result,spv::Op::OpCapability,{uint32_t(capability)});
@@ -3072,6 +3258,7 @@ class Emitter {
         for (const auto &[name, symbol] : p.symbols) {
             if (symbol.role != Symbol::Input) continue;
             for (const auto &field : p.structure(symbol.type).fields) {
+                if (field.attr.name == "position" || !interfaceEnabled(field.attr.condition)) continue;
                 mine_shader_input_attribute attribute{};
                 attribute.index=field.attr.index;
                 attribute.data_type=field.type+2; // MTLDataTypeFloat through Float4.
@@ -3087,7 +3274,8 @@ class Emitter {
         std::vector<mine_air_resource> computeResources;
         for (const auto &name : p.arguments) {
             const auto &symbol=p.symbols.at(name);
-            if (symbol.role==Symbol::Input || symbol.role==Symbol::GridPosition) continue;
+            if (symbol.role==Symbol::Input || symbol.role==Symbol::GridPosition || symbol.role==Symbol::VertexIndex) continue;
+            if (!interfaceEnabled(symbol.condition)) continue;
             mine_shader_argument argument{};
             argument.index=symbol.binding;
             argument.active=usedResources.contains(name);
@@ -3095,7 +3283,12 @@ class Emitter {
                 throw Error(MINE_MSL_UNSUPPORTED,"shader argument name is too long");
             memcpy(argument.name,name.data(),name.size());
             auto &fields=members.emplace_back();
-            if (symbol.role==Symbol::Buffer) {
+            if (symbol.role==Symbol::DeviceBuffer) {
+                argument.kind=MINE_MSL_DEVICE_STORAGE_BUFFER;
+                argument.data_type=metalDataType(symbol.type);
+                argument.byte_size=sizeOf(symbol.type);
+                argument.alignment=alignOf(symbol.type);
+            } else if (symbol.role==Symbol::Buffer) {
                 argument.kind=MINE_MSL_BUFFER;
                 if (symbol.type>=100) {
                     const auto &structure=p.structure(symbol.type);

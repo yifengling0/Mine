@@ -1,5 +1,59 @@
 // SPDX-License-Identifier: MIT
 public import CoreGraphics
+import AppKit
+
+public enum ControlSize: CaseIterable, Hashable, Sendable {
+    case mini, small, regular, large, extraLarge
+
+    var appKitSize: NSControlSize {
+        switch self {
+        case .mini: NSControlSizeMini
+        case .small: NSControlSizeSmall
+        case .regular: NSControlSizeRegular
+        case .large, .extraLarge: NSControlSizeLarge
+        }
+    }
+
+    var scale: CGFloat {
+        if self == .regular { return 1 }
+        let regular = NSFont.systemFontSize()
+        let points = self == .extraLarge ? 17 : NSFont.systemFontSize(forControlSize: appKitSize)
+        return CGFloat(points / regular)
+    }
+}
+
+@available(macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, *)
+extension ControlSize: Comparable {
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)!
+    }
+}
+
+private enum ControlSizeKey: EnvironmentKey { static let defaultValue = ControlSize.regular }
+
+extension EnvironmentValues {
+    public var controlSize: ControlSize {
+        get { self[ControlSizeKey.self] }
+        set { self[ControlSizeKey.self] = newValue }
+    }
+}
+
+extension View {
+    @inlinable nonisolated public func controlSize(_ size: ControlSize) -> some View {
+        environment(\.controlSize, size)
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, *)
+    nonisolated public func controlSize<R: RangeExpression>(_ range: R) -> some View
+        where R.Bound == ControlSize {
+        let sizes = ControlSize.allCases.filter(range.contains)
+        return transformEnvironment(\.controlSize) { size in
+            if let first = sizes.first, let last = sizes.last {
+                size = min(max(size, first), last)
+            }
+        }
+    }
+}
 
 public struct ButtonBorderShape: Equatable, Sendable {
     private enum Kind: Equatable { case automatic, capsule, circle, rectangle, rounded(CGFloat) }

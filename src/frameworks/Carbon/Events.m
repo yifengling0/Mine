@@ -1,9 +1,25 @@
 /* SPDX-License-Identifier: MIT */
 #import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/NSEvent.h>
+#import <AppKit/NSApplication.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
+
+@interface NSEvent (MineCarbonKeyboardModifiers)
++ (uint32_t)mineCarbonKeyModifiers:(NSEventModifierFlags)flags;
+@end
+
+uint32_t GetCurrentKeyModifiers(void) {
+    return [NSEvent mineCarbonKeyModifiers:NSEvent.modifierFlags];
+}
+uint32_t GetCurrentEventKeyModifiers(void) {
+    NSEvent *event = NSApp.currentEvent;
+    return event ? [NSEvent mineCarbonKeyModifiers:event.modifierFlags] : GetCurrentKeyModifiers();
+}
 
 typedef struct CarbonParameter {
     struct CarbonParameter *next;
@@ -130,6 +146,208 @@ OSStatus RemoveEventParameter(EventRef event, EventParamName name) {
     *entry = previous->next;
     CFAllocatorDeallocate(event->allocator, previous);
     return 0;
+}
+
+struct OpaqueEventTargetRef { int kind; };
+static struct OpaqueEventTargetRef dispatcherTarget, applicationTarget = {1};
+EventTargetRef GetEventDispatcherTarget(void) { return &dispatcherTarget; }
+EventTargetRef GetApplicationEventTarget(void) { return &applicationTarget; }
+static BOOL supportedTarget(EventTargetRef target) {
+    return target == &dispatcherTarget || target == &applicationTarget;
+}
+
+@interface MineCarbonHandler : NSObject {
+@public
+    EventHandlerUPP callback;
+    EventTargetRef target;
+    void *userData;
+    NSData *types;
+}
+@end
+@implementation MineCarbonHandler
+- (void)dealloc { [types release]; [super dealloc]; }
+@end
+static NSMutableArray *eventHandlers;
+struct OpaqueEventHandlerCallRef { NSArray *handlers; NSUInteger next; };
+
+OSStatus InstallEventHandler(EventTargetRef target, EventHandlerUPP callback, uint32_t count,
+                             const EventTypeSpec *types, void *context, EventHandlerRef *out) {
+    if (out) *out = NULL;
+    if (!supportedTarget(target) || !callback || (count && !types)) return -50;
+    MineCarbonHandler *handler = [MineCarbonHandler new];
+    handler->callback = callback;
+    handler->target = target;
+    handler->userData = context;
+    handler->types = [[NSData alloc] initWithBytes:types length:(size_t)count * sizeof(*types)];
+    @synchronized(MineCarbonHandler.class) {
+        if (!eventHandlers) eventHandlers = [NSMutableArray new];
+        [eventHandlers insertObject:handler atIndex:0];
+        if (out) *out = (EventHandlerRef)handler;
+    }
+    [handler release];
+    return 0;
+}
+OSStatus RemoveEventHandler(EventHandlerRef ref) {
+    @synchronized(MineCarbonHandler.class) {
+        if (!ref || !eventHandlers || [eventHandlers indexOfObjectIdenticalTo:(id)ref] == NSNotFound) return -50;
+        [eventHandlers removeObjectIdenticalTo:(id)ref];
+    }
+    return 0;
+}
+OSStatus CallNextEventHandler(EventHandlerCallRef call, EventRef event) {
+    if (!call || !event) return -50;
+    while (call->next < call->handlers.count) {
+        MineCarbonHandler *handler = [call->handlers objectAtIndex:call->next++];
+        OSStatus result = handler->callback(call, event, handler->userData);
+        if (result != eventNotHandledErr) return result;
+    }
+    return eventNotHandledErr;
+}
+OSStatus SendEventToEventTarget(EventRef event, EventTargetRef target) {
+    if (!event || !supportedTarget(target)) return -50;
+    NSMutableArray *matching = [NSMutableArray array];
+    @synchronized(MineCarbonHandler.class) {
+        for (MineCarbonHandler *handler in eventHandlers) {
+            if (handler->target != target) continue;
+            const EventTypeSpec *types = handler->types.bytes;
+            for (NSUInteger i = 0; i < handler->types.length / sizeof(*types); ++i) {
+                if (types[i].eventClass == event->eventClass && types[i].eventKind == event->kind) {
+                    [matching addObject:handler];
+                    break;
+                }
+            }
+        }
+    }
+    struct OpaqueEventHandlerCallRef call = { matching, 0 };
+    return CallNextEventHandler(&call, event);
+}
+
+@interface MineCarbonHotKey : NSObject {
+@public
+    EventHotKeyID identifier;
+    EventTargetRef target;
+    uint32_t code, modifiers;
+    BOOL pressed;
+}
+@end
+@implementation MineCarbonHotKey
+@end
+static NSMutableArray *hotKeys;
+static id keyMonitor;
+
+static NSEvent *handleHotKey(NSEvent *key) {
+    BOOL down = key.type == NSEventTypeKeyDown;
+    EventTargetRef target = NULL;
+    EventHotKeyID identifier = {0};
+    uint32_t flags = 0;
+    EventRef raw = (EventRef)key.eventRef;
+    if (GetEventParameter(raw, kEventParamKeyModifiers, typeUInt32, NULL, sizeof(flags), NULL, &flags))
+        return key;
+    @synchronized(MineCarbonHotKey.class) {
+        for (MineCarbonHotKey *binding in hotKeys) {
+            if (binding->code != key.keyCode) continue;
+            if (down ? binding->modifiers != (flags & ~(1u << 10)) : !binding->pressed) continue;
+            binding->pressed = down;
+            target = binding->target;
+            identifier = binding->identifier;
+            break;
+        }
+    }
+    if (!target) return key;
+    EventRef event = NULL;
+    if (CreateEvent(NULL, kEventClassKeyboard, down ? kEventHotKeyPressed : kEventHotKeyReleased,
+                    key.timestamp, kEventAttributeUserEvent, &event)) return key;
+    OSStatus status = SetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, sizeof(identifier), &identifier);
+    @try {
+        if (!status) status = SendEventToEventTarget(event, target);
+    } @finally {
+        ReleaseEvent(event);
+    }
+    return status == 0 ? nil : key;
+}
+
+OSStatus RegisterEventHotKey(uint32_t code, uint32_t modifiers, EventHotKeyID identifier,
+                             EventTargetRef target, OptionBits options, EventHotKeyRef *out) {
+    if (!out) return -50;
+    *out = NULL;
+    if (!supportedTarget(target) || code > UINT16_MAX || (options & ~1u)) return -50;
+    @synchronized(MineCarbonHotKey.class) {
+        for (MineCarbonHotKey *binding in hotKeys)
+            if (binding->code == code && binding->modifiers == modifiers) return -9878;
+        if (!hotKeys) hotKeys = [NSMutableArray new];
+        if (!keyMonitor) {
+            keyMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:
+                NSEventMaskFromType(NSEventTypeKeyDown) | NSEventMaskFromType(NSEventTypeKeyUp)
+                handler:^NSEvent *(NSEvent *event) { return handleHotKey(event); }] retain];
+            if (!keyMonitor) return eventNotHandledErr;
+        }
+        MineCarbonHotKey *binding = [MineCarbonHotKey new];
+        binding->code = code;
+        binding->modifiers = modifiers;
+        binding->identifier = identifier;
+        binding->target = target;
+        [hotKeys addObject:binding];
+        *out = (EventHotKeyRef)binding;
+        [binding release];
+    }
+    return 0;
+}
+OSStatus UnregisterEventHotKey(EventHotKeyRef ref) {
+    @synchronized(MineCarbonHotKey.class) {
+        if (!ref || !hotKeys || [hotKeys indexOfObjectIdenticalTo:(id)ref] == NSNotFound) return -50;
+        [hotKeys removeObjectIdenticalTo:(id)ref];
+        if (!hotKeys.count) {
+            [NSEvent removeMonitor:keyMonitor];
+            [keyMonitor release];
+            keyMonitor = nil;
+        }
+    }
+    return 0;
+}
+
+typedef struct SymbolicHotKeyMode {
+    struct SymbolicHotKeyMode *previous;
+    uintptr_t token;
+    OptionBits options;
+} SymbolicHotKeyMode;
+
+static pthread_mutex_t symbolicModeLock = PTHREAD_MUTEX_INITIALIZER;
+static SymbolicHotKeyMode *symbolicMode;
+static uintptr_t nextSymbolicModeToken;
+
+void *PushSymbolicHotKeyMode(OptionBits options) {
+    SymbolicHotKeyMode *request = malloc(sizeof(*request));
+    if (!request) return NULL;
+    pthread_mutex_lock(&symbolicModeLock);
+    if (nextSymbolicModeToken == UINTPTR_MAX) {
+        pthread_mutex_unlock(&symbolicModeLock);
+        free(request);
+        return NULL;
+    }
+    uintptr_t token = ++nextSymbolicModeToken;
+    *request = (SymbolicHotKeyMode){symbolicMode, token, options};
+    // Mine has no permission to disable the host session's symbolic hotkeys.
+    symbolicMode = request;
+    pthread_mutex_unlock(&symbolicModeLock);
+    return (void *)token;
+}
+
+void PopSymbolicHotKeyMode(void *token) {
+    if (!token) return;
+    pthread_mutex_lock(&symbolicModeLock);
+    SymbolicHotKeyMode **entry = &symbolicMode;
+    while (*entry && (*entry)->token != (uintptr_t)token) entry = &(*entry)->previous;
+    SymbolicHotKeyMode *removed = *entry;
+    if (removed) *entry = removed->previous;
+    pthread_mutex_unlock(&symbolicModeLock);
+    free(removed);
+}
+
+OptionBits GetSymbolicHotKeyMode(void) {
+    pthread_mutex_lock(&symbolicModeLock);
+    OptionBits options = symbolicMode ? symbolicMode->options : kHIHotKeyModeAllEnabled;
+    pthread_mutex_unlock(&symbolicModeLock);
+    return options;
 }
 
 OSStatus CopySymbolicHotKeys(CFArrayRef *out) {

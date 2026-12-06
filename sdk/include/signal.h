@@ -4,6 +4,7 @@
 #include <sys/types.h>
 typedef unsigned int sigset_t;
 typedef int sig_atomic_t;
+typedef void (*sig_t)(int);
 /* Darwin x86_64 struct sigaction is 16 bytes: the handler union, a 32-bit
  * mask and 32-bit flags. sa_handler/sa_sigaction alias the union member
  * exactly as in the Apple SDK, so the layout and the source spelling match. */

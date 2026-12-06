@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../sdk/include/mine/display_abi.h"
+#include "display_uuid.hpp"
 #include "iokit.hpp"
 #include "window_gl.hpp"
 #include "mine-xdg-output-client.h"
@@ -8,7 +9,9 @@
 #include <cstring>
 #include <cstdio>
 #include <map>
-#include <openssl/sha.h>
+#include <memory>
+#include <mutex>
+#include <poll.h>
 #include <optional>
 #include <string>
 #include <filesystem>
@@ -239,8 +242,27 @@ const Output *primaryOutput(const Snapshot &snapshot) {
     return primary;
 }
 int visit(mine_display_visitor visitor, void *context) {
-    Snapshot s;
-    if (!readOutputs(s)) return -1;
+    // Keep the output subscriptions alive between queries. New registry, mode
+    // or scale events make the private Wayland socket readable. Re-enumerate
+    // then, so repeated geometry queries during layout need no round trips.
+    static std::mutex lock;
+    static std::shared_ptr<Snapshot> cached;
+    std::shared_ptr<Snapshot> current;
+    {
+        std::lock_guard guard(lock);
+        if (cached) {
+            pollfd fd{wl_display_get_fd(cached->display), POLLIN, 0};
+            if (poll(&fd, 1, 0) != 0) cached.reset();
+        }
+        if (!cached) {
+            auto fresh = std::make_shared<Snapshot>();
+            if (!readOutputs(*fresh)) return -1;
+            cached = std::move(fresh);
+        }
+        current = cached;
+    }
+    // A visitor may issue another display query or install a callback.
+    const Snapshot &s = *current;
     const auto *primary = primaryOutput(s);
     if (primary && visitor)
         visitor(&primary->info, context);
@@ -249,14 +271,9 @@ int visit(mine_display_visitor visitor, void *context) {
             visitor(&o.info, context);
     return 0;
 }
-using DisplayUuid = std::array<uint8_t, 16>;
 std::optional<DisplayUuid> displayUuid(const Output &output) {
     // UUID v5 over the Wayland connector and the DRM EDID when available.
-    static constexpr DisplayUuid urlNamespace{
-        0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1,
-        0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8};
-    std::string name(reinterpret_cast<const char *>(urlNamespace.data()), urlNamespace.size());
-    name += "mine:wayland-output:";
+    std::string name = "mine:wayland-output:";
     if (output.connector.empty()) {
         name += "registry:" + std::to_string(output.info.id);
     } else {
@@ -267,13 +284,7 @@ std::optional<DisplayUuid> displayUuid(const Output &output) {
             name.append(reinterpret_cast<const char *>(edid.data()), edid.size());
         }
     }
-    uint8_t digest[SHA_DIGEST_LENGTH];
-    if (!SHA1(reinterpret_cast<const uint8_t *>(name.data()), name.size(), digest)) return std::nullopt;
-    DisplayUuid uuid;
-    std::copy_n(digest, uuid.size(), uuid.begin());
-    uuid[6] = (uuid[6] & 0x0f) | 0x50;
-    uuid[8] = (uuid[8] & 0x3f) | 0x80;
-    return uuid;
+    return displayUuidForName(name);
 }
 int copyDisplayUuid(uint32_t id, uint8_t *bytes) {
     if (!bytes) return -1;

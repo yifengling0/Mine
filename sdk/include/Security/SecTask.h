@@ -8,6 +8,7 @@ extern "C" {
 #endif
 CFTypeID SecTaskGetTypeID(void);
 SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator);
+uint32_t SecTaskGetCodeSignStatus(SecTaskRef task);
 CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef task, CFStringRef entitlement, CFErrorRef *error);
 #ifdef __cplusplus
 }

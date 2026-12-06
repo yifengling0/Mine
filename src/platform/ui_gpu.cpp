@@ -4,10 +4,16 @@
 #include "ui_gpu.hpp"
 #include "ui_color_effect.hpp"
 #include <EGL/egl.h>
+#ifdef MINE_UI_GLES
+#include <GLES3/gl32.h>
+#include <GLES2/gl2ext.h>
+#else
 #include <GL/glcorearb.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -17,8 +23,17 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#ifdef __OHOS__
+#include <hilog/log.h>
+#endif
 
 namespace {
+#ifdef MINE_UI_GLES
+uint32_t swapRedBlue(uint32_t pixel) {
+    return (pixel & 0xff00ff00u) | ((pixel & 0x00ff0000u) >> 16) | ((pixel & 0x000000ffu) << 16);
+}
+#endif
+
 #define UI_GL_FUNCTIONS(X)                                                                         \
     X(PFNGLGETSTRINGPROC, GetString)                                                               \
     X(PFNGLGETINTEGERVPROC, GetIntegerv)                                                           \
@@ -85,20 +100,27 @@ namespace {
                                                                         X(PFNGLREADPIXELSPROC,     \
                                                                           ReadPixels)
 struct GL {
+#ifdef MINE_UI_GLES
+    PFNGLMULTIDRAWARRAYSEXTPROC MultiDrawArrays = nullptr;
+    using UniformDouble = void (*)(GLint, GLsizei, const double *);
+    UniformDouble Uniform3dv = nullptr;
+    UniformDouble Uniform2dv = nullptr;
+#else
     PFNGLMULTIDRAWARRAYSPROC MultiDrawArrays = nullptr;
-    PFNGLTEXBUFFERPROC TexBuffer = nullptr;
     PFNGLUNIFORM3DVPROC Uniform3dv = nullptr;
     PFNGLUNIFORM2DVPROC Uniform2dv = nullptr;
+#endif
+    PFNGLTEXBUFFERPROC TexBuffer = nullptr;
 #define DECLARE(type, name) type name = nullptr;
     UI_GL_FUNCTIONS(DECLARE)
 #undef DECLARE
     bool load() {
+#ifndef MINE_UI_GLES
         MultiDrawArrays = reinterpret_cast<PFNGLMULTIDRAWARRAYSPROC>(eglGetProcAddress("glMultiDrawArrays"));
-        TexBuffer = reinterpret_cast<PFNGLTEXBUFFERPROC>(eglGetProcAddress("glTexBuffer"));
         Uniform3dv = reinterpret_cast<PFNGLUNIFORM3DVPROC>(eglGetProcAddress("glUniform3dv"));
         Uniform2dv = reinterpret_cast<PFNGLUNIFORM2DVPROC>(eglGetProcAddress("glUniform2dv"));
-        if (!TexBuffer || !MultiDrawArrays)
-            return false;
+#endif
+        TexBuffer = reinterpret_cast<PFNGLTEXBUFFERPROC>(eglGetProcAddress("glTexBuffer"));
 #define LOAD(type, name)                                                                           \
     name = reinterpret_cast<type>(eglGetProcAddress("gl" #name));                                  \
     if (!name)                                                                                     \
@@ -150,15 +172,29 @@ uniform vec3 xaxis,yaxis;
 uniform vec2 viewport;
 out vec2 uv;
 void main(){vec3 p=vec3(position,1);vec2 d=vec2(dot(xaxis,p),dot(yaxis,p));
- gl_Position=vec4(d.x*2/viewport.x-1,1-d.y*2/viewport.y,0,1);uv=texcoord;}
+ gl_Position=vec4(d.x*2.0/viewport.x-1.0,1.0-d.y*2.0/viewport.y,0,1);uv=texcoord;}
 )";
 const char *fragmentSource = R"(#version 330 core
+#ifdef UI_GLES
+#ifndef UI_SINGLE_SOURCE
+#extension GL_EXT_blend_func_extended : require
+#endif
+#ifdef UI_EXTERNAL_IMAGE
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp samplerExternalOES;
+#endif
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp usamplerBuffer;
+#else
 #ifdef UI_EXTERNAL_IMAGE
 #extension GL_OES_EGL_image_external : require
 #endif
 #ifndef UI_BASE_PROGRAM
 #extension GL_ARB_gpu_shader_fp64 : enable
 #extension GL_ARB_gpu_shader5 : enable
+#endif
 #endif
 #ifdef UI_EXTERNAL_IMAGE
 uniform samplerExternalOES externalImage;
@@ -172,9 +208,28 @@ uniform vec4 sampleClamp;
 uniform vec4 sliceSizes,sliceCaps;
 uniform vec4 sliceSource;
 uniform vec3 sliceUnitX,sliceUnitY;
-uniform vec2 imageSize;
+uniform vec2 sourceImageSize;
 uniform int mode,operation,hasClip,sliceTile,sliceInvert,sliceEnabled,sliceLinear;
 uniform int gradientCount,gradientRadial,gradientStrict,gradientOptions;
+#if defined(UI_GLES) && defined(UI_GRADIENT_PROGRAM)
+uniform vec3 gradientMapX,gradientMapY,gradientAxis;
+uniform vec2 gradientCenter;
+vec4 mobileGradient(float position) {
+ int lo=0,hi=gradientCount;
+ while(lo<hi) {
+  int mid=lo+(hi-lo)/2;
+  if(position<uintBitsToFloat(texelFetch(gradientStops,2*mid).x))hi=mid;else lo=mid+1;
+ }
+ int a=max(lo-1,0),b=min(lo,gradientCount-1);
+ vec4 first=uintBitsToFloat(texelFetch(gradientStops,2*a+1));
+ vec4 last=uintBitsToFloat(texelFetch(gradientStops,2*b+1));
+ float start=uintBitsToFloat(texelFetch(gradientStops,2*a).x);
+ float end=uintBitsToFloat(texelFetch(gradientStops,2*b).x);
+ vec4 c=a==b?first:mix(first,last,(position-start)/(end-start));
+ uvec4 bytes=uvec4(floor(clamp(c,0.0,1.0)*255.0+.5));
+ return vec4(vec3((bytes.rgb*bytes.a+127u)/255u),float(bytes.a))/255.0;
+}
+#endif
 #if !defined(UI_BASE_PROGRAM) && defined(GL_ARB_gpu_shader_fp64) && defined(GL_ARB_gpu_shader5)
 uniform dvec3 gradientMapX,gradientMapY,gradientAxis;
 uniform dvec2 gradientCenter;
@@ -189,8 +244,13 @@ double angularPosition(dvec2 point) {
 }
 #endif
 uniform float opacity;
+#ifdef UI_SINGLE_SOURCE
+layout(location=0) out vec4 result;
+vec4 coverage;
+#else
 layout(location=0,index=0) out vec4 result;
 layout(location=0,index=1) out vec4 coverage;
+#endif
 // Match Mine's existing fixed-eight-bit bilinear image semantics. Hardware
 // GL_LINEAR may round the two interpolation stages independently on some
 // devices; a single integer-weight result keeps sliced caps/crops consistent.
@@ -200,26 +260,26 @@ vec4 slicedSample(vec2 coordinate){
  ivec2 extent=textureSize(image,0);
  vec2 position=clamp(coordinate*vec2(extent)-.5,vec2(0),vec2(extent-1));
  ivec2 lo=ivec2(floor(position)),hi=min(lo+1,extent-1);
- uvec2 weight=uvec2(floor(fract(position)*256+.5));
- uvec4 a=uvec4(floor(texelFetch(image,lo,0)*255+.5));
- uvec4 b=uvec4(floor(texelFetch(image,ivec2(hi.x,lo.y),0)*255+.5));
- uvec4 c=uvec4(floor(texelFetch(image,ivec2(lo.x,hi.y),0)*255+.5));
- uvec4 d=uvec4(floor(texelFetch(image,hi,0)*255+.5));
+ uvec2 weight=uvec2(floor(fract(position)*256.0+.5));
+ uvec4 a=uvec4(floor(texelFetch(image,lo,0)*255.0+.5));
+ uvec4 b=uvec4(floor(texelFetch(image,ivec2(hi.x,lo.y),0)*255.0+.5));
+ uvec4 c=uvec4(floor(texelFetch(image,ivec2(lo.x,hi.y),0)*255.0+.5));
+ uvec4 d=uvec4(floor(texelFetch(image,hi,0)*255.0+.5));
  uvec4 up=a*(256u-weight.x)+b*weight.x,down=c*(256u-weight.x)+d*weight.x;
- return vec4((up*(256u-weight.y)+down*weight.y+32768u)>>16)/255;
+ return vec4((up*(256u-weight.y)+down*weight.y+32768u)>>16)/255.0;
 }
 float capCoordinate(float x,float destination,float source,float first,float last,float texel){
- first=clamp(first,0,source);last=clamp(last,0,source-first);
+ first=clamp(first,0.0,source);last=clamp(last,0.0,source-first);
  float a=first,b=last;
  if(a+b>destination){float scale=destination/(a+b);a*=scale;b*=scale;}
  float start,length,mapped;
- if(a>0 && x<a){start=0;length=first;mapped=x*first/a;}
- else if(b>0 && x>=destination-b){start=source-last;length=last;mapped=start+(x-destination+b)*last/b;}
+ if(a>0.0 && x<a){start=0.0;length=first;mapped=x*first/a;}
+ else if(b>0.0 && x>=destination-b){start=source-last;length=last;mapped=start+(x-destination+b)*last/b;}
  else {start=first;length=source-first-last;
   float offset=x-a;
-  if(sliceTile!=0 && length>0){float period=sign(offset)*mod(abs(offset),length);
+  if(sliceTile!=0 && length>0.0){float period=sign(offset)*mod(abs(offset),length);
    mapped=start+period;
-  } else mapped=start+(destination>a+b?offset*length/(destination-a-b):0);
+  } else mapped=start+(destination>a+b?offset*length/(destination-a-b):0.0);
  }
  float margin=min(texel*.5,length*.5);
  return clamp(mapped,start+margin,start+length-margin);
@@ -422,7 +482,7 @@ vec4 gradientColorSimple(float position){
 #endif
 void main(){
 #ifndef UI_GRADIENT_PROGRAM
- if(mode==3){vec2 p=vec2(uv.x,1-uv.y);result=mix(texture(before,p),texture(image,p),opacity);coverage=vec4(0,0,0,1);return;}
+ if(mode==3){vec2 p=vec2(uv.x,1.0-uv.y);result=mix(texture(before,p),texture(image,p),opacity);coverage=vec4(0,0,0,1);return;}
 
 #endif
  float c=opacity;vec4 source=color;
@@ -434,8 +494,8 @@ void main(){
   source=texture(image,clamp(uv,sampleClamp.xy,sampleClamp.zw));
 #endif
   if(mode==6){
-   float a=clamp(source.a,0,1);
-   vec3 linear=clamp(source.rgb/max(a,1e-8),0,1);
+   float a=clamp(source.a,0.0,1.0);
+   vec3 linear=clamp(source.rgb/max(a,1e-8),0.0,1.0);
    vec3 encoded=mix(1.055*pow(linear,vec3(1.0/2.4))-.055,12.92*linear,lessThanEqual(linear,vec3(.0031308)));
    source=vec4(encoded*a,a);
   }
@@ -445,19 +505,19 @@ void main(){
   if(sliceInvert!=0)distance.y=sliceSizes.w-distance.y;
   float x,y;
   if(sliceEnabled!=0){
-   x=capCoordinate(distance.x,sliceSizes.z,sliceSizes.x,sliceCaps.x,sliceCaps.z,sliceSizes.x/imageSize.x);
-   y=capCoordinate(distance.y,sliceSizes.w,sliceSizes.y,sliceCaps.y,sliceCaps.w,sliceSizes.y/imageSize.y);
+   x=capCoordinate(distance.x,sliceSizes.z,sliceSizes.x,sliceCaps.x,sliceCaps.z,sliceSizes.x/sourceImageSize.x);
+   y=capCoordinate(distance.y,sliceSizes.w,sliceSizes.y,sliceCaps.y,sliceCaps.w,sliceSizes.y/sourceImageSize.y);
   }else {
    // Classify valid source bounds before division: GPU reciprocal rounding at
    // distance==destination could otherwise turn an excluded far edge into an
    // in-range coordinate just below image_width/height.
    vec2 numerator=sliceSource.xy*sliceSizes.zw+distance*sliceSource.zw;
    vec2 limit=sliceSizes.xy*sliceSizes.zw;
-   if(numerator.x<0 || numerator.x>=limit.x || numerator.y<0 || numerator.y>=limit.y)discard;
+   if(numerator.x<0.0 || numerator.x>=limit.x || numerator.y<0.0 || numerator.y>=limit.y)discard;
    x=numerator.x/sliceSizes.z;y=numerator.y/sliceSizes.w;
   }
-  if(x<0 || x>=sliceSizes.x || y<0 || y>=sliceSizes.y)discard;
-  source=slicedSample(vec2(x/sliceSizes.x,1-y/sliceSizes.y));}
+  if(x<0.0 || x>=sliceSizes.x || y<0.0 || y>=sliceSizes.y)discard;
+  source=slicedSample(vec2(x/sliceSizes.x,1.0-y/sliceSizes.y));}
 #endif
 #if !defined(UI_BASE_PROGRAM) && defined(GL_ARB_gpu_shader_fp64) && defined(GL_ARB_gpu_shader5)
 #ifdef UI_GRADIENT_PROGRAM
@@ -497,20 +557,37 @@ void main(){
 #endif
  }
 #endif
+#if defined(UI_GLES) && defined(UI_GRADIENT_PROGRAM)
+ {
+  vec3 pixel=vec3(gl_FragCoord.x,viewport.y-gl_FragCoord.y,1);
+  vec2 point=vec2(dot(gradientMapX,pixel),dot(gradientMapY,pixel))-gradientCenter;
+  source=mobileGradient(.5+dot(point,gradientAxis.xy)/gradientAxis.z);
+ }
+#endif
 #ifndef UI_GRADIENT_PROGRAM
  if(mode==2)c*=texture(image,uv).r;
 #endif
  if(hasClip!=0)c*=texture(clipMask,gl_FragCoord.xy/viewport).r;
- result=operation==2?vec4(0):source*c;coverage=vec4(0,0,0,c);
+ coverage=vec4(0,0,0,c);
+#ifdef UI_SINGLE_SOURCE
+ result=operation==2?coverage:source*c;
+#else
+ result=operation==2?vec4(0):source*c;
+#endif
 }
 )";
 const char *effectVertexSource = R"(#version 330 core
 void main() {
  vec2 corner=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
- gl_Position=vec4(corner*2-1,0,1);
+ gl_Position=vec4(corner*2.0-1.0,0,1);
 }
 )";
 const char *effectFragmentSource = R"(#version 330 core
+#ifdef UI_GLES
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+#endif
 uniform sampler2D source,filtered,clipMask;
 uniform vec3 inverseRow0,inverseRow1,inverseRow2;
 uniform vec2 viewport,axis,offset;
@@ -520,7 +597,7 @@ uniform int operation,hasClip,options;
 layout(location=0) out vec4 result;
 vec4 sampleZero(sampler2D image,vec2 point) {
  // Clamp-to-edge samples are corrected for the missing border texel.
- vec2 weight=clamp(min(point+.5,viewport+.5-point),0,1);
+ vec2 weight=clamp(min(point+.5,viewport+.5-point),0.0,1.0);
  return texture(image,point/viewport)*weight.x*weight.y;
 }
 void main() {
@@ -540,9 +617,9 @@ void main() {
  }
  else if(operation==3) result=original*texture(filtered,point/viewport).a;
  else if(operation==7) {
-  if((options&1)!=0)original.a=1;
+  if((options&1)!=0)original.a=1.0;
   bool linear=(options&2)!=0,parentLinear=(options&4)!=0;
-  if((options&8)!=0 && linear!=parentLinear && original.a>0) {
+  if((options&8)!=0 && linear!=parentLinear && original.a>0.0) {
    vec3 rgb=original.rgb/original.a;
    rgb=linear?mix(12.92*rgb,1.055*pow(rgb,vec3(1./2.4))-.055,greaterThan(rgb,vec3(.0031308))):
               mix(rgb/12.92,pow((rgb+.055)/1.055,vec3(2.4)),greaterThan(rgb,vec3(.04045)));
@@ -553,26 +630,31 @@ void main() {
  else if(operation==8) {
   vec3 pixel=vec3(point,1);
   float w=dot(inverseRow2,pixel);
-  result=w>0 ? sampleZero(source,vec2(dot(inverseRow0,pixel),dot(inverseRow1,pixel))/w) : vec4(0);
+  result=w>0.0 ? sampleZero(source,vec2(dot(inverseRow0,pixel),dot(inverseRow1,pixel))/w) : vec4(0);
  }
  else {
   if(operation==1) {
    float alpha=sampleZero(filtered,point-offset).a;
-   if((options&4)!=0)alpha=1-alpha;
+   if((options&4)!=0)alpha=1.0-alpha;
    vec4 shadow=color*alpha;
    if((options&1)!=0)result=shadow;
-   else if((options&2)!=0)result=shadow+original*(1-shadow.a);
-   else result=original+shadow*(1-original.a);
+   else if((options&2)!=0)result=shadow+original*(1.0-shadow.a);
+   else result=original+shadow*(1.0-original.a);
   }
   else {
-   vec4 shade=color*(1-sampleZero(filtered,point+offset).a);
-   result=vec4(shade.rgb*original.a+original.rgb*(1-shade.a),original.a);
+   vec4 shade=color*(1.0-sampleZero(filtered,point+offset).a);
+   result=vec4(shade.rgb*original.a+original.rgb*(1.0-shade.a),original.a);
   }
  }
  if(hasClip!=0) result*=texture(clipMask,point/viewport).r;
 }
 )";
 const char *blendFragmentSource = R"(#version 330 core
+#ifdef UI_GLES
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+#endif
 uniform sampler2D source,backdrop,clipMask;
 uniform vec2 viewport;
 uniform int mode,hasClip;
@@ -581,13 +663,13 @@ float luminance(vec3 c) { return dot(c,vec3(.3,.59,.11)); }
 float saturation(vec3 c) { return max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)); }
 vec3 setSaturation(vec3 c,float value) {
  float span=saturation(c);
- return span>0 ? (c-min(c.r,min(c.g,c.b)))*(value/span) : vec3(0);
+ return span>0.0 ? (c-min(c.r,min(c.g,c.b)))*(value/span) : vec3(0);
 }
 vec3 setLuminance(vec3 c,float value) {
  c+=value-luminance(c);
  float low=min(c.r,min(c.g,c.b)),high=max(c.r,max(c.g,c.b));
- if(low<0 && value!=low)c=value+(c-value)*value/(value-low);
- if(high>1 && high!=value)c=value+(c-value)*(1-value)/(high-value);
+ if(low<0.0 && value!=low)c=value+(c-value)*value/(value-low);
+ if(high>1.0 && high!=value)c=value+(c-value)*(1.0-value)/(high-value);
  return c;
 }
 // mode is CGBlendMode. The input colors carry associated alpha.
@@ -595,15 +677,15 @@ float blendChannel(float d,float s) {
  switch(mode) {
   case 1:return d*s;
   case 2:return d+s-d*s;
-  case 3:return d<=.5 ? 2*d*s : 1-2*(1-s)*(1-d);
+  case 3:return d<=.5 ? 2.0*d*s : 1.0-2.0*(1.0-s)*(1.0-d);
   case 4:return min(d,s);
   case 5:return max(d,s);
-  case 6:return d==0 ? 0 : s>=1 ? 1 : min(1,d/(1-s));
-  case 7:return d>=1 ? 1 : s==0 ? 0 : 1-min(1,(1-d)/s);
-  case 8:return s<=.5 ? d-(1-2*s)*d*(1-d) : d+(2*s-1)*((d<=.25?((16*d-12)*d+4)*d:sqrt(d))-d);
-  case 9:return s<=.5 ? 2*d*s : 1-2*(1-s)*(1-d);
+  case 6:return d==0.0 ? 0.0 : s>=1.0 ? 1.0 : min(1.0,d/(1.0-s));
+  case 7:return d>=1.0 ? 1.0 : s==0.0 ? 0.0 : 1.0-min(1.0,(1.0-d)/s);
+  case 8:return s<=.5 ? d-(1.0-2.0*s)*d*(1.0-d) : d+(2.0*s-1.0)*((d<=.25?((16.0*d-12.0)*d+4.0)*d:sqrt(d))-d);
+  case 9:return s<=.5 ? 2.0*d*s : 1.0-2.0*(1.0-s)*(1.0-d);
   case 10:return abs(d-s);
-  case 11:return d+s-2*d*s;
+  case 11:return d+s-2.0*d*s;
   default:return s;
  }
 }
@@ -615,30 +697,30 @@ vec4 composite(vec4 s,vec4 d) {
   else if(mode==14)color=setLuminance(src,luminance(dst));
   else if(mode==15)color=setLuminance(dst,luminance(src));
   else color=vec3(blendChannel(dst.r,src.r),blendChannel(dst.g,src.g),blendChannel(dst.b,src.b));
-  return vec4(color*s.a*d.a+s.rgb*(1-d.a)+d.rgb*(1-s.a),s.a+d.a*(1-s.a));
+  return vec4(color*s.a*d.a+s.rgb*(1.0-d.a)+d.rgb*(1.0-s.a),s.a+d.a*(1.0-s.a));
  }
  switch(mode) {
   case 16:return vec4(0);
   case 17:return s;
   case 18:return s*d.a;
-  case 19:return s*(1-d.a);
-  case 20:return s*d.a+d*(1-s.a);
-  case 21:return s*(1-d.a)+d;
+  case 19:return s*(1.0-d.a);
+  case 20:return s*d.a+d*(1.0-s.a);
+  case 21:return s*(1.0-d.a)+d;
   case 22:return d*s.a;
-  case 23:return d*(1-s.a);
-  case 24:return s*(1-d.a)+d*s.a;
-  case 25:return s*(1-d.a)+d*(1-s.a);
-  case 26:return clamp(s+d-1,0,1);
-  case 27:return min(s+d,1);
-  default:return s+d*(1-s.a);
+  case 23:return d*(1.0-s.a);
+  case 24:return s*(1.0-d.a)+d*s.a;
+  case 25:return s*(1.0-d.a)+d*(1.0-s.a);
+  case 26:return clamp(s+d-1.0,0.0,1.0);
+  case 27:return min(s+d,1.0);
+  default:return s+d*(1.0-s.a);
  }
 }
 void main() {
  vec2 uv=gl_FragCoord.xy/viewport;
  vec4 s=texture(source,uv);
- if(s.a==0)discard;
+ if(s.a==0.0)discard;
  vec4 d=texture(backdrop,uv);
- float coverage=hasClip!=0 ? texture(clipMask,uv).r : 1;
+ float coverage=hasClip!=0 ? texture(clipMask,uv).r : 1.0;
  result=mix(d,composite(s,d),coverage);
 }
 )";
@@ -664,6 +746,7 @@ struct ShaderBindings {
           gradientMapY = -1, gradientAxis = -1, gradientCenter = -1;
 };
 struct Renderer : ShaderBindings {
+    bool dualSource = true;
     GL gl;
     EGLContext context = eglGetCurrentContext();
     std::thread::id thread = std::this_thread::get_id();
@@ -731,16 +814,36 @@ struct Renderer : ShaderBindings {
         return it != clips.end() && it->second.width == width && it->second.height == height;
     }
     bool error() {
-        return gl.GetError() != GL_NO_ERROR;
+        const GLenum result = gl.GetError();
+#ifdef __OHOS__
+        if (result != GL_NO_ERROR && std::getenv("MINE_TRACE_GPU_UI"))
+            OH_LOG_Print(LOG_APP, LOG_WARN, 0x1200, "MineGPU", "GL error 0x%{public}04x", result);
+#endif
+        if (result != GL_NO_ERROR && std::getenv("MINE_TRACE_GPU_UI"))
+            std::fprintf(stderr, "mine: GPU UI GL error 0x%04x\n", result);
+        return result != GL_NO_ERROR;
     }
     bool drawError();
     GLuint shader(GLenum type, const char *source) {
+#ifdef MINE_UI_GLES
+        std::string glesSource(source);
+        glesSource.replace(0, glesSource.find('\n'), "#version 320 es\n#define UI_GLES 1\n#define UI_BASE_PROGRAM 1");
+        if (!dualSource) glesSource.insert(glesSource.find('\n') + 1, "#define UI_SINGLE_SOURCE 1\n");
+        source = glesSource.c_str();
+#endif
         GLuint shader = gl.CreateShader(type);
         gl.ShaderSource(shader, 1, &source, nullptr);
         gl.CompileShader(shader);
         GLint ok = 0;
         gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
         if (!ok) {
+            char log[1024] {};
+            gl.GetShaderInfoLog(shader, sizeof(log), nullptr, log);
+#ifdef __OHOS__
+            if (std::getenv("MINE_TRACE_GPU_UI"))
+                OH_LOG_Print(LOG_APP, LOG_WARN, 0x1200, "MineGPU", "Shader compilation: %{public}s", log);
+#endif
+            std::fprintf(stderr, "Mine UI: shader compilation failed: %s\n", log);
             gl.DeleteShader(shader);
             return 0;
         }
@@ -837,7 +940,7 @@ struct Renderer : ShaderBindings {
         b.sampleClamp = gl.GetUniformLocation(b.program, "sampleClamp");
         b.sliceSizes = gl.GetUniformLocation(b.program, "sliceSizes");
         b.sliceCaps = gl.GetUniformLocation(b.program, "sliceCaps");
-        b.imageSize = gl.GetUniformLocation(b.program, "imageSize");
+        b.imageSize = gl.GetUniformLocation(b.program, "sourceImageSize");
         b.sliceTile = gl.GetUniformLocation(b.program, "sliceTile");
         b.sliceInvert = gl.GetUniformLocation(b.program, "sliceInvert");
         b.sliceSource = gl.GetUniformLocation(b.program, "sliceSource");
@@ -966,7 +1069,9 @@ struct Renderer : ShaderBindings {
         gl.Disable(GL_DEPTH_TEST);
         gl.Disable(GL_CULL_FACE);
         gl.Disable(GL_DITHER);
+#ifndef MINE_UI_GLES
         gl.Disable(GL_FRAMEBUFFER_SRGB);
+#endif
         gl.Disable(GL_STENCIL_TEST);
         gl.Disable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         gl.Disable(GL_SAMPLE_COVERAGE);
@@ -1033,8 +1138,18 @@ struct Renderer : ShaderBindings {
         gl.GetIntegerv(GL_MAJOR_VERSION, &major);
         gl.GetIntegerv(GL_MINOR_VERSION, &minor);
         gl.GetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+#ifdef MINE_UI_GLES
+        constexpr GLint minimumMinor = 2;
+        const auto *extensions = reinterpret_cast<const char *>(gl.GetString(GL_EXTENSIONS));
+        if (extensions && std::strstr(extensions, "GL_EXT_blend_func_extended"))
+            gl.GetIntegerv(GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT, &dual);
+        dualSource = dual > 0;
+#else
+        constexpr GLint minimumMinor = 3;
         gl.GetIntegerv(GL_MAX_DUAL_SOURCE_DRAW_BUFFERS, &dual);
-        if (major < 3 || (major == 3 && minor < 3) || !dual || !requested ||
+        if (!dual) return false;
+#endif
+        if (major < 3 || (major == 3 && minor < minimumMinor) || !requested ||
             requested > uint32_t(maxSamples))
             return false;
         samples = requested;
@@ -1118,8 +1233,10 @@ struct Renderer : ShaderBindings {
         gl.Disable(GL_DEPTH_TEST);
         gl.Disable(GL_CULL_FACE);
         gl.Disable(GL_DITHER);
+#ifndef MINE_UI_GLES
         gl.Disable(GL_FRAMEBUFFER_SRGB);
         gl.Enable(GL_MULTISAMPLE);
+#endif
         gl.Disable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         gl.Disable(GL_SAMPLE_COVERAGE);
         gl.Enable(GL_SCISSOR_TEST);
@@ -1140,8 +1257,17 @@ struct Renderer : ShaderBindings {
         }
         gl.Enable(GL_BLEND);
         gl.BlendEquation(GL_FUNC_ADD);
-        gl.BlendFunc(GL_ONE, s.blend == MINE_UI_SOURCE_OVER ? GL_ONE_MINUS_SRC_ALPHA
-                                                            : GL_ONE_MINUS_SRC1_ALPHA);
+#ifdef MINE_UI_GLES
+        constexpr GLenum inverseCoverage = GL_ONE_MINUS_SRC1_ALPHA_EXT;
+#else
+        constexpr GLenum inverseCoverage = GL_ONE_MINUS_SRC1_ALPHA;
+#endif
+        if (!dualSource && s.blend == MINE_UI_CLEAR) {
+            gl.BlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            gl.BlendFunc(GL_ONE, dualSource && s.blend != MINE_UI_SOURCE_OVER ? inverseCoverage :
+                                                                              GL_ONE_MINUS_SRC_ALPHA);
+        }
         gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         gl.BindVertexArray(vao);
         gl.BindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -1191,10 +1317,15 @@ bool valid(const struct mine_ui_gpu_rect *r) {
     return r && coordinate(r->x) && coordinate(r->y) && coordinate(r->width) &&
            coordinate(r->height) && r->width >= 0 && r->height >= 0;
 }
+bool validDrawState(const Renderer &r, const mine_ui_gpu_state *s) {
+    // A translucent source copy needs independent alpha and coverage. Let
+    // the caller repaint on the CPU when the driver only has one output.
+    return valid(s) && r.validMask(s->mask) && (r.dualSource || s->blend != MINE_UI_COPY);
+}
 bool validImageDraw(const Renderer &r, const mine_ui_gpu_state *s,
                     const struct mine_ui_gpu_rect *source,
                     const struct mine_ui_gpu_rect *destination, float alpha) {
-    return valid(s) && r.validMask(s->mask) && valid(source) && valid(destination) &&
+    return validDrawState(r, s) && valid(source) && valid(destination) &&
            std::isfinite(alpha) && alpha >= 0 && alpha <= 1;
 }
 mine_ui_gpu_state full(Renderer &r) {
@@ -1326,10 +1457,22 @@ int mine_ui_gpu_begin_region(uint64_t h, uint32_t color, int left, int top, int 
 }
 int mine_ui_gpu_rect(uint64_t h, const mine_ui_gpu_state *s, const struct mine_ui_gpu_rect *rect) {
     auto *r = get(h);
-    if (!r || !valid(s) || !r->validMask(s->mask) || !valid(rect))
+    if (!r || !valid(s) || !valid(rect) || !r->validMask(s->mask))
         return -1;
-    r->state(*s, 0);
+    // An opaque solid fill writes the same result with either blend mode,
+    // including where the GPU clip applies fractional coverage.
+    mine_ui_gpu_state state = *s;
+    if (!r->dualSource && state.blend == MINE_UI_COPY && (state.color >> 24) == 255)
+        state.blend = MINE_UI_SOURCE_OVER;
+    r->state(state, 0);
     r->gl.Disable(GL_STENCIL_TEST);
+    if (!r->dualSource && state.blend == MINE_UI_COPY) {
+        r->gl.Uniform1i(r->operation, MINE_UI_CLEAR);
+        r->gl.BlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+        r->quad(*rect);
+        r->gl.Uniform1i(r->operation, MINE_UI_COPY);
+        r->gl.BlendFunc(GL_ONE, GL_ONE);
+    }
     r->quad(*rect);
     r->stats.rects++;
     return r->drawError() ? -1 : 0;
@@ -1361,9 +1504,19 @@ uint64_t mine_ui_gpu_image_upload(uint64_t h, uint64_t image, uint64_t version, 
     r->textureParameters();
     g.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     g.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+#ifdef MINE_UI_GLES
+    std::vector<uint32_t> rgba(size_t(w) * height);
+    for (uint32_t row = 0; row < height; ++row) {
+        const auto *start = pixels + size_t(row) * (stride / 4);
+        std::transform(start, start + w, rgba.data() + size_t(row) * w, swapRedBlue);
+    }
+    g.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    g.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+#else
     g.PixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
     g.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, height, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
     g.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#endif
     if (r->error()) {
         mine_ui_gpu_image_release(h, image);
         return 0;
@@ -1495,7 +1648,18 @@ int mine_ui_gpu_image_sliced(uint64_t h, const mine_ui_gpu_state *s, uint64_t im
                 slices->source.height);
     g.Uniform3f(r->sliceUnitX, invXX, invXY, invTX - destination->x);
     g.Uniform3f(r->sliceUnitY, invYX, invYY, invTY - destination->y);
-    r->quad({left, top, right - left, bottom - top});
+    const struct mine_ui_gpu_rect quad = {left, top, right - left, bottom - top};
+    if (!r->dualSource && s->blend == MINE_UI_COPY) {
+        // Source copy needs the image alpha and geometric coverage separately.
+        // Attenuate the destination, then add the premultiplied source using
+        // the same coverage, clip and sampling coordinates on both passes.
+        g.Uniform1i(r->operation, MINE_UI_CLEAR);
+        g.BlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+        r->quad(quad);
+        g.Uniform1i(r->operation, MINE_UI_COPY);
+        g.BlendFunc(GL_ONE, GL_ONE);
+    }
+    r->quad(quad);
     r->stats.images++;
     return r->drawError() ? -1 : 0;
 }
@@ -1504,7 +1668,7 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
                          const struct mine_ui_gpu_gradient *gradient,
                          const mine_ui_gpu_gradient_stop *stops, uint32_t count) {
     auto *r = get(h);
-    if (!r || !valid(s) || !r->validMask(s->mask) || !valid(bounds) || !gradient || !stops ||
+    if (!r || !validDrawState(*r, s) || !valid(bounds) || !gradient || !stops ||
         !count || !coordinate(gradient->center_x) || !coordinate(gradient->center_y) ||
         !coordinate(gradient->axis_x) || !coordinate(gradient->axis_y) ||
         gradient->radial > MINE_UI_GRADIENT_ANGULAR ||
@@ -1513,8 +1677,11 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
     // Exact duplicate-stop comparisons need the same double precision as the
     // AppKit sampler. Other primitives remain available on OpenGL 3.3 contexts
     // without FP64/precise shader support; the caller can repaint that frame.
-    if (!r->gl.Uniform3dv || !r->gl.Uniform2dv)
+    if (!r->gl.TexBuffer)
         return -1;
+#ifndef MINE_UI_GLES
+    if (!r->gl.Uniform3dv || !r->gl.Uniform2dv) return -1;
+#endif
     if ((gradient->radial == MINE_UI_GRADIENT_ANGULAR ? gradient->denominator == 0 : gradient->denominator <= 0) ||
         !bounds->width || !bounds->height)
         return 0;
@@ -1525,7 +1692,7 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
         return -1;
     std::vector<std::array<double, 6>> data;
     data.reserve(count);
-    bool strict = false,opaque=true;
+    bool strict = false, simpleStops = true;
     double maxSlope=0;
     for (uint32_t i = 0; i < count; i++) {
         const auto &stop = stops[i];
@@ -1535,10 +1702,15 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
             return -1;
         data.push_back({stop.location, stop.red, stop.green, stop.blue, stop.alpha, 0});
         strict |= i && float(stop.location) <= float(stops[i - 1].location);
-        opaque &= stop.alpha==1 && stop.red>=0 && stop.red<=1 && stop.green>=0 && stop.green<=1 && stop.blue>=0 && stop.blue<=1;
+        simpleStops &= stop.red >= 0 && stop.red <= 1 && stop.green >= 0 && stop.green <= 1 &&
+                       stop.blue >= 0 && stop.blue <= 1 && stop.alpha >= 0 && stop.alpha <= 1;
+#ifndef MINE_UI_GLES
+        simpleStops &= stop.alpha == 1;
+#endif
         if(i && stop.location>stops[i-1].location){
             double gap=stop.location-stops[i-1].location;
             maxSlope=std::max({maxSlope,std::abs(stop.red-stops[i-1].red)/gap,std::abs(stop.green-stops[i-1].green)/gap,std::abs(stop.blue-stops[i-1].blue)/gap});
+            maxSlope=std::max(maxSlope,std::abs(stop.alpha-stops[i-1].alpha)/gap);
         }
     }
     double determinant = s->xx * s->yy - s->xy * s->yx;
@@ -1579,7 +1751,7 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
     // a conservative binary32 error budget bounds color error below 1/4 byte.
     // Other data retains the adaptive/strict precision programs; no vendor or
     // application identity influences the selection.
-    bool simple=opaque&&!gradient->radial&&!strict&&!gradient->reserved;
+    bool simple=simpleStops&&!gradient->radial&&!strict&&!gradient->reserved;
     auto normalOrZero=[](double v){double a=std::abs(v);return v==0 || (a>=0x1p-126 && a<=0x1.fffffep127);};
     for(double v:{invXX,invXY,invYX,invYY,invTX,invTY,gradient->center_x,gradient->center_y,gradient->axis_x,gradient->axis_y,gradient->denominator})simple&=normalOrZero(v);
     for(const auto&stop: data)for(double v:stop)simple&=normalOrZero(v);
@@ -1604,19 +1776,40 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
         double colorError=(positionError+4*epsilon)*maxSlope+8*epsilon;
         simple&=std::isfinite(colorError)&&colorError<.25/255;
     }
+#ifdef MINE_UI_GLES
+    // Keep the buffer sampler out of ordinary fills, masks and images. A new
+    // window can draw all of these before it uploads its first gradient.
+    if (!simple || !r->ensureGradientProgram()) return -1;
+    r->state(cover,5,1,false,true);
+#else
     if(strict ? !r->ensureStrictProgram() : (!simple&&!r->ensureGradientProgram()))return -1;
     if ((strict?r->strictBindings:simple?r->fastBindings:r->gradientBindings).gradientCenter<0)return -1;
     r->state(cover,5,1,strict,!simple);
+#endif
     g.Disable(GL_STENCIL_TEST);
     g.ActiveTexture(GL_TEXTURE3);
     g.BindTexture(GL_TEXTURE_BUFFER, r->gradientTexture);
     g.BindBuffer(GL_TEXTURE_BUFFER, r->gradientBuffer);
+#ifdef MINE_UI_GLES
+    std::vector<std::array<float,8>> mobileStops;
+    mobileStops.reserve(count);
+    for (const auto &stop : data)
+        mobileStops.push_back({float(stop[0]),0,0,0,float(stop[1]),float(stop[2]),float(stop[3]),float(stop[4])});
+    g.BufferData(GL_TEXTURE_BUFFER, mobileStops.size()*sizeof(mobileStops[0]), mobileStops.data(), GL_STREAM_DRAW);
+#else
     g.BufferData(GL_TEXTURE_BUFFER, data.size() * sizeof(data[0]), data.data(), GL_STREAM_DRAW);
+#endif
     g.TexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32UI, r->gradientBuffer);
     g.Uniform1i(r->gradientCount, count);
     g.Uniform1i(r->gradientRadial, gradient->radial);
     g.Uniform1i(r->gradientStrict, strict);
     g.Uniform1i(r->gradientOptions, gradient->reserved);
+#ifdef MINE_UI_GLES
+    g.Uniform3f(r->gradientMapX, invXX, invXY, invTX);
+    g.Uniform3f(r->gradientMapY, invYX, invYY, invTY);
+    g.Uniform3f(r->gradientAxis, gradient->axis_x, gradient->axis_y, gradient->denominator);
+    g.Uniform2f(r->gradientCenter, gradient->center_x, gradient->center_y);
+#else
     const double mapX[] = {invXX, invXY, invTX}, mapY[] = {invYX, invYY, invTY};
     const double axis[] = {gradient->axis_x, gradient->axis_y, gradient->denominator};
     const double center[] = {gradient->center_x, gradient->center_y};
@@ -1624,6 +1817,7 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
     g.Uniform3dv(r->gradientMapY, 1, mapY);
     g.Uniform3dv(r->gradientAxis, 1, axis);
     g.Uniform2dv(r->gradientCenter, 1, center);
+#endif
     r->quad({left, top, right - left, bottom - top});
     r->stats.rects++;
     r->stats.upload_bytes += data.size() * sizeof(data[0]);
@@ -1632,7 +1826,7 @@ int mine_ui_gpu_gradient(uint64_t h, const mine_ui_gpu_state *s,
 int mine_ui_gpu_path(uint64_t h, const mine_ui_gpu_state *s, const mine_ui_gpu_point *points,
                      uint32_t n, const uint32_t *ends, uint32_t contours, uint32_t rule) {
     auto *r = get(h);
-    if (!r || !valid(s) || !r->validMask(s->mask) || (n && !points) || (contours && !ends) ||
+    if (!r || !validDrawState(*r, s) || (n && !points) || (contours && !ends) ||
         rule > MINE_UI_EVEN_ODD || n > INT32_MAX)
         return -1;
     if (!n && !contours)
@@ -1701,7 +1895,11 @@ int mine_ui_gpu_path(uint64_t h, const mine_ui_gpu_state *s, const mine_ui_gpu_p
             g.BufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(), GL_STREAM_DRAW);
             uploaded = true;
         }
-        g.MultiDrawArrays(GL_TRIANGLE_FAN, firsts.data(), counts.data(), GLsizei(used));
+        if (g.MultiDrawArrays) {
+            g.MultiDrawArrays(GL_TRIANGLE_FAN, firsts.data(), counts.data(), GLsizei(used));
+        } else {
+            for (size_t i = 0; i < used; ++i) g.DrawArrays(GL_TRIANGLE_FAN, firsts[i], counts[i]);
+        }
         // Count the logical draw ranges, as with the original separate fans.
         r->stats.draw_calls += used;
         used = 0;
@@ -1751,7 +1949,8 @@ uint64_t mine_ui_gpu_clip_path(uint64_t h, const mine_ui_gpu_state *s,
     r->clipTarget = target.get();
     auto maskState = *s;
     maskState.color = 0xffffffff;
-    maskState.blend = MINE_UI_COPY;
+    // The new mask starts at zero and paints white into stencil coverage.
+    maskState.blend = MINE_UI_SOURCE_OVER;
     int result = mine_ui_gpu_path(h, &maskState, points, n, ends, contours, rule);
     r->clipTarget = nullptr;
     if (result) {
@@ -1847,7 +2046,7 @@ uint64_t mine_ui_gpu_glyph_lookup(uint64_t h, const mine_ui_gpu_glyph_key *key) 
 int mine_ui_gpu_glyphs(uint64_t h, const mine_ui_gpu_state *s, const mine_ui_gpu_glyph_quad *quads,
                        uint32_t count) {
     auto *r = get(h);
-    if (!r || !valid(s) || !r->validMask(s->mask) || (count && !quads))
+    if (!r || !validDrawState(*r, s) || (count && !quads))
         return -1;
     for (uint32_t i = 0; i < count; i++)
         if (!valid(&quads[i].destination) || !r->masks.count(quads[i].mask))
@@ -1943,7 +2142,8 @@ int mine_ui_gpu_raster_get_stats(uint64_t h,mine_ui_gpu_raster_stats *stats) {
 int mine_ui_gpu_raster_draw(uint64_t h,const mine_ui_gpu_state *s,uint64_t handle,
                             const struct mine_ui_gpu_rect *destination,float alpha,int flip,int linear) {
     auto *r=get(h);
-    if(!r||!valid(s)||!r->validMask(s->mask)||!valid(destination)||!std::isfinite(alpha)||alpha<0||alpha>1)return -1;
+    if (!r || !validDrawState(*r, s) || !valid(destination) || !std::isfinite(alpha) || alpha < 0 || alpha > 1)
+        return -1;
     auto it=r->rasters.find(handle);if(it==r->rasters.end()||!it->second.ready)return -1;
     for(const auto &scope:r->rasterScopes)if(scope.handle==handle)return -1;
     const auto &cache=it->second;auto &g=r->gl;
@@ -1963,6 +2163,24 @@ int mine_ui_gpu_group_begin(uint64_t h) {
     auto &g = r->gl;
     auto &parent = r->target();
     r->resolve(parent);
+#ifdef MINE_UI_GLES
+    // GLES cannot blit into a multisampled framebuffer. Draw the resolved
+    // backdrop into the new group so its later draws retain multisampling.
+    r->groups.push_back(std::move(next));
+    r->state(full(*r), 3);
+    g.Disable(GL_STENCIL_TEST);
+    g.Disable(GL_BLEND);
+    g.ActiveTexture(GL_TEXTURE1);
+    g.BindTexture(GL_TEXTURE_2D, parent.texture);
+    g.ActiveTexture(GL_TEXTURE0);
+    g.BindTexture(GL_TEXTURE_2D, parent.texture);
+    r->quad({0, 0, double(r->width), double(r->height)});
+    if (r->error()) {
+        r->discard(*r->groups.back());
+        r->groups.pop_back();
+        return -1;
+    }
+#else
     g.BindFramebuffer(GL_READ_FRAMEBUFFER, parent.fbo);
     g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, next->fbo);
     g.BlitFramebuffer(0, 0, r->width, r->height, 0, 0, r->width, r->height, GL_COLOR_BUFFER_BIT,
@@ -1972,6 +2190,7 @@ int mine_ui_gpu_group_begin(uint64_t h) {
         return -1;
     }
     r->groups.push_back(std::move(next));
+#endif
     return 0;
 }
 int mine_ui_gpu_group_end(uint64_t h, float alpha) {
@@ -2188,7 +2407,12 @@ int mine_ui_gpu_readback(uint64_t h, uint32_t *pixels, uint32_t capacity) {
     g.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     g.PixelStorei(GL_PACK_ALIGNMENT, 4);
     g.PixelStorei(GL_PACK_ROW_LENGTH, 0);
+#ifdef MINE_UI_GLES
+    g.ReadPixels(0, 0, r->width, r->height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    std::transform(pixels, pixels + size_t(r->width) * r->height, pixels, swapRedBlue);
+#else
     g.ReadPixels(0, 0, r->width, r->height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+#endif
     for (uint32_t y = 0; y < r->height / 2; y++)
         std::swap_ranges(pixels + size_t(y) * r->width, pixels + size_t(y + 1) * r->width,
                          pixels + size_t(r->height - 1 - y) * r->width);
@@ -2197,6 +2421,50 @@ int mine_ui_gpu_readback(uint64_t h, uint32_t *pixels, uint32_t capacity) {
 }
 }
 namespace mine {
+#ifdef __OHOS__
+int ui_gpu_readback_region(uint64_t handle, uint32_t *pixels, size_t capacity,
+                           const UIWindowDamage &damage) {
+    auto *renderer = get(handle);
+    if (!renderer || !pixels || !renderer->groups.empty() || damage.empty() ||
+        damage.left < 0 || damage.top < 0 || damage.right > int(renderer->width) ||
+        damage.bottom > int(renderer->height) ||
+        capacity < size_t(renderer->width) * renderer->height)
+        return -1;
+
+    const int lower = int(renderer->height) - damage.bottom;
+    const int upper = int(renderer->height) - damage.top;
+    const int width = damage.right - damage.left;
+    const size_t stride = renderer->width;
+    auto &gl = renderer->gl;
+    renderer->resolve(*renderer->root, damage.left, lower, damage.right, upper);
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER, renderer->root->resolve);
+    gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    gl.PixelStorei(GL_PACK_ALIGNMENT, 4);
+    gl.PixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(stride));
+    uint32_t *first = pixels + stride * damage.top + damage.left;
+    gl.ReadPixels(damage.left, lower, width, upper - lower, GL_RGBA, GL_UNSIGNED_BYTE, first);
+    gl.PixelStorei(GL_PACK_ROW_LENGTH, 0);
+    ++renderer->stats.readbacks;
+    if (renderer->error()) return -1;
+
+    // The GLES read is bottom-up RGBA. Retain the unchanged pixels in the
+    // top-down BGRA bitmap submitted through Wayland.
+    uint32_t *last = first + stride * (upper - lower - 1);
+    while (first < last) {
+        for (int x = 0; x < width; ++x) {
+            const uint32_t bottom = swapRedBlue(first[x]);
+            first[x] = swapRedBlue(last[x]);
+            last[x] = bottom;
+        }
+        first += stride;
+        last -= stride;
+    }
+    if (first == last)
+        std::transform(first, first + width, first, swapRedBlue);
+    return 0;
+}
+#endif
+
 int ui_gpu_present_window(uint64_t h, uint32_t w, uint32_t height, bool &directResolve,
                           const UIWindowDamage &repair) {
     auto *r = get(h);

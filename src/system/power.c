@@ -5,6 +5,7 @@ extern int32_t mine_host_power_release(uint32_t);
 extern int32_t mine_host_power_activity(const char *,int32_t,uint32_t *);
 extern double mine_host_power_time_remaining(void);
 extern int mine_host_power_sources(struct mine_power_source *,uint32_t);
+extern int mine_host_power_external_adapter(struct mine_power_adapter *);
 extern int mine_host_power_watch_open(void);
 extern int mine_host_power_watch_drain(int);
 extern int32_t mine_host_power_sleep_open(uint32_t *, uint32_t *, int *);
@@ -17,6 +18,9 @@ int32_t mine_power_activity(const char *r,int32_t u,uint32_t *a) { return mine_h
 double mine_power_time_remaining(void) { return mine_host_power_time_remaining(); }
 int mine_power_sources(struct mine_power_source *sources, uint32_t capacity) {
     return mine_host_power_sources(sources, capacity);
+}
+int mine_power_external_adapter(struct mine_power_adapter *adapter) {
+    return mine_host_power_external_adapter(adapter);
 }
 int mine_power_watch_open(void) { return mine_host_power_watch_open(); }
 int mine_power_watch_drain(int fd) { return mine_host_power_watch_drain(fd); }

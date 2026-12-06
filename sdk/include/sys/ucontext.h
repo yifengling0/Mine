@@ -77,4 +77,7 @@ typedef struct __darwin_ucontext {
     struct __darwin_ucontext *uc_link;
     size_t uc_mcsize;
     mcontext_t uc_mcontext;
+#ifdef _XOPEN_SOURCE
+    struct __darwin_mcontext64 __mcontext_data;
+#endif
 } ucontext_t;

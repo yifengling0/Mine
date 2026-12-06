@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 #import <WebKit/WKPreferences.h>
+#import <WebKit/WKProcessPool.h>
 #import <WebKit/WKUserContentController.h>
 #import <WebKit/WKURLSchemeTask.h>
 
@@ -12,6 +13,7 @@
 @end
 
 @interface WKWebViewConfiguration : NSObject <NSCopying>
+@property(nonatomic, retain) WKProcessPool *processPool;
 @property(nonatomic, retain) WKPreferences *preferences;
 @property(nonatomic, retain) WKUserContentController *userContentController;
 @property(nonatomic, retain) WKWebsiteDataStore *websiteDataStore;

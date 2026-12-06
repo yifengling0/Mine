@@ -4,8 +4,11 @@
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSProcessInfo.h>
+#import <Foundation/NSRunLoop.h>
 #import <Foundation/NSTask.h>
 #import <Foundation/NSThread.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 @interface NSTask (MineApplicationServiceLaunch)
 - (BOOL)mineLaunchApplicationServiceAndReturnError:(NSError **)error;
@@ -35,13 +38,59 @@ BOOL mineXPCValidateServiceBundle(NSBundle*match,NSError**error){
  if(!match.executablePath){if(error)*error=mineXPCError(4099,@"The XPC service executable does not exist");return NO;}return YES;
 }
 NSXPCListenerEndpoint *mineXPCFreshServiceEndpoint(void){NSXPCListener*l=[[NSXPCListener anonymousListener]retain];NSXPCListenerEndpoint*endpoint=[[l.endpoint retain]autorelease];[l invalidate];[l release];return endpoint;}
-NSTask *mineXPCLaunchService(NSBundle*b,NSXPCListenerEndpoint*endpoint,NSError**error){
- struct mine_xpc_endpoint address;if(![endpoint mineGetAddress:&address]){if(error)*error=mineXPCError(4099,@"Invalid XPC activation address");return nil;}
- NSMutableDictionary*env=[NSMutableDictionary dictionaryWithDictionary:NSProcessInfo.processInfo.environment];env[@"MINE_NSXPC_SERVICE_ENDPOINT"]=[[NSData dataWithBytes:&address length:sizeof(address)]base64EncodedStringWithOptions:0];env[@"MINE_NSXPC_SERVICE_IDENTIFIER"]=b.bundleIdentifier;
- NSTask*task=[[[NSTask alloc]init]autorelease];task.executableURL=b.executableURL;task.environment=env;
- // Dedicated service attrs give the child a fresh signal state through the existing
- // ExecSpawn normalizer; the sending libdispatch worker's mask is not modified.
- if(![task mineLaunchApplicationServiceAndReturnError:error])return nil;return task;
+
+static NSTask *launchService(NSBundle *bundle, const struct mine_xpc_endpoint *address,
+                             BOOL cTransport, NSError **error) {
+    NSMutableDictionary *environment =
+        [NSMutableDictionary dictionaryWithDictionary:NSProcessInfo.processInfo.environment];
+    environment[@"MINE_NSXPC_SERVICE_ENDPOINT"] =
+        [[NSData dataWithBytes:address length:sizeof(*address)] base64EncodedStringWithOptions:0];
+    environment[@"MINE_NSXPC_SERVICE_IDENTIFIER"] = bundle.bundleIdentifier;
+    if (cTransport) environment[@"MINE_XPC_SERVICE_PARENT_PID"] = [@(getpid()) stringValue];
+    else [environment removeObjectForKey:@"MINE_XPC_SERVICE_PARENT_PID"];
+    NSTask *task = [[[NSTask alloc] init] autorelease];
+    task.executableURL = bundle.executableURL;
+    task.environment = environment;
+    // Dedicated service attrs leave the sending libdispatch worker's mask intact.
+    return [task mineLaunchApplicationServiceAndReturnError:error] ? task : nil;
+}
+
+NSTask *mineXPCLaunchService(NSBundle *bundle, NSXPCListenerEndpoint *endpoint, NSError **error) {
+    struct mine_xpc_endpoint address;
+    if (![endpoint mineGetAddress:&address]) {
+        if (error) *error = mineXPCError(4099, @"Invalid XPC activation address");
+        return nil;
+    }
+    return launchService(bundle, &address, NO, error);
+}
+
+NSTask *mineXPCLaunchCService(const char *name, const struct mine_xpc_endpoint *address) {
+    NSBundle *bundle = mineXPCResolveService([NSString stringWithUTF8String:name], NULL);
+    return bundle ? launchService(bundle, address, YES, NULL) : nil;
+}
+
+BOOL mineXPCGetCServiceContext(struct mine_xpc_endpoint *address, pid_t *parent, BOOL *useRunLoop) {
+    const char *identifier = getenv("MINE_NSXPC_SERVICE_IDENTIFIER");
+    const char *encoded = getenv("MINE_NSXPC_SERVICE_ENDPOINT");
+    const char *launcher = getenv("MINE_XPC_SERVICE_PARENT_PID");
+    if (!identifier || !encoded || !launcher) return NO;
+    char *end;
+    long pid = strtol(launcher, &end, 10);
+    if (*end || pid <= 0 || (long)(pid_t)pid != pid) return NO;
+    NSBundle *bundle = NSBundle.mainBundle;
+    if (![bundle.bundleIdentifier isEqual:[NSString stringWithUTF8String:identifier]] ||
+        !mineXPCValidateServiceBundle(bundle, NULL)) return NO;
+    NSData *data = [[[NSData alloc] initWithBase64EncodedString:[NSString stringWithUTF8String:encoded]
+                                                        options:0] autorelease];
+    if (data.length != sizeof(*address)) return NO;
+    memcpy(address, data.bytes, sizeof(*address));
+    *parent = (pid_t)pid;
+    *useRunLoop = [bundle.infoDictionary[@"XPCService"][@"RunLoopType"] isEqual:@"NSRunLoop"];
+    return YES;
+}
+
+void mineXPCRunCServiceLoop(void) {
+    [[NSRunLoop mainRunLoop] run];
 }
 void mineXPCRetireService(NSTask*task){
  if(!task)return;[task retain];[NSThread detachNewThreadWithBlock:^{@autoreleasepool{usleep(300000);if(task.running)[task terminate];[task waitUntilExit];[task release];}}];

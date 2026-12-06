@@ -122,12 +122,14 @@ def main():
     module = resource / 'macosx/Network.swiftmodule'
     swift_obj = build / 'Network.o'
     monitor_obj = build / 'PathMonitor.o'
+    path_obj = build / 'NWPath.o'
     host = frontend.parents[1]
     clang_resources = subprocess.check_output([str(args.clang), '-print-resource-dir'], text=True).strip()
-    run('monitor-compile', [args.clang, '-target', f'{arch}-apple-macosx{minos}', '-nostdinc', '-I', sdk,
+    objc_flags = [args.clang, '-target', f'{arch}-apple-macosx{minos}', '-nostdinc', '-I', sdk,
         '-isystem', Path(clang_resources) / 'include', '-ffreestanding', '-fno-builtin',
-        '-fno-stack-protector', '-O1', '-fblocks', f'-fobjc-runtime=macosx-{minos}', '-Wno-nullability-completeness',
-        '-c', root / 'src/frameworks/Network/PathMonitor.m', '-o', monitor_obj])
+        '-fno-stack-protector', '-O1', '-fblocks', f'-fobjc-runtime=macosx-{minos}', '-Wno-nullability-completeness']
+    run('monitor-compile', [*objc_flags, '-c', root / 'src/frameworks/Network/PathMonitor.m', '-o', monitor_obj])
+    run('path-compile', [*objc_flags, '-c', root / 'src/frameworks/Network/NWPath.m', '-o', path_obj])
     run('swift-compile', [frontend, '-emit-object', '-emit-module', '-emit-module-path', module, '-o', swift_obj,
         '-target', f'{arch}-apple-macosx{minos}', '-enable-objc-interop', '-module-name', 'Network',
         '-enable-library-evolution', '-parse-as-library', '-O', '-resource-dir', view,
@@ -147,9 +149,13 @@ def main():
     run('link', [args.linker, '-Z', '-arch', arch, '-platform_version', 'macos', minos, SDK_VERSION,
         fixup_flag, '-no_implicit_dylibs', '-syslibroot', runtime, '-L', guest / ('arm64-objects' if arch == 'arm64' else 'guest-objects'),
         '-dylib', '-install_name', '/System/Library/Frameworks/Network.framework/Versions/A/Network',
-        '-compatibility_version', '1.0', '-current_version', '1.0', swift_obj, monitor_obj, foundation_image,
+        '-compatibility_version', '1.0', '-current_version', '1.0', swift_obj, monitor_obj, path_obj, foundation_image,
         core, swift_dispatch, lib / 'libobjc.A.dylib', system, c_dispatch, lib / 'system/libsystem_blocks.dylib',
         *extra_link, '-o', image])
+    c_library = lib / 'libnetwork.dylib'
+    run('link-c-library', [args.linker, '-Z', '-arch', arch, '-platform_version', 'macos', minos, SDK_VERSION,
+        fixup_flag, '-dylib', '-install_name', '/usr/lib/libnetwork.dylib',
+        '-reexport_library', image, '-o', c_library])
     resources = image.parent / 'Resources'
     resources.mkdir(exist_ok=True)
     info = resources / 'Info.plist'
@@ -163,7 +169,8 @@ def main():
         if path.exists():
             raise RuntimeError('refusing to replace framework path: ' + str(path))
         path.symlink_to(target)
-    record['outputs'] = [{'path': str(p), 'sha256': digest(p)} for p in [image, module, swift_obj, monitor_obj, info]]
+    record['outputs'] = [{'path': str(p), 'sha256': digest(p)}
+                         for p in [image, c_library, module, swift_obj, monitor_obj, path_obj, info]]
     (build / 'build-record.json').write_text(json.dumps(record, indent=2) + '\n')
     print(json.dumps({'source_built': True, 'profile': 'Network path monitor', 'record': str(build / 'build-record.json')}))
 

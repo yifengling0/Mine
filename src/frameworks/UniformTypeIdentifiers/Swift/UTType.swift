@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
+public struct UTTagClass: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static var filenameExtension: UTTagClass { UTTagClass(rawValue: "public.filename-extension") }
+    public static var mimeType: UTTagClass { UTTagClass(rawValue: "public.mime-type") }
+}
+
 /// A type identifier backed by Mine's shared, immutable reference objects.
 public struct UTType: ReferenceConvertible, _ObjectiveCBridgeable, @unchecked Sendable {
     public typealias ReferenceType = UTTypeReference
@@ -17,6 +25,10 @@ public struct UTType: ReferenceConvertible, _ObjectiveCBridgeable, @unchecked Se
         self.init(filenameExtension: filenameExtension, parent: supertype)
     }
 
+    public init?(filenameExtension: String, conformingTo supertype: UTType?) {
+        self.init(filenameExtension: filenameExtension, parent: supertype)
+    }
+
     public init?(filenameExtension: String) {
         self.init(filenameExtension: filenameExtension, parent: nil)
     }
@@ -28,6 +40,10 @@ public struct UTType: ReferenceConvertible, _ObjectiveCBridgeable, @unchecked Se
     }
 
     public init?(mimeType: String, conformingTo supertype: UTType) {
+        self.init(mimeType: mimeType, parent: supertype)
+    }
+
+    public init?(mimeType: String, conformingTo supertype: UTType?) {
         self.init(mimeType: mimeType, parent: supertype)
     }
 
@@ -52,6 +68,10 @@ public struct UTType: ReferenceConvertible, _ObjectiveCBridgeable, @unchecked Se
     public var preferredFilenameExtension: String? { reference.preferredFilenameExtension }
     public var preferredMIMEType: String? { reference.preferredMIMEType }
     public var localizedDescription: String? { reference.localizedDescription }
+    public var tags: [UTTagClass: [String]] {
+        let strings = reference.tags as? [String: [String]] ?? [:]
+        return Dictionary(uniqueKeysWithValues: strings.map { (UTTagClass(rawValue: $0.key), $0.value) })
+    }
     public var isDeclared: Bool { reference.isDeclared }
     public var isDynamic: Bool { reference.isDynamic }
     public var isPublic: Bool { reference.isPublicType }
@@ -103,6 +123,47 @@ public struct UTType: ReferenceConvertible, _ObjectiveCBridgeable, @unchecked Se
     public static var mpeg4Audio: UTType { declared("public.mpeg-4-audio") }
     public static var aiff: UTType { declared("public.aiff-audio") }
     public static var wav: UTType { declared("com.microsoft.waveform-audio") }
+    public static var application: UTType { declared("com.apple.application") }
+    public static var resolvable: UTType { declared("com.apple.resolvable") }
+    public static var unixExecutable: UTType { declared("public.unix-executable") }
+    public static var plainText: UTType { declared("public.plain-text") }
+    public static var tabSeparatedText: UTType { declared("public.tab-separated-values-text") }
+    public static var rtf: UTType { declared("public.rtf") }
+    public static var json: UTType { declared("public.json") }
+    public static var yaml: UTType { declared("public.yaml") }
+    public static var propertyList: UTType { declared("com.apple.property-list") }
+    public static var swiftSource: UTType { declared("public.swift-source") }
+    public static var javaScript: UTType { declared("com.netscape.javascript-source") }
+    public static var shellScript: UTType { declared("public.shell-script") }
+    public static var perlScript: UTType { declared("public.perl-script") }
+    public static var pythonScript: UTType { declared("public.python-script") }
+    public static var rubyScript: UTType { declared("public.ruby-script") }
+    public static var phpScript: UTType { declared("public.php-script") }
+    public static var appleScript: UTType { declared("com.apple.applescript.text") }
+    public static var osaScript: UTType { declared("com.apple.applescript.script") }
+    public static var osaScriptBundle: UTType { declared("com.apple.applescript.script-bundle") }
+    public static var svg: UTType { declared("public.svg-image") }
+    public static var mpeg2TransportStream: UTType { declared("public.mpeg-2-transport-stream") }
+}
+
+extension URLResourceValues {
+    public var contentType: UTType? {
+        if let type = allValues[.contentTypeKey] as? UTType { return type }
+        guard let identifier = allValues[.typeIdentifierKey] as? String else { return nil }
+        return UTType(identifier)
+    }
+}
+
+extension URL {
+    public func appendingPathExtension(for contentType: UTType) -> URL {
+        guard let suffix = contentType.preferredFilenameExtension else { return self }
+        return appendingPathExtension(suffix)
+    }
+
+    public func appendingPathComponent(_ pathComponent: String, conformingTo contentType: UTType) -> URL {
+        let result = appendingPathComponent(pathComponent, isDirectory: contentType.conforms(to: .directory))
+        return result.pathExtension.isEmpty ? result.appendingPathExtension(for: contentType) : result
+    }
 }
 
 extension NSItemProvider {

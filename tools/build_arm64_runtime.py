@@ -14,7 +14,9 @@ from pathlib import Path
 from build_curl import prepare_curl_inputs
 from build_frameworks import PRIVATE_FRAMEWORKS
 from build_guest import build_cached_object, configure_cxx_headers, guest_compiler_identity
-from build_guest import prepare_expat
+from build_guest import prepare_expat, stage_readpassphrase
+from build_guest_veclib import compile_veclib
+from build_sysvipc import prepare_sysvipc, SYSVIPC_INSTALL_NAME, SYSVIPC_LINK_OPTIONS
 from fetch_sources import apply_patches
 from guest_versions import ARM64_DEPLOYMENT_TARGET, SDK_VERSION
 from prepare_dispatch import prepare_dispatch
@@ -37,12 +39,12 @@ ARM64_FRAMEWORK_ROOTS = (
     "Cocoa",              # pulls AppKit + CoreData
     "GSS", "JavaScriptCore", "LDAP",
     "Carbon",             # Breakpad's breakpadUtilities.dylib
-    "ApplicationServices",
+    "ApplicationServices", "ExceptionHandling", "Kerberos", "NetFS", "Network",
     "AudioToolbox", "AudioUnit", "CoreAudio",
-    "CoreMedia", "MediaPlayer", "MediaToolbox", "AVFoundation", "AVKit", "AddressBook", "OpenDirectory", "Security",
+    "CoreMedia", "MediaPlayer", "MediaToolbox", "VideoDecodeAcceleration", "AVFoundation", "AVKit", "AddressBook", "OpenDirectory", "Security",
     "SystemConfiguration", "CoreImage", "ServiceManagement", "LocalAuthentication", "CoreBluetooth", "IOBluetooth", "CoreMIDI", "MediaAccessibility", "SecurityInterface", "ForceFeedback", "CryptoTokenKit",
     "CoreLocation", "CoreWLAN", "ImageCaptureCore", "AuthenticationServices", "SafariServices", "Vision",
-    "ScriptingBridge", "IOKit", "WebKit", "GameController", "AGL", "UserNotifications",
+    "ScriptingBridge", "IOKit", "WebKit", "GameController", "AGL", "UserNotifications", "FinderSync",
     "GLKit", "GLUT", "MetalKit", "MetalPerformanceShaders", "MetalPerformanceShadersGraph", "MetalFX",
     "Quartz", "CoreTelephony", "Accelerate", "StoreKit",
     "DeviceCheck", "Speech", "OSLog", "ScreenCaptureKit", "BackgroundAssets",
@@ -80,7 +82,7 @@ def frameworks_for(roots):
 
 def build_arm64_frameworks(*, root, runtime, objects, link, compile_sources, system,
                            objc, dispatch, blocks, icu_source, zlib_source, libxml2_source,
-                           cxx_headers, lcms_source, framework_tables, extra_libraries, host_stub, mbedtls_source, log, bootstrap=None):
+                           cxx_headers, lcms_source, framework_tables, extra_libraries, host_stub, mbedtls_source, log, bootstrap=None, stage_coredata=False, swift_network=False):
     """Compile and strictly link the AppKit/Cocoa framework closure for ARM64.
 
     The sources, the SDK headers and the link layout are the x86_64 build's:
@@ -107,6 +109,8 @@ def build_arm64_frameworks(*, root, runtime, objects, link, compile_sources, sys
         link(install_name, output, arguments)
 
     names = frameworks_for(ARM64_FRAMEWORK_ROOTS)
+    if swift_network:
+        names.remove("Network")
     log(f"ARM64 framework closure: {len(names)} images -> {', '.join(names)}")
     built = build_images(
         root=root, runtime=runtime, objects=objects,
@@ -124,7 +128,7 @@ def build_arm64_frameworks(*, root, runtime, objects, link, compile_sources, sys
         framework_tables=framework_tables,
         text_include=root / "src/text",
         metal_include=root / "experimental/metal/include",
-        bootstrap=bootstrap, log=log)
+        bootstrap=bootstrap, stage_coredata=stage_coredata, log=log)
     log(f"ARM64 framework build complete: {len(built)} images")
     return dict(built)
 
@@ -143,7 +147,11 @@ def main():
                      "libxml2-source", "curl-source", "expat-source"):
         parser.add_argument("--" + argument, type=Path, required=True)
     parser.add_argument("--stage-swift-frameworks", action="store_true")
+    parser.add_argument("--stage-coredata", action="store_true")
+    parser.add_argument("--swift-network", action="store_true")
     args = parser.parse_args()
+    if args.stage_coredata and not args.stage_swift_frameworks:
+        parser.error("--stage-coredata requires --stage-swift-frameworks")
     args.objects.mkdir(parents=True, exist_ok=True)
     hashes = {}
     compiler_identity = guest_compiler_identity(str(args.clang), hashes)
@@ -159,12 +167,14 @@ def main():
     sources = [
         args.root / "src/arm64/guest_libsystem.c",
         args.root / "src/arm64/guest_accounts.c",
+        args.root / "src/system/group_enum.c",
         args.root / "src/arm64/guest_calendar.c",
         args.root / "src/arm64/guest_directory.c",
         args.root / "src/arm64/guest_filesystem.c",
         args.root / "src/system/realpath_extended.c",
         args.root / "src/arm64/guest_xml.c",
         args.root / "src/arm64/guest_malloc.c",
+        args.root / "src/system/purgeable_malloc.c",
         args.root / "src/arm64/guest_mach.c",
         args.root / "src/arm64/guest_mach_bootstrap.c",
         args.root / "src/arm64/guest_locale.c",
@@ -173,15 +183,19 @@ def main():
         args.root / "src/arm64/guest_sysctl.c",
         args.root / "src/system/sysctl.c",
         args.root / "src/system/fortify.c",
+        args.root / "src/system/fmtcheck.c",
         args.root / "src/system/stdlib_numeric.c",
         args.root / "src/system/random48.c",
         args.root / "src/system/dirname.c",
         args.root / "src/system/runes.c",
         args.root / "src/system/locale_queries.c",
         args.root / "src/system/multibyte.c",
+        args.root / "src/system/wide_lines.c",
+        args.root / "src/system/wide_printf.c",
         args.root / "src/system/spawn.c",
         args.root / "src/system/qos.c",
         args.root / "src/system/mach_semaphore.c",
+        args.root / "src/system/mach_thread_control.c",
         args.root / "src/system/mig.c",
         args.root / "src/system/ndr.c",
         args.root / "src/system/host_exception.c",
@@ -190,11 +204,20 @@ def main():
         args.root / "src/system/thread_switch.c",
         args.root / "src/system/guest_identity.c",
         args.root / "src/arm64/guest_lines.c",
+        args.root / "src/system/fgetln.c",
+        args.root / "src/system/exec_list.c",
         args.root / "src/arm64/guest_workspace.c",
+        args.root / "src/system/mounts.c",
+        args.root / "src/system/dnssd.c",
+        args.root / "src/system/dnssd_nat.c",
         args.root / "src/arm64/guest_arch.c",
         args.root / "src/arm64/guest_sockets.c",
+        args.root / "src/system/socket_connections.c",
+        args.root / "src/system/host_errors.c",
         args.root / "src/arm64/guest_entry.S",
         args.root / "src/arm64/guest_jump.S",
+        args.root / "src/arm64/guest_context.c",
+        args.root / "src/arm64/guest_context.S",
         args.root / "src/system/setjmp.c",
         args.root / "src/arm64/guest_pthread.c",
         # guest_stdio.cpp is compiled with the llvm-libc stdio group below,
@@ -202,6 +225,9 @@ def main():
         # compile it without that include path.
         args.root / "src/system/aligned_alloc.c",
         args.root / "src/system/arc4random.c",
+        args.root / "src/system/random.c",
+        args.root / "src/system/uuid.c",
+        args.root / "src/system/membership.c",
         args.root / "src/system/catalog.c",
         args.root / "src/system/clocks.c",
         args.root / "src/system/common_digest.c",
@@ -215,6 +241,17 @@ def main():
         args.root / "src/system/err.c",
         args.root / "src/system/fcntl.c",
         args.root / "src/system/file_attributes.c",
+        args.root / "src/system/file_security.c",
+        args.root / "src/system/acl.c",
+        args.root / "src/system/file_flags.c",
+        args.root / "src/system/file_times.c",
+        args.root / "src/system/file_transfer.c",
+        args.root / "src/system/fts.c",
+        args.root / "src/system/posix_memory.c",
+        args.root / "src/system/legacy_services.c",
+        args.root / "src/system/ethernet.c",
+        args.root / "src/system/process_services.c",
+        args.root / "src/system/xattr.c",
         args.root / "src/system/kdebug.c",
         args.root / "src/system/kqueue.c",
         args.root / "src/system/syslog.c",
@@ -224,12 +261,14 @@ def main():
         args.root / "src/system/osatomic.c",
         args.root / "src/system/pthread_attr.c",
         args.root / "src/system/pthread_sync.c",
+        args.root / "src/system/glob.c",
         args.root / "src/system/raise.c",
         args.root / "src/system/removefile.c",
         args.root / "src/system/searchfs.c",
         args.root / "src/system/semaphore.c",
         args.root / "src/system/signals.c",
         args.root / "src/system/strings.c",
+        args.root / "src/system/word_compat.c",
         args.root / "src/system/temp_paths.c",
         args.root / "src/system/thermal.c",
         args.root / "src/system/unfair_lock.c",
@@ -269,7 +308,7 @@ def main():
     # mine_host_<name> imports need redirecting to the typed ARM handlers. One
     # generated force-included header does it; the tbd below exports every
     # aliased name so a missing Cpu::hostCall entry fails at load, not silently.
-    appkit_names = ("runes.c", "locale_queries.c", "multibyte.c", "spawn.c", "qos.c", "syslog.c", "catalog.c", "commoncrypto.c", "crypto_digest.c", "mach_semaphore.c", "windows.c", "ui_gpu.c", "fonts.c", "font_data.c", "opengl.c", "sound.c",
+    appkit_names = ("group_enum.c", "file_transfer.c", "posix_memory.c", "process_services.c", "runes.c", "locale_queries.c", "multibyte.c", "spawn.c", "qos.c", "syslog.c", "catalog.c", "commoncrypto.c", "crypto_digest.c", "mach_semaphore.c", "windows.c", "ui_gpu.c", "fonts.c", "font_data.c", "opengl.c", "sound.c",
                     "status.c", "pdf.c", "office.c", "pasteboard.c", "displays.c", "app_discovery.c",
                     "decode.c", "encode.c", "capture.c", "iokit.c", "power.c", "network_state.c", "kqueue.c", "web.c", "local_auth.c", "bluetooth.c", "midi.c", "force_feedback.c", "token_watcher.c", "spelling.c", "gamepad.c", "terminal.c", "sandbox.c")
     appkit_sources = {args.root / "src/system" / name for name in appkit_names}
@@ -287,15 +326,15 @@ def main():
         "#define mine_host_kernel_uname mine_host_arm64_kernel_uname\n"
         + "".join(f"#define {name} mine_host_arm64_{name[len('mine_host_'):]}\n"
                   for name in appkit_host_symbols))
-    iconv_source = args.root / "src/arm64/guest_iconv.c"
     # guest_stdio.cpp is compiled with the llvm-libc stdio group rather than in
     # `sources`, but it still declares mine_host_arm64_stdio_* imports, so the
     # symbol scan has to see it or the tbd would not export its handlers.
     stdio_guest_source = args.root / "src/arm64/guest_stdio.cpp"
     symbols = sorted(set(re.findall(r"\b_?(mine_host_arm64_\w+)",
                                     "\n".join(p.read_text() for p in
-                                              [*sources, stdio_guest_source, iconv_source]))))
+                                              [*sources, stdio_guest_source]))))
     symbols += ["mine_host_arm64_identity", "mine_host_arm64_current_kinfo", "mine_host_arm64_kernel_uname",
+                "mine_host_arm64_xattr",
                 "mine_host_arm64_layout_solve", "mine_host_arm64_layout_equations"]
     # Every shared mine_host_<name> the AppKit sources reach becomes
     # mine_host_arm64_<name> through the generated alias header, so each one
@@ -386,6 +425,7 @@ def main():
                 "mine_host_arm64_web_frame_receive", "mine_host_arm64_web_frame_retain",
                 "mine_host_arm64_web_frame_release", "mine_host_arm64_web_frame_draw"]
     symbols += ["mine_host_arm64_dispatch_" + name for name in DISPATCH_HOST_CALLS]
+    symbols.append("mine_host_arm64_thread_slots")
     host = args.objects / "libArmHost.tbd"
     host.write_text(
         "--- !tapi-tbd-v3\narchs: [ arm64 ]\nplatform: macosx\n"
@@ -480,6 +520,8 @@ def main():
     system_objects += compile_sources([args.root / "src/arm64/guest_stdio.cpp",
                                        *(args.libc_source / name for name in stdio_sources)],
                                       prefix="stdio-", llvm_stdio=True)
+    system_objects += compile_sources([args.root / "src/arm64/guest_sort.cpp"],
+                                      ["-fblocks"], prefix="stdio-", llvm_stdio=True)
     scan_stage = args.objects / "libc-scan-source"
     libc = next(entry for entry in sources_lock["components"] if entry["name"] == "llvm-libc-common-utilities")
     staged_files = set(scan_sources)
@@ -492,15 +534,39 @@ def main():
     system_objects += compile_sources([scan_stage / name for name in scan_sources], prefix="scan-",
                                       llvm_stdio=True, header_flags=["-I", scan_stage])
     system_objects += compile_sources([args.apple_libc_source / "gen/errlst.c"])
+    passphrase = stage_readpassphrase(args.apple_libc_source, args.objects / 'apple-readpassphrase.c')
+    system_objects += compile_sources([passphrase])
     bsd_compat = args.root / "src/runtime/bsd"
+    system_objects += compile_sources(
+        [args.apple_libc_source / "gen/FreeBSD/fmtcheck.c"],
+        ["-I", bsd_compat, "-include", bsd_compat / "bsd_compat.h"],
+        prefix="system-bsd-")
     system_objects += compile_sources(
         [args.apple_libc_source / "stdlib/FreeBSD" / name
          for name in ("getopt.c", "getopt_long.c")],
         ["-std=gnu17", "-I", bsd_compat, "-include", bsd_compat / "bsd_compat.h"],
         prefix="system-getopt-")
-    tree_sources = recipe("apple-libc-errors")["arm64_tree_sources"]
+    system_objects += compile_sources(
+        [args.apple_libc_source / "stdlib/FreeBSD/random.c"],
+        ["-std=gnu17", "-I", bsd_compat, "-include", bsd_compat / "bsd_compat.h",
+         *(f"-D{name}=mine_bsd_{name}" for name in ("random", "srandom", "srandomdev", "initstate", "setstate"))],
+        prefix="system-bsd-")
+    apple_libc = recipe("apple-libc-errors")
+    tree_walk_source = "gen/nftw.c"
+    system_objects += compile_sources([args.apple_libc_source / tree_walk_source],
+                                      apple_libc["source_flags"][tree_walk_source])
+    system_objects += compile_sources(
+        [args.apple_libc_source / source for source in apple_libc["network_sources"]],
+        ["-I", bsd_compat, "-I", args.apple_libc_source / "fbsdcompat", "-include", bsd_compat / "bsd_compat.h"],
+        prefix="system-bsd-")
+    tree_sources = apple_libc["arm64_tree_sources"]
     system_objects += compile_sources([args.apple_libc_source / source for source in tree_sources],
                                       ["-std=gnu17", "-include", args.root / "src/runtime/bsd/bsd_compat.h"])
+    system_objects += compile_sources(
+        [args.apple_libc_source / apple_libc["string_hash_source"]],
+        [*apple_libc["string_hash_flags"], "-I", args.apple_libc_source / "include",
+         "-include", bsd_compat / "bsd_compat.h"],
+        prefix="system-")
     math = recipe("openlibm")
     math_flags = [*math["flags"], "-DOPENLIBM_USE_HOST_FENV_H"]
     for directory in ("include", "src"):
@@ -510,13 +576,14 @@ def main():
                                     {"src/s_frexpl.c", "src/s_atanl.c", "src/s_sinl.c", "src/s_cosl.c"}],
                                    math_flags, prefix="math-")
     math_objects += compile_sources([args.root / "src/runtime/math" / name for name in
-                                     ("darwin_fenv_arm64.c", "darwin_exp10.c")],
+                                     ("darwin_fenv_arm64.c", "darwin_exp10.c", "darwin_long_double.c")],
                                     [flag for flag in math_flags if flag != "-fvisibility=hidden"], prefix="math-")
     x86_exports = {"_FE_DFL_DISABLE_SSE_DENORMS_ENV", "_simd_exp2_f4", "_simd_log2_f4", "_simd_log_f4",
                    "_simd_pow_f4", "_simd_orient_vf2"}
     math_exports = [name for name in math["exports"] if name not in x86_exports and
                     not name.startswith(("__invert_", "matrix_identity_"))]
-    math_exports += ["_FE_DFL_DISABLE_DENORMS_ENV", "scalbnl", "__cospi"]
+    math_exports += ["_FE_DFL_DISABLE_DENORMS_ENV", "scalbnl", "__cospi", "__fpclassifyd",
+                     "__fpclassifyf", "__isfinited", "ilogbf", "scalbnf"]
     math_name = math["install_name"]
     math_aliases = {**math["aliases"], "powl": "pow", "floorl": "floor",
                     "frexpl": "frexp", "scalbnl": "scalbn", "fmodl": "fmod",
@@ -528,7 +595,7 @@ def main():
     system_inputs = [host, "-reexport_library", math_image]
     # Modern ARM64 binaries use unsuffixed inode-64 entry points. The shared
     # SDK also emits the explicit $INODE64 spelling used by existing callers.
-    for name in ("__opendir2", "fdopendir", "fstat", "fstatat", "statfs", "fstatfs", "getmntinfo",
+    for name in ("__opendir2", "fdopendir", "fstat", "fstatat", "statfs", "fstatfs", "getfsstat", "getmntinfo",
                  "lstat", "opendir", "readdir", "readdir_r", "rewinddir", "stat"):
         system_inputs += ["-alias", "_" + name + "$INODE64", "_" + name]
     for name in ("fopen", "fdopen"):
@@ -586,8 +653,7 @@ def main():
     abi_image = link(abi["install_name"], args.runtime / abi["install_name"].lstrip("/"),
                      [*abi_objects, *crash, system])
     cxx = recipe("libcxx")
-    cxx_sources = [args.libcxx_source / name for name in cxx["sources"]
-                   if not name.startswith("src/filesystem/") and name != "src/fstream.cpp"]
+    cxx_sources = [args.libcxx_source / name for name in cxx["sources"]]
     cxx_objects = compile_sources([*cxx_sources, args.root / "src/runtime/cxx/type_descriptor.cpp",
                                   args.root / "src/runtime/cxx/wstring.cpp"],
                                   [*cxx["flags"], "-I", args.libc_source],
@@ -635,9 +701,11 @@ def main():
     objc_sources.extend(objc["mine_sources"])
     ordinary = [name for name in objc_sources if not name.endswith(".s") and
                 name not in objc["exception_sources"]]
-    objcxx = [*objc_flags, *objc["objcxx_flags"], "-fno-asynchronous-unwind-tables"]
+    objcxx = [*objc_flags, *objc["objcxx_flags"], "-DMINE_ARM64_HOST_THREAD_SLOTS=1",
+              "-fno-asynchronous-unwind-tables"]
     objc_objects = compile_sources([objc_source / name for name in objc_sources if name.endswith(".s")],
                                   [*objc_flags, "-x", "assembler-with-cpp"], prefix="objc-")
+    objc_objects += compile_sources([args.root / "src/runtime/objc/block_callbacks_arm64.S"], prefix="objc-")
     objc_objects += compile_sources([args.root / name if name in objc["mine_sources"] else objc_source / name
                                     for name in ordinary], [*objcxx, "-fno-exceptions"],
                                    prefix="objc-", header_flags=cxx_headers)
@@ -646,7 +714,7 @@ def main():
     objc_image = link(objc["install_name"], args.runtime / objc["install_name"].lstrip("/"),
                       ["-no_adhoc_codesign",
                        "-unexported_symbols_list", objc_source / "unexported_symbols",
-                       *objc_objects, *crash, system, cxx_image, abi_image, dispatch_bootstrap])
+                       *objc_objects, *crash, system, cxx_image, abi_image, dispatch_bootstrap, host])
     rewrite_initializer_sections(objc_image)
     for name, image in (("libc++.dylib", cxx_image), ("libobjc.dylib", objc_image)):
         alias_path = args.runtime / "usr/lib" / name
@@ -674,9 +742,14 @@ def main():
     trace_image = link("/usr/lib/system/libsystem_trace.dylib",
                        args.runtime / "usr/lib/system/libsystem_trace.dylib",
                        [*trace_objects, system, objc_image, dispatch_image, blocks_image, unwind_image])
+    sysvipc_objects = compile_sources([prepare_sysvipc(args.root, args.objects),
+                                      args.root / "src/runtime/sysvipc/darwin.c"], prefix="sysvipc-")
+    sysvipc_image = link(SYSVIPC_INSTALL_NAME, args.runtime / SYSVIPC_INSTALL_NAME.lstrip("/"),
+                         [*SYSVIPC_LINK_OPTIONS, *sysvipc_objects, system])
     system = link(LIBSYSTEM, system_path, [*system_inputs, "-reexport_library", dispatch_image,
                                            "-reexport_library", xpc_image,
-                                           "-reexport_library", trace_image])
+                                           "-reexport_library", trace_image,
+                                           "-reexport_library", sysvipc_image])
     # Match the x86 runtime's umbrella alias. dnsinfo clients (including
     # Chromium) explicitly dlopen this public name with RTLD_NOLOAD.
     system_alias = system_path.with_name("libSystem.dylib")
@@ -689,9 +762,6 @@ def main():
                                          prefix="trampoline-")
     link(trampolines["install_name"], args.runtime / trampolines["install_name"].lstrip("/"),
          trampoline_objects)
-    link(ICONV, args.runtime / ICONV.lstrip("/"),
-         ["-compatibility_version", "7.0", "-current_version", "7.0",
-          *compile_sources([iconv_source]), host])
     sandbox_name="/usr/lib/libsandbox.1.dylib"
     link(sandbox_name,args.runtime/sandbox_name.lstrip("/"),["-compatibility_version","1","-current_version","1","-reexport_library",system])
     for name, source, dependencies in (
@@ -736,7 +806,8 @@ def main():
                               *compression_objects, *lzfse_objects, zlib_image, system])
     icu = recipe("icu")
     icu_source = args.icu_source / icu["source_subdirectory"]
-    icu_headers = ["-I", icu_source / "common", "-I", icu_source / "i18n"]
+    icu_headers = ["-iquote", icu_source / "common", "-iquote", icu_source / "i18n",
+                   "-I", icu_source / "common", "-I", icu_source / "i18n"]
     icu_objects = []
     for family in ("common", "i18n"):
         for extension, language in ((".c", "c_flags"), (".cpp", "cxx_flags")):
@@ -753,7 +824,11 @@ def main():
                                  f'.incbin {json.dumps(str(args.icu_data), ensure_ascii=False)}\n')
     icu_objects += compile_sources([icu_data_assembly], extra_inputs=[args.icu_data])
     icu_name = icu["install_name"]
-    link(icu_name, args.runtime / icu_name.lstrip("/"), [*icu_objects, system, cxx_image])
+    icu_image = link(icu_name, args.runtime / icu_name.lstrip("/"), [*icu_objects, system, cxx_image])
+    iconv_image = link(ICONV, args.runtime / ICONV.lstrip("/"),
+         ["-compatibility_version", "7.0", "-current_version", "7.0",
+          *compile_sources([args.root / "src/runtime/iconv/iconv.c"], icu_headers, prefix="iconv-"),
+          icu_image, system])
 
     xml = recipe("libxml2-guest")
     xml_component = next(entry for entry in sources_lock["components"] if entry["name"] == "libxml2")
@@ -765,7 +840,7 @@ def main():
     xml_name = xml["install_name"]
     link(xml_name, args.runtime / xml_name.lstrip("/"),
          ["-compatibility_version", xml["compatibility_version"], "-current_version", xml["current_version"],
-          *xml_objects, zlib_image, args.runtime / ICONV.lstrip("/"), system])
+          *xml_objects, zlib_image, iconv_image, system])
     expat_component = next(entry for entry in sources_lock["components"] if entry["name"] == "expat")
     expat_config = args.objects / "expat-config"
     expat = prepare_expat(args.root, args.expat_source, expat_component, expat_config)
@@ -852,7 +927,11 @@ def main():
                          args.runtime / "usr/lib/system/libsystem_blocks.dylib",
                          args.runtime / "usr/lib/system/libdispatch.dylib"],
         host_stub=host, mbedtls_source=args.mbedtls_source, log=lambda message: print(message, flush=True),
-        bootstrap=args.objects / "guest-bootstrap" if args.stage_swift_frameworks else None)
+        bootstrap=args.objects / "guest-bootstrap" if args.stage_swift_frameworks else None,
+        stage_coredata=args.stage_coredata,
+        swift_network=args.swift_network)
+
+    compile_veclib(args.root, args.runtime, args.objects.parent / "veclib-arm64", args.clang, args.linker)
 
     # Runtime tools share their implementation with x86_64 and link only the
     # matching ARM images. The shell router discovers installed Mach-O tools.

@@ -92,7 +92,9 @@ inline std::string binary_bundle_string(const std::string &file, std::string_vie
     return {};
 }
 // Shared by the CLI and platform registrations, including binary metadata.
-inline fs::path application(const fs::path &input, std::string *minimum_os = nullptr) {
+inline fs::path application(const fs::path &input, std::string *minimum_os = nullptr,
+                            std::string *display_name = nullptr, std::string *identifier = nullptr,
+                            std::string *icon = nullptr) {
     if (!fs::is_directory(input))
         return input;
     auto plist = input / "Contents/Info.plist";
@@ -112,7 +114,16 @@ inline fs::path application(const fs::path &input, std::string *minimum_os = nul
     };
     std::string name = field("CFBundleExecutable");
     if (minimum_os) *minimum_os = field("LSMinimumSystemVersion");
-    if (name.empty() || name == "." || name == ".." || name.find('/') != name.npos ||
+    if (display_name) {
+        *display_name = field("CFBundleDisplayName");
+        if (display_name->empty()) *display_name = field("CFBundleName");
+    }
+    if (identifier) *identifier = field("CFBundleIdentifier");
+    if (icon) {
+        *icon = field("CFBundleIconFile");
+        if (icon->empty()) *icon = field("CFBundleIconName");
+    }
+    if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\") != name.npos ||
         name.find('&') != name.npos)
         throw Error("bundle_metadata", "unsupported executable name", "input");
     auto base = fs::canonical(input / "Contents/MacOS");

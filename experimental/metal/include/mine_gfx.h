@@ -224,11 +224,7 @@ int mine_gfx_compute_mipmaps(mine_gfx_command *,mine_gfx_target *,char *,size_t)
  * Only explicit finish/readback calls wait for GPU completion. Device/command
  * destruction is nonblocking wrt GPU; internal completion polling retires held
  * resources after their fence. No app/guest callbacks run on the polling thread. */
-typedef struct mine_gfx_adapter {
-    uint8_t uuid[16];
-    uint64_t registry_id;
-    uint32_t vendor, low_power;
-} mine_gfx_adapter;
+#include "mine_gfx_adapter.h"
 /* Sets count to the number available and fills the first capacity entries. */
 int mine_gfx_device_list(uint32_t vendor, mine_gfx_adapter *, size_t capacity, size_t *count, char *, size_t);
 typedef struct mine_gfx_pci_info {

@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #import <CoreServices/CoreServices.h>
-#include <IOKit/IOReturn.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <dispatch/dispatch.h>
-#include <mine/power_abi.h>
 #include <pthread.h>
 #include <time.h>
 
@@ -23,7 +22,7 @@ static void endIdleActivity(void *context) {
     pthread_mutex_lock(&idleLock);
     uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (idleAssertion && now>=idleUntil) {
-        if (!mine_power_release(idleAssertion)) idleAssertion=0;
+        if (!IOPMAssertionRelease(idleAssertion)) idleAssertion=0;
         else dispatch_source_set_timer(idleTimer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),
                                        DISPATCH_TIME_FOREVER,NSEC_PER_SEC/10);
     }
@@ -35,8 +34,8 @@ OSErr UpdateSystemActivity(uint8_t kind) {
     int32_t result=0;
     if (kind==UsrActivity) {
         uint32_t assertion=0;
-        result=mine_power_activity("System Activity",0,&assertion);
-        if (!result) result=mine_power_release(assertion);
+        result=IOPMAssertionDeclareUserActivity(CFSTR("System Activity"),kIOPMUserActiveLocal,&assertion);
+        if (!result) result=IOPMAssertionRelease(assertion);
     } else {
         pthread_mutex_lock(&idleLock);
         if (!idleTimer) {
@@ -49,7 +48,8 @@ OSErr UpdateSystemActivity(uint8_t kind) {
         }
         if (!idleTimer) result=kIOReturnNoMemory;
         else {
-            if (!idleAssertion) result=mine_power_create(MINE_POWER_IDLE,255,"System Activity",&idleAssertion);
+            if (!idleAssertion) result=IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep,
+                kIOPMAssertionLevelOn,CFSTR("System Activity"),&idleAssertion);
             if (!result) {
                 idleUntil=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)+idleGrace;
                 dispatch_source_set_timer(idleTimer,dispatch_time(DISPATCH_TIME_NOW,idleGrace),

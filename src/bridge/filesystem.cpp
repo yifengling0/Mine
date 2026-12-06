@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
+#include "directory_abi.hpp"
+#include "file_control.hpp"
 #include "../../sdk/include/mine/file_abi.h"
 #include "../../sdk/include/mine/file_security.h"
+#include "../../sdk/include/mine/acl_wire.h"
 #include "../../sdk/include/copyfile.h"
 #include "../../sdk/include/sys/clonefile.h"
 #include "../../sdk/include/sys/attr.h"
@@ -8,6 +11,8 @@
 #include "../launcher/native_arena.h"
 #include "allocation.hpp"
 #include "filesystem.hpp"
+#include "file_abi.hpp"
+#include "file_attribute_bridge.hpp"
 #include "file_reference.hpp"
 #include "sockets.hpp"
 #include "namespace_path.hpp"
@@ -79,11 +84,7 @@ int directory_fd(int fd) {
 // Linux cannot change statx's kernel birth time. Keep Mine's explicitly set
 // Darwin creation time on the inode, shared by every stat/attribute reader and
 // by metadata copying. This private record never appears in Darwin xattrs.
-constexpr char birth_attribute[] = "user.org.mine.birth-time.v1";
-constexpr char birth_logical_attribute[] = "org.mine.birth-time.v1";
-constexpr std::array<char,8> birth_magic{'M','I','N','E','B','T','0','1'};
-struct StoredBirth { std::array<char,8> magic; mine_file_time value; uint64_t reserved; };
-static_assert(sizeof(StoredBirth) == 32);
+constexpr auto &birth_attribute = mine_birth_native_attribute;
 std::atomic<uint64_t> birth_generation{1};
 struct BirthKey {
     uint64_t inode, generation;
@@ -94,10 +95,6 @@ struct BirthKey {
 };
 struct BirthCache { BirthKey key{}; mine_file_time value{}; bool valid=false, present=false; };
 thread_local std::array<BirthCache,64> birth_cache;
-bool valid_birth(const StoredBirth &record) {
-    return record.magic == birth_magic && !record.reserved &&
-           record.value.nanoseconds >= 0 && record.value.nanoseconds < 1000000000;
-}
 ssize_t birth_query(int fd,const char *path,bool nofollow,StoredBirth &record) {
     if(mine_native_bridge_fast_enabled()) {
         const long number=fd>=0?SYS_fgetxattr:nofollow?SYS_lgetxattr:SYS_getxattr;
@@ -150,7 +147,7 @@ void apply_birth(int fd,const char *path,int flags,struct statx &status) {
     errno=saved;
 }
 int write_birth_fd(int fd,const mine_file_time &value) {
-    const StoredBirth record{birth_magic,value,0};
+    const StoredBirth record{mine_birth_magic,value,0};
     if(::fsetxattr(fd,birth_attribute,&record,sizeof(record),0))return -1;
     birth_generation.fetch_add(1,std::memory_order_relaxed);
     return 0;
@@ -182,56 +179,6 @@ int host_chown(const char *path, uint32_t uid, uint32_t gid) {
     return checked(::chown(name.get(), uid, gid));
 }
 int host_fchown(int fd,uint32_t uid,uint32_t gid){return checked(::fchown(fd,uid,gid));}
-bool device_name(uint32_t major, uint32_t minor, int32_t &name) {
-    // Linux NVMe commonly uses major 259; Darwin has only eight major bits.
-    // Device identities are Mine-owned names, stable and unique in this process.
-    if (!major && !minor) {
-        name = 0;
-        return true;
-    }
-    static std::mutex mutex;
-    static std::unordered_map<uint64_t, int32_t> names;
-    try {
-        std::lock_guard lock(mutex);
-        uint64_t key = (uint64_t(major) << 32) | minor;
-        auto found = names.find(key);
-        if (found != names.end()) {
-            name = found->second;
-            return true;
-        }
-        if (names.size() >= INT32_MAX) {
-            fail(EOVERFLOW);
-            return false;
-        }
-        name = static_cast<int32_t>(names.size() + 1);
-        names.emplace(key, name);
-        return true;
-    } catch (const std::bad_alloc &) {
-        fail(ENOMEM);
-        return false;
-    }
-}
-constexpr int guest_bits[] = {4,     8,     0x40,    0x80,     0x100,    0x200,
-                              0x400, 0x800, 0x20000, 0x100000, 0x400000, 0x1000000};
-constexpr int native_bits[] = {O_NONBLOCK, O_APPEND, O_ASYNC,  O_SYNC,      O_NOFOLLOW, O_CREAT,
-                               O_TRUNC,    O_EXCL,   O_NOCTTY, O_DIRECTORY, O_DSYNC,    O_CLOEXEC};
-}
-int native_open_flags(int flags) {
-    // Event-only descriptors carry file identity and metadata, not data I/O.
-    if(flags & 0x8000) {
-        constexpr int allowed=0x8000|0x1000000|0x100000;
-        if(flags & ~allowed)return -1;
-        return O_PATH|((flags & 0x1000000)?O_CLOEXEC:0)|((flags & 0x100000)?O_DIRECTORY:0);
-    }
-    int allowed = 3 | 0x10 | 0x20, native = flags & 3;
-    for (size_t i = 0; i < sizeof(guest_bits) / sizeof(*guest_bits); ++i) {
-        allowed |= guest_bits[i];
-        if (flags & guest_bits[i])
-            native |= native_bits[i];
-    }
-    if ((flags & ~allowed) || (flags & 3) == 3 || (flags & 0x30) == 0x30)
-        return -1;
-    return native;
 }
 namespace {
 int open_flags(int flags) {
@@ -248,104 +195,43 @@ int host_openat(int fd, const char *path, int flags, unsigned mode) {
         native, mode, 0, 0));
     if (result == -1 && errno == ENOENT && (native & O_ACCMODE) == O_RDONLY &&
         !(native & (O_CREAT | O_TRUNC | O_APPEND))) {
-        auto resource = readonly_font_resource(path);
+        auto resource = readonly_bundle_resource(name.get());
+        if (resource.empty()) resource = readonly_font_resource(path);
+        errno = ENOENT;
         if (!resource.empty())
             result = int(filesystem_syscall(SYS_openat, directory_fd(fd),
                 reinterpret_cast<long>(resource.c_str()), native, mode, 0, 0));
     }
-    if (result == -1)
-        return fail();
-    if (flags & 0x30) {
-        int lock = (flags & 0x20) ? LOCK_EX : LOCK_SH;
-        if (flags & 4)
-            lock |= LOCK_NB;
-        if (::flock(result, lock)) {
-            int error = errno;
-            ::close(result);
-            return fail(error);
-        }
-    }
-    return result;
+    return checked(native_open_lock(result, flags));
 }
 int host_file_flock(int fd,int operation) {
     if(operation & ~(LOCK_SH|LOCK_EX|LOCK_NB|LOCK_UN))return fail(EINVAL);
     return checked(int(filesystem_syscall(SYS_flock, fd, operation, 0, 0, 0, 0)));
 }
+struct FileControlOperations {
+    static auto call(long number, long a, long b, long c, long d, long e, long f) {
+        return filesystem_syscall(number, a, b, c, d, e, f);
+    }
+    static int duplicate(int fd, int command, int minimum) {
+        return socket_aware_fcntl_dup(fd, command, minimum);
+    }
+    static int checked(int result) { return mine::checked(result); }
+    static int fail(int error = errno) { return mine::fail(error); }
+    static int openFlags(int flags) { return open_flags(flags); }
+    static ssize_t readLink(const char *name, char *out, size_t size) { return filesystem_readlink(name, out, size); }
+    static int stat(int fd, const char *name, int flags, unsigned mask, struct statx *out) {
+        return filesystem_statx(fd, name, flags, mask, out);
+    }
+    static std::string logicalPath(const char *path) { return namespace_paths::root().logical(path); }
+    static int writePath(const std::string &path, uintptr_t output, size_t bytes) {
+        iovec local{const_cast<char *>(path.data()), bytes}, remote{reinterpret_cast<void *>(output), bytes};
+        long pid = filesystem_syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
+        return filesystem_syscall(SYS_process_vm_writev, pid, reinterpret_cast<long>(&local), 1,
+            reinterpret_cast<long>(&remote), 1, 0) == static_cast<long>(bytes) ? 0 : fail(EFAULT);
+    }
+};
 int host_fcntl(int fd, int command, uintptr_t argument) {
-    switch (command) {
-    case 0:
-        return checked(socket_aware_fcntl_dup(fd, F_DUPFD, static_cast<int>(argument)));
-    case 1:
-        return checked(int(filesystem_syscall(SYS_fcntl, fd, F_GETFD, 0, 0, 0, 0)));
-    case 2:
-        return checked(int(filesystem_syscall(SYS_fcntl, fd, F_SETFD, static_cast<int>(argument), 0, 0, 0)));
-    case 3: {
-        int flags = int(filesystem_syscall(SYS_fcntl, fd, F_GETFL, 0, 0, 0, 0));
-        if (flags == -1)
-            return fail();
-        int guest = flags & O_ACCMODE;
-        if(flags & O_PATH)guest|=0x8000;
-        for (size_t i = 0; i < sizeof(guest_bits) / sizeof(*guest_bits); ++i)
-            if ((flags & native_bits[i]) == native_bits[i])
-                guest |= guest_bits[i];
-        return guest;
-    }
-    case 4: {
-        int flags = open_flags(static_cast<int>(argument));
-        return flags == -1 ? -1 : checked(int(filesystem_syscall(SYS_fcntl, fd, F_SETFL, flags, 0, 0, 0)));
-    }
-    case 7:
-    case 8:
-    case 9: {
-        if(!argument)return fail(EFAULT);
-        static_assert(sizeof(mine_flock64)==24 && offsetof(mine_flock64,type)==20);
-        auto *guest=reinterpret_cast<mine_flock64 *>(argument);
-        struct flock lock{};
-        if(guest->type==1)lock.l_type=F_RDLCK;
-        else if(guest->type==2)lock.l_type=F_UNLCK;
-        else if(guest->type==3)lock.l_type=F_WRLCK;
-        else return fail(EINVAL);
-        lock.l_whence=guest->whence;lock.l_start=guest->start;
-        lock.l_len=guest->length;lock.l_pid=guest->pid;
-        int result=int(filesystem_syscall(SYS_fcntl,fd,command==7?F_GETLK:command==8?F_SETLK:F_SETLKW,
-            reinterpret_cast<long>(&lock),0,0,0));
-        if(result<0)return fail();
-        if(command==7){
-            mine_flock64 value{lock.l_start,lock.l_len,lock.l_pid,
-                static_cast<int16_t>(lock.l_type==F_RDLCK?1:lock.l_type==F_UNLCK?2:3),lock.l_whence};
-            *guest=value;
-        }
-        return result;
-    }
-    case 67:
-        return checked(socket_aware_fcntl_dup(fd, F_DUPFD_CLOEXEC, static_cast<int>(argument)));
-    case 50: {
-        if (!argument)return fail(EFAULT);
-        if (filesystem_syscall(SYS_fcntl,fd,F_GETFD,0,0,0,0)<0)return fail();
-        char link[64],native[PATH_MAX+1];
-        std::snprintf(link,sizeof(link),"/proc/self/fd/%d",fd);
-        ssize_t length=filesystem_readlink(link,native,PATH_MAX);
-        if (length<0)return fail();
-        if (length==PATH_MAX)return fail(ENAMETOOLONG);
-        native[length]=0;
-        if (native[0]!='/')return fail(EBADF);
-        struct statx descriptor{},named{};
-        if (filesystem_statx(fd,"",AT_EMPTY_PATH,STATX_INO|STATX_NLINK,&descriptor)<0)return fail();
-        if (!descriptor.stx_nlink || filesystem_statx(AT_FDCWD,native,AT_SYMLINK_NOFOLLOW,STATX_INO,&named)<0 ||
-            descriptor.stx_ino!=named.stx_ino || descriptor.stx_dev_major!=named.stx_dev_major ||
-            descriptor.stx_dev_minor!=named.stx_dev_minor)return fail(ENOENT);
-        auto path=namespace_paths::root().logical(native);
-        constexpr size_t guestPathMax=1024;
-        if (path.size()>=guestPathMax)return fail(ENAMETOOLONG);
-        const size_t bytes=path.size()+1;
-        iovec local{path.data(),bytes},remote{reinterpret_cast<void *>(argument),bytes};
-        long pid=filesystem_syscall(SYS_getpid,0,0,0,0,0,0);
-        return filesystem_syscall(SYS_process_vm_writev,pid,reinterpret_cast<long>(&local),1,
-            reinterpret_cast<long>(&remote),1,0)==static_cast<long>(bytes) ? 0 : fail(EFAULT);
-    }
-    default:
-        return fail(EINVAL);
-    }
+    return file_control(fd, command, argument, FileControlOperations{});
 }
 int host_statat(int fd, const char *path, mine_stat64 *out, int flags) {
     if (flags & ~0x20)
@@ -364,92 +250,16 @@ int host_statat(int fd, const char *path, mine_stat64 *out, int flags) {
     }
     int result = filesystem_statx(directory_fd(fd), native_path, native_flags, STATX_BASIC_STATS | STATX_BTIME, &value);
     if (result && errno == ENOENT) {
-        auto resource = readonly_font_resource(path);
+        auto resource = readonly_bundle_resource(name.get());
+        if (resource.empty()) resource = readonly_font_resource(path);
+        errno = ENOENT;
         if (!resource.empty()) result = filesystem_statx(directory_fd(fd), resource.c_str(), native_flags, STATX_BASIC_STATS | STATX_BTIME, &value);
     }
     if (result) return fail();
-    if (value.stx_nlink > UINT16_MAX || value.stx_size > INT64_MAX ||
-        value.stx_blocks > INT64_MAX || value.stx_blksize > INT32_MAX)
-        return fail(EOVERFLOW);
-    mine_stat64 converted{};
-    if (!device_name(value.stx_dev_major, value.stx_dev_minor, converted.device) ||
-        !device_name(value.stx_rdev_major, value.stx_rdev_minor, converted.rdevice))
-        return -1;
-    converted.inode = value.stx_ino;
-    converted.mode = value.stx_mode;
-    converted.links = value.stx_nlink;
-    converted.uid = value.stx_uid;
-    converted.gid = value.stx_gid;
-    converted.access = {value.stx_atime.tv_sec, value.stx_atime.tv_nsec};
-    converted.modification = {value.stx_mtime.tv_sec, value.stx_mtime.tv_nsec};
-    converted.change = {value.stx_ctime.tv_sec, value.stx_ctime.tv_nsec};
-    if (value.stx_mask & STATX_BTIME)
-        converted.birth = {value.stx_btime.tv_sec, value.stx_btime.tv_nsec};
-    converted.size = value.stx_size;
-    converted.blocks = value.stx_blocks;
-    converted.block_size = value.stx_blksize;
-    if (value.stx_attributes & STATX_ATTR_NODUMP)
-        converted.flags |= 1;
-    if (value.stx_attributes & STATX_ATTR_IMMUTABLE)
-        converted.flags |= 2;
-    if (value.stx_attributes & STATX_ATTR_APPEND)
-        converted.flags |= 4;
-    *out = converted;
-    return 0;
-}
-// Linux mountinfo octal-escapes spaces, tabs, newlines and backslashes.
-std::string mount_field(const std::string &encoded) {
-    std::string result;
-    for (size_t i = 0; i < encoded.size(); ++i) {
-        if (encoded[i] == '\\' && i + 3 < encoded.size() &&
-            encoded.find_first_not_of("01234567", i+1) >= i+4) {
-            result.push_back(char((encoded[i+1]-'0')*64 + (encoded[i+2]-'0')*8 + encoded[i+3]-'0'));
-            i += 3;
-        } else result.push_back(encoded[i]);
-    }
-    return result;
+    return convert_file_stat(value, out);
 }
 int host_fstatfs(int fd, mine_statfs *out) {
-    static_assert(sizeof(mine_statfs) == 2168 && offsetof(mine_statfs, f_flags) == 64);
-    if (!out) return fail(EFAULT);
-    struct statfs native{};
-    if (::fstatfs(fd, &native)) return fail();
-    mine_statfs result{};
-    result.f_bsize = native.f_frsize ? native.f_frsize : native.f_bsize;
-    result.f_iosize = native.f_bsize;
-    result.f_blocks = native.f_blocks;
-    result.f_bfree = native.f_bfree;
-    result.f_bavail = native.f_bavail;
-    result.f_files = native.f_files;
-    result.f_ffree = native.f_ffree;
-    std::memcpy(&result.f_fsid, &native.f_fsid, sizeof(result.f_fsid));
-    result.f_type = uint32_t(native.f_type);
-    auto flags = native.f_flags;
-    result.f_flags = ((flags & ST_RDONLY) ? 1 : 0) | ((flags & ST_SYNCHRONOUS) ? 2 : 0) |
-                     ((flags & ST_NOEXEC) ? 4 : 0) | ((flags & ST_NOSUID) ? 8 : 0) |
-                     ((flags & ST_NODEV) ? 16 : 0) | ((flags & ST_NOATIME) ? 0x10000000 : 0);
-    struct statx st{};
-    if (filesystem_statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &st) == 0 && (st.stx_mask & STATX_MNT_ID)) {
-        std::ifstream mounts("/proc/self/mountinfo");
-        std::string line;
-        while (std::getline(mounts, line)) {
-            std::istringstream fields(line);
-            uint64_t id;
-            if (!(fields >> id) || id != st.stx_mnt_id) continue;
-            std::string parent, dev, root, mount, options, type, source;
-            fields >> parent >> dev >> root >> mount;
-            while (fields >> options && options != "-") {}
-            if (!(fields >> type >> source)) break;
-            std::snprintf(result.f_fstypename, sizeof(result.f_fstypename), "%s", type.c_str());
-            std::snprintf(result.f_mntonname, sizeof(result.f_mntonname), "%s", mount_field(mount).c_str());
-            std::snprintf(result.f_mntfromname, sizeof(result.f_mntfromname), "%s", mount_field(source).c_str());
-            if (source.starts_with("/dev/") || type == "tmpfs" || type == "overlay" || type == "ramfs")
-                result.f_flags |= 0x1000;
-            break;
-        }
-    }
-    *out = result;
-    return 0;
+    return convert_file_statfs(fd, out, filesystem_statx);
 }
 int host_statfs(const char *path, mine_statfs *out) {
     if (!path || !out)
@@ -529,40 +339,10 @@ int host_poll(pollfd *guest, unsigned count, int timeout) {
 int host_statvfs(const char *path, int fd, mine_statvfs *out) {
     if (!out)
         return fail(EFAULT);
-    struct statvfs value{};
     NamespacePath name(path);
     if (name.error()) return fail(name.error());
-    if (path ? ::statvfs(name.get(), &value) : ::fstatvfs(fd, &value))
-        return fail();
-    for (auto count : {value.f_blocks, value.f_bfree, value.f_bavail, value.f_files, value.f_ffree,
-                       value.f_favail})
-        if (count > UINT32_MAX)
-            return fail(EOVERFLOW);
-    *out = {value.f_bsize,
-            value.f_frsize,
-            static_cast<uint32_t>(value.f_blocks),
-            static_cast<uint32_t>(value.f_bfree),
-            static_cast<uint32_t>(value.f_bavail),
-            static_cast<uint32_t>(value.f_files),
-            static_cast<uint32_t>(value.f_ffree),
-            static_cast<uint32_t>(value.f_favail),
-            value.f_fsid,
-            value.f_flag & (ST_RDONLY | ST_NOSUID),
-            value.f_namemax};
-    return 0;
+    return checked(native_statvfs(path ? name.get() : nullptr, fd, out));
 }
-struct DirectoryPrefix {
-    int fd;
-    size_t position, size;
-    char *buffer;
-    int length;
-    long seek, padding;
-    int flags;
-    long mutex_signature;
-    char mutex_opaque[56];
-    void *positions;
-};
-static_assert(sizeof(DirectoryPrefix) == MINE_DIRECTORY_PREFIX_SIZE);
 struct Directory {
     DirectoryPrefix guest;
     DIR *native;
@@ -596,13 +376,7 @@ mine_dirent64 *host_readdir(Directory *directory) {
         return nullptr;
     }
     auto &converted = directory->entry;
-    converted = {};
-    converted.inode = entry->d_ino;
-    converted.offset = entry->d_off;
-    converted.type = entry->d_type;
-    converted.name_length = std::strlen(entry->d_name);
-    converted.record_length = (offsetof(mine_dirent64, name) + converted.name_length + 1 + 3) & ~3;
-    std::memcpy(converted.name, entry->d_name, converted.name_length + 1);
+    convert_dirent(*entry, converted);
     return &converted;
 }
 int host_closedir(Directory *directory) {
@@ -642,7 +416,9 @@ int host_access(const char *path, int mode) {
     if (name.error()) return fail(name.error());
     int result=::access(name.get(),mode);
     if(result && errno==ENOENT && !(mode & ~R_OK)) {
-        auto resource=readonly_font_resource(path);
+        auto resource = readonly_bundle_resource(name.get());
+        if (resource.empty()) resource = readonly_font_resource(path);
+        errno = ENOENT;
         if(!resource.empty())result=::access(resource.c_str(),mode);
     }
     return checked(result);
@@ -660,10 +436,10 @@ int host_chdir(const char *path) {
     return checked(::chdir(name.get()));
 }
 char *host_getcwd(char *buffer, size_t size) {
-    char *physical = ::getcwd(nullptr, 0);
-    if (!physical) { fail(); return nullptr; }
-    auto logical = active_loader ? namespace_paths::root().logical(physical) : std::string(physical);
-    std::free(physical);
+    int error;
+    const auto physical = namespace_paths::working_directory(error);
+    if (error) { fail(error); return nullptr; }
+    const auto logical = active_loader ? namespace_paths::root().logical(physical) : physical;
     if (size && logical.size() + 1 > size) { fail(ERANGE); return nullptr; }
     if (buffer) {
         if (!size) { fail(EINVAL); return nullptr; }
@@ -822,12 +598,9 @@ long host_file_reference_path(const mine_file_reference *reference,char *out,uin
     } catch (const std::bad_alloc &) { return fail(ENOMEM); }
 }
 int host_file_is_alias(const char *path) {
-    unsigned char info[32];
     NamespacePath name(path, AT_FDCWD, false);
     if (name.error()) return fail(name.error());
-    ssize_t n=::lgetxattr(name.get(),"user.com.apple.FinderInfo",info,sizeof(info));
-    if(n<0){if(errno==ENODATA || errno==ENOTSUP)return 0;return fail();}
-    return n==32 && (info[8]&0x80) ? 1 : 0;
+    return native_file_is_alias(name.get());
 }
 int host_file_set_birth_time(const char *path,const mine_file_time *value,unsigned nofollow) {
     if(!value || !path)return fail(EFAULT);
@@ -839,7 +612,7 @@ int host_file_set_birth_time(const char *path,const mine_file_time *value,unsign
     StoredBirth previous{};
     if(birth_query(-1,name.get(),nofollow,previous)<0 && errno!=ENODATA && errno!=ERANGE)
         return fail();
-    const StoredBirth record{birth_magic,*value,0};
+    const StoredBirth record{mine_birth_magic,*value,0};
     int result=nofollow ? ::lsetxattr(name.get(),birth_attribute,&record,sizeof(record),0)
                         : ::setxattr(name.get(),birth_attribute,&record,sizeof(record),0);
     if(result)return fail();
@@ -851,184 +624,32 @@ int host_file_set_immutable(const char *path,unsigned enabled,unsigned nofollow)
     if(enabled>1 || nofollow>1)return fail(EINVAL);
     NamespacePath name(path,AT_FDCWD,!nofollow);
     if(name.error())return fail(name.error());
-    struct statx status{};
-    if(filesystem_statx(AT_FDCWD,name.get(),nofollow?AT_SYMLINK_NOFOLLOW:0,STATX_BASIC_STATS,&status))return fail();
-    if(status.stx_attributes_mask & STATX_ATTR_IMMUTABLE &&
-       bool(status.stx_attributes & STATX_ATTR_IMMUTABLE)==bool(enabled))return 0;
-    int fd=::open(name.get(),O_RDONLY|O_NONBLOCK|O_CLOEXEC|(nofollow?O_NOFOLLOW:0));
-    if(fd<0)return fail();
-    unsigned long flags=0;
-    int result=::ioctl(fd,FS_IOC_GETFLAGS,&flags),error=errno;
-    if(!result && bool(flags & FS_IMMUTABLE_FL)!=bool(enabled)) {
-        flags=enabled ? flags|FS_IMMUTABLE_FL : flags&~FS_IMMUTABLE_FL;
-        result=::ioctl(fd,FS_IOC_SETFLAGS,&flags);error=errno;
-    }
-    ::close(fd);
-    return result ? fail(error) : 0;
+    return native_set_file_immutable(name.get(), enabled, nofollow, filesystem_statx) ? fail() : 0;
 }
-bool attribute_name(const char *name,std::string &native) {
-    if(!name||!*name){fail(EINVAL);return false;}
-    if(!std::strcmp(name,birth_logical_attribute)){guest_errno=93;return false;}
-    native="user.";native+=name;
-    return true;
+const namespace_paths::Root &fileAttributeRoot() {
+    static const namespace_paths::Root unmapped;
+    return active_loader ? namespace_paths::root() : unmapped;
 }
-constexpr int xattr_nofollow = 0x01, xattr_create = 0x02, xattr_replace = 0x04;
-constexpr int xattr_nodefault = 0x10, xattr_showcompression = 0x20;
-constexpr std::string_view resource_fork = "com.apple.ResourceFork";
-
 #include "file_attributes.inc"
 
-int xattr_error(int error) {
-    if (error != ENODATA) return fail(error);
-    guest_errno = 93; // Darwin ENOATTR.
-    return -1;
+long host_file_read_attribute(const char *path, const char *attribute, void *bytes, uint64_t capacity,
+                              unsigned nofollow) {
+    NamespacePath name(path, AT_FDCWD, !nofollow);
+    if (name.error()) return fail(name.error());
+    return native_file_read_attribute(name.get(), attribute, bytes, capacity, nofollow);
 }
-
-struct XattrTarget {
-    int fd;
-    bool nofollow;
-    NamespacePath path;
-
-    XattrTarget(const char *value, int descriptor, int options)
-        : fd(descriptor), nofollow(options & xattr_nofollow), path(value, AT_FDCWD, !nofollow) {}
-
-    ssize_t get(const char *name, void *data, size_t size) const {
-        if (fd != -1) return ::fgetxattr(fd, name, data, size);
-        return nofollow ? ::lgetxattr(path.get(), name, data, size) : ::getxattr(path.get(), name, data, size);
-    }
-    int set(const char *name, const void *data, size_t size, int flags) const {
-        if (fd != -1) return ::fsetxattr(fd, name, data, size, flags);
-        return nofollow ? ::lsetxattr(path.get(), name, data, size, flags) : ::setxattr(path.get(), name, data, size, flags);
-    }
-    int remove(const char *name) const {
-        if (fd != -1) return ::fremovexattr(fd, name);
-        return nofollow ? ::lremovexattr(path.get(), name) : ::removexattr(path.get(), name);
-    }
-    ssize_t list(char *data, size_t size) const {
-        if (fd != -1) return ::flistxattr(fd, data, size);
-        return nofollow ? ::llistxattr(path.get(), data, size) : ::listxattr(path.get(), data, size);
-    }
-};
-
-enum class XattrOp : int { Get, Set, Remove, List };
-long host_xattr(int operation, const char *path, int fd, const char *key, void *data, size_t size,
-                uint32_t position, int options) {
-    const auto op = static_cast<XattrOp>(operation);
-    const int allowed = xattr_nodefault | (fd == -1 ? xattr_nofollow : 0) |
-                        (op == XattrOp::Set ? xattr_create | xattr_replace : 0) |
-                        (op == XattrOp::Get || op == XattrOp::List ? xattr_showcompression : 0);
-    if (options & ~allowed || (options & (xattr_create | xattr_replace)) == (xattr_create | xattr_replace))
-        return fail(EINVAL);
-    if (!path && fd < 0) return fail(fd == -1 ? EFAULT : EBADF);
-    if (size > SSIZE_MAX || (op == XattrOp::Set && !data && size)) return fail(EINVAL);
-    try {
-        XattrTarget target(path, fd, options);
-        if (target.path.error()) return fail(target.path.error());
-        if (op == XattrOp::List) {
-            // Linux also exposes security/system/trusted attributes. Guest
-            // metadata shares the same user. namespace as Foundation.
-            std::vector<char> names(65536);
-            const ssize_t count = target.list(names.data(), names.size());
-            if (count < 0) return fail();
-            constexpr std::string_view prefix = "user.";
-            size_t written = 0;
-            for (const char *entry = names.data(), *end = entry + count; entry < end;) {
-                std::string_view name(entry);
-                entry += name.size() + 1;
-                if (!name.starts_with(prefix) || name==birth_attribute) continue;
-                name.remove_prefix(prefix.size());
-                if (name.empty() || name.size() > 127) continue;
-                std::memmove(names.data() + written, name.data(), name.size() + 1);
-                written += name.size() + 1;
-            }
-            if (data && size) {
-                if (written > size) return fail(ERANGE);
-                std::memcpy(data, names.data(), written);
-            }
-            return written;
-        }
-
-        if (!key) return fail(EFAULT);
-        if (std::strlen(key) > 127) return fail(ENAMETOOLONG);
-        std::string name;
-        if (!attribute_name(key, name)) return -1;
-        const bool resource = key == resource_fork;
-        if (position && !resource) return fail(EINVAL);
-        // Serialize updates to the fork value, including whole-value writes
-        // and removal, with positioned read/modify/write operations.
-        static std::mutex resource_fork_lock;
-        std::unique_lock resource_guard(resource_fork_lock, std::defer_lock);
-        if (resource && op != XattrOp::Get) resource_guard.lock();
-        if (op == XattrOp::Remove) {
-            int status = target.remove(name.c_str());
-            return status < 0 ? xattr_error(errno) : status;
-        }
-        if (op == XattrOp::Get && (!resource || (!position && !data))) {
-            auto count = target.get(name.c_str(), data, data ? size : 0);
-            return count < 0 ? xattr_error(errno) : count;
-        }
-        int native = options & xattr_create ? XATTR_CREATE : options & xattr_replace ? XATTR_REPLACE : 0;
-        if (op == XattrOp::Set && !position) {
-            int status = target.set(name.c_str(), data, size, native);
-            return status < 0 ? xattr_error(errno) : status;
-        }
-
-        // A nonzero resource-fork position addresses a byte range within the
-        // value. A kernel xattr replacement remains atomic for other readers.
-        std::vector<char> bytes(65536);
-        ssize_t count = target.get(name.c_str(), bytes.data(), bytes.size());
-        if (count < 0) {
-            if (op != XattrOp::Set || errno != ENODATA || native == XATTR_REPLACE)
-                return xattr_error(errno);
-            count = 0;
-        }
-        if (op == XattrOp::Get) {
-            size_t available = position < count ? size_t(count) - position : 0;
-            if (!data) return available;
-            available = std::min(available, size);
-            if (available) std::memcpy(data, bytes.data() + position, available);
-            return available;
-        }
-        if (position > bytes.size() || size > bytes.size() - position) return fail(E2BIG);
-        if (size) std::memcpy(bytes.data() + position, data, size);
-        const int status = target.set(name.c_str(), bytes.data(), std::max<size_t>(count, position + size), native);
-        return status < 0 ? xattr_error(errno) : status;
-    } catch (const std::bad_alloc &) {
-        return fail(ENOMEM);
-    }
+int host_file_write_attribute(const char *path, const char *attribute, const void *bytes, uint64_t size,
+                              unsigned nofollow) {
+    NamespacePath name(path, AT_FDCWD, !nofollow);
+    if (name.error()) return fail(name.error());
+    return native_file_write_attribute(name.get(), attribute, bytes, size, nofollow);
 }
-long host_file_read_attribute(const char *path,const char *attribute,void *bytes,uint64_t capacity,unsigned nofollow) {
-    if(nofollow>1||capacity>SSIZE_MAX||(!bytes&&capacity))return fail(EINVAL);
-    std::string native;
-    if(!attribute_name(attribute,native))return -1;
-    NamespacePath name(path,AT_FDCWD,!nofollow);
-    if(name.error())return fail(name.error());
-    auto result=nofollow?::lgetxattr(name.get(),native.c_str(),bytes,capacity)
-                        : ::getxattr(name.get(),native.c_str(),bytes,capacity);
-    // Darwin distinguishes a missing attribute from a stream with no data.
-    if(result<0&&errno==ENODATA){guest_errno=93;return -1;}
-    return checked(result);
+int host_file_remove_attribute(const char *path, const char *attribute, unsigned nofollow) {
+    NamespacePath name(path, AT_FDCWD, !nofollow);
+    if (name.error()) return fail(name.error());
+    return native_file_remove_attribute(name.get(), attribute, nofollow);
 }
-int host_file_write_attribute(const char *path,const char *attribute,const void *bytes,uint64_t size,unsigned nofollow) {
-    if(nofollow>1||size>SSIZE_MAX||(!bytes&&size))return fail(EINVAL);
-    std::string native;
-    if(!attribute_name(attribute,native))return -1;
-    NamespacePath name(path,AT_FDCWD,!nofollow);
-    if(name.error())return fail(name.error());
-    return checked(nofollow?::lsetxattr(name.get(),native.c_str(),bytes,size,0)
-                            : ::setxattr(name.get(),native.c_str(),bytes,size,0));
-}
-int host_file_remove_attribute(const char *path,const char *attribute,unsigned nofollow) {
-    if(nofollow>1)return fail(EINVAL);
-    std::string native;
-    if(!attribute_name(attribute,native))return -1;
-    NamespacePath name(path,AT_FDCWD,!nofollow);
-    if(name.error())return fail(name.error());
-    int result=nofollow?::lremovexattr(name.get(),native.c_str())
-                       : ::removexattr(name.get(),native.c_str());
-    if(result<0&&errno==ENODATA){guest_errno=93;return -1;}
-    return checked(result);
-}
+const namespace_paths::Root &fileSecurityRoot() { return namespace_paths::root(); }
 #include "file_security.inc"
 unsigned host_umask(unsigned mask) {
     return ::umask(mask);
@@ -1037,14 +658,7 @@ int host_utimensat(int fd, const char *path, const mine_file_time *times, int fl
     if (flags & ~0x20)
         return fail(EINVAL);
     timespec native[2];
-    if (times)
-        for (int i = 0; i < 2; ++i) {
-            if (times[i].nanoseconds < -2 || times[i].nanoseconds >= 1000000000)
-                return fail(EINVAL);
-            native[i] = {times[i].seconds, times[i].nanoseconds == -1   ? UTIME_NOW
-                                           : times[i].nanoseconds == -2 ? UTIME_OMIT
-                                                                        : times[i].nanoseconds};
-        }
+    if (!convert_file_times(times, native)) return fail(EINVAL);
     NamespacePath name(path, directory_fd(fd), !(flags & 0x20));
     if (name.error()) return fail(name.error());
     return checked(path ? ::utimensat(directory_fd(fd), name.get(), times ? native : nullptr,
@@ -1105,33 +719,6 @@ long host_pathconf(const char *path, int name) {
         return value;
     }
     long value = ::pathconf(mapped.get(), native);
-    if (value == -1 && errno)
-        fail();
-    return value;
-}
-long host_sysconf(int name) {
-    int native;
-    switch (name) {
-    case 3:
-        native = _SC_CLK_TCK;
-        break;
-    case 5:
-        native = _SC_OPEN_MAX;
-        break;
-    case 29:
-        native = _SC_PAGESIZE;
-        break;
-    case 57:
-        native = _SC_NPROCESSORS_CONF;
-        break;
-    case 58:
-        native = _SC_NPROCESSORS_ONLN;
-        break;
-    default:
-        return fail(EINVAL);
-    }
-    errno = 0;
-    long value = ::sysconf(native);
     if (value == -1 && errno)
         fail();
     return value;
@@ -1324,6 +911,7 @@ int copy_regular(int from, int to, _copyfile_state &state, unsigned flags) {
     return copy_metadata(from, to, source, state, flags);
 }
 int host_fcopyfile(int from, int to, _copyfile_state *state, unsigned flags) {
+    if (flags & COPYFILE_CHECK) return fail(EINVAL);
     if (flags & ~COPYFILE_ALL) return fail(ENOTSUP);
     try {
         _copyfile_state local;
@@ -1518,6 +1106,10 @@ int host_file_upload_snapshot(int source, int destination, int stage, const uint
     } catch (const std::bad_alloc &) { return fail(ENOMEM); }
 }
 int host_copyfile(const char *from, const char *to, _copyfile_state *state, unsigned flags) {
+    if (flags & COPYFILE_CHECK) {
+        if (state) state->copied = 0;
+        return copyfile_check_metadata(from, flags, namespace_paths::root());
+    }
     if (!from || !to) return fail(EINVAL);
     if (flags & ~(COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW)) return fail(ENOTSUP);
     try {
@@ -1616,7 +1208,6 @@ int host_clonefile(int from_fd, const char *from, int to_fd, const char *to, uns
     } catch (const std::bad_alloc &) { return fail(ENOMEM); }
 }
 } // namespace
-long guest_sysconf(int name) { return host_sysconf(name); }
 int guest_stat_at(int fd, const char *path, mine_stat64 *output, int flags) {
     return host_statat(fd, path, output, flags);
 }
@@ -1653,6 +1244,14 @@ ssize_t guest_readlink(const char *path, char *out, size_t capacity) {
 int guest_access(const char *path, int mode) { return host_access(path, mode); }
 int guest_unlinkat(int fd, const char *path, int flags) { return host_unlinkat(fd, path, flags); }
 int guest_chdir(const char *path) { return host_chdir(path); }
+int guest_pthread_chdir(const char *path) {
+    const int error = changeThreadDirectory(path, namespace_paths::root());
+    return error ? fail(error) : 0;
+}
+int guest_pthread_fchdir(int fd) {
+    const int error = namespace_paths::set_thread_directory(fd);
+    return error ? fail(error) : 0;
+}
 int guest_chown(const char *path, uint32_t uid, uint32_t gid) { return host_chown(path, uid, gid); }
 int guest_mkdirat(int fd, const char *path, unsigned mode) { return host_mkdirat(fd, path, mode); }
 int guest_renameatx(int fromFd, const char *from, int toFd, const char *to, unsigned flags) {
@@ -1674,7 +1273,22 @@ char *guest_getcwd(char *out, size_t capacity) { return host_getcwd(out, capacit
 char *guest_realpath(const char *path, char *out) { return host_realpath(path, out); }
 char *guest_mkdtemp(char *path) { return host_mkdtemp(path); }
 int guest_mkstemp(char *path) { return host_mkstemp(path); }
-int guest_fcopyfile(int from, int to, unsigned flags) { return host_fcopyfile(from, to, nullptr, flags); }
+int guest_fcopyfile(int from, int to, unsigned flags, int64_t *copied) {
+    _copyfile_state state;
+    int result = host_fcopyfile(from, to, &state, flags);
+    if (copied) *copied = state.copied;
+    return result;
+}
+int guest_copyfile(const char *from, const char *to, unsigned flags, int64_t *copied) {
+    _copyfile_state state;
+    int result = host_copyfile(from, to, &state, flags);
+    if (copied) *copied = state.copied;
+    return result;
+}
+int guest_truncate(const char *path, int64_t length) {
+    if (!path) return fail(EFAULT);
+    return host_truncate(path, -1, length);
+}
 int guest_file_upload_snapshot(int source, int destination, int staging, const uint64_t *cancel, uint64_t generation) {
     return host_file_upload_snapshot(source, destination, staging, cancel, generation);
 }
@@ -1683,7 +1297,8 @@ int guest_clonefile(int fromfd, const char *from, int tofd, const char *to, unsi
 }
 long guest_xattr(int operation, const char *path, int fd, const char *name, void *data,
                  size_t length, uint32_t position, int options) {
-    return host_xattr(operation, path, fd, name, data, length, position, options);
+    return native_guest_xattr(operation, path, fd, name, data, length, position, options,
+                              namespace_paths::root());
 }
 int guest_file_is_alias(const char *path) { return host_file_is_alias(path); }
 int guest_file_set_birth_time(const char *path,const mine_file_time *value,unsigned nofollow) {
@@ -1706,6 +1321,75 @@ int guest_write_attribute(const char *path, const char *name, const void *data, 
 }
 int guest_remove_attribute(const char *path, const char *name, unsigned nofollow) {
     return host_file_remove_attribute(path, name, nofollow);
+}
+namespace {
+int host_faccessat(int fd, const char *path, int mode, int flags) {
+    if (!path) return fail(EFAULT);
+    if (flags & ~(0x10 | 0x20)) return fail(EINVAL);
+    int nflags = (flags & 0x10 ? AT_EACCESS : 0) | (flags & 0x20 ? AT_SYMLINK_NOFOLLOW : 0);
+    NamespacePath name(path, directory_fd(fd), !(flags & 0x20));
+    if (name.error()) return fail(name.error());
+    return checked(::faccessat(directory_fd(fd), name.get(), mode, nflags));
+}
+int host_fchdir(int fd) { return checked(::fchdir(fd)); }
+int host_fchownat(int fd, const char *path, uid_t owner, gid_t group, int flags) {
+    if (!path) return fail(EFAULT);
+    if (flags & ~0x20) return fail(EINVAL);
+    int nflags = flags & 0x20 ? AT_SYMLINK_NOFOLLOW : 0;
+    NamespacePath name(path, directory_fd(fd), !(flags & 0x20));
+    if (name.error()) return fail(name.error());
+    return checked(::fchownat(directory_fd(fd), name.get(), owner, group, nflags));
+}
+int host_linkat(int fd1, const char *name1, int fd2, const char *name2, int flags) {
+    if (!name1 || !name2) return fail(EFAULT);
+    if (flags & ~0x40) return fail(EINVAL);
+    int nflags = flags & 0x40 ? AT_SYMLINK_FOLLOW : 0;
+    NamespacePath p1(name1, directory_fd(fd1), (flags & 0x40) != 0);
+    if (p1.error()) return fail(p1.error());
+    NamespacePath p2(name2, directory_fd(fd2), false);
+    if (p2.error()) return fail(p2.error());
+    return checked(::linkat(directory_fd(fd1), p1.get(), directory_fd(fd2), p2.get(), nflags));
+}
+int host_symlinkat(const char *target, int fd, const char *path) {
+    if (!target || !path) return fail(EFAULT);
+    NamespacePath name(path, directory_fd(fd), false);
+    if (name.error()) return fail(name.error());
+    return checked(::symlinkat(target, directory_fd(fd), name.get()));
+}
+ssize_t host_readlinkat(int fd, const char *path, char *buffer, size_t size) {
+    if (!path || !buffer) return fail(EFAULT);
+    NamespacePath name(path, directory_fd(fd), false);
+    if (name.error()) return fail(name.error());
+    return checked(::readlinkat(directory_fd(fd), name.get(), buffer, size));
+}
+int host_mkfifoat(int fd, const char *path, mode_t mode) {
+    if (!path) return fail(EFAULT);
+    NamespacePath name(path, directory_fd(fd), false);
+    if (name.error()) return fail(name.error());
+    return checked(::mkfifoat(directory_fd(fd), name.get(), mode));
+}
+int host_mknodat(int fd, const char *path, mode_t mode, dev_t dev) {
+    if (!path) return fail(EFAULT);
+    NamespacePath name(path, directory_fd(fd), false);
+    if (name.error()) return fail(name.error());
+    return checked(::mknodat(directory_fd(fd), name.get(), mode, dev));
+}
+ssize_t host_preadv(int fd, const iovec *iov, int count, off_t offset) {
+    return checked(::preadv(fd, iov, count, offset));
+}
+ssize_t host_pwritev(int fd, const iovec *iov, int count, off_t offset) {
+    return checked(::pwritev(fd, iov, count, offset));
+}
+void host_sync() { ::sync(); }
+int host_chroot(const char *path) {
+    if (!path) return fail(EFAULT);
+    NamespacePath name(path, AT_FDCWD, true);
+    if (name.error()) return fail(name.error());
+    return checked(::chroot(name.get()));
+}
+} // namespace
+int guest_mkfifoat(int fd, const char *path, unsigned mode) {
+    return host_mkfifoat(fd, path, mode);
 }
 uintptr_t filesystem_symbol(const std::string &name) {
 #define FILESYSTEM(symbol)                                                                         \
@@ -1734,6 +1418,8 @@ uintptr_t filesystem_symbol(const std::string &name) {
     FILESYSTEM(access);
     FILESYSTEM(unlinkat);
     FILESYSTEM(chdir);
+    if (name == "_mine_host_pthread_chdir_np") return uintptr_t(&guest_pthread_chdir);
+    if (name == "_mine_host_pthread_fchdir_np") return uintptr_t(&guest_pthread_fchdir);
     FILESYSTEM(chown);
     FILESYSTEM(fchown);
     FILESYSTEM(getcwd);
@@ -1757,7 +1443,7 @@ uintptr_t filesystem_symbol(const std::string &name) {
     FILESYSTEM(file_read_attribute);
     FILESYSTEM(file_write_attribute);
     FILESYSTEM(file_remove_attribute);
-    FILESYSTEM(xattr);
+    if (name == "_mine_host_xattr") return reinterpret_cast<uintptr_t>(&guest_xattr);
     FILESYSTEM(umask);
     FILESYSTEM(utimensat);
     FILESYSTEM(pathconf);
@@ -1773,9 +1459,21 @@ uintptr_t filesystem_symbol(const std::string &name) {
     FILESYSTEM(copyfile);
     FILESYSTEM(clonefile);
     FILESYSTEM(file_upload_snapshot);
-    FILESYSTEM(sysconf);
+    if (name == "_mine_host_sysconf") return reinterpret_cast<uintptr_t>(&guest_sysconf);
     FILESYSTEM(statfs);
     FILESYSTEM(getmntinfo);
+    FILESYSTEM(faccessat);
+    FILESYSTEM(fchdir);
+    FILESYSTEM(fchownat);
+    FILESYSTEM(linkat);
+    FILESYSTEM(symlinkat);
+    FILESYSTEM(readlinkat);
+    FILESYSTEM(mkfifoat);
+    FILESYSTEM(mknodat);
+    FILESYSTEM(preadv);
+    FILESYSTEM(pwritev);
+    FILESYSTEM(sync);
+    FILESYSTEM(chroot);
 #undef FILESYSTEM
     return 0;
 }

@@ -2,7 +2,9 @@
 #include "iokit.hpp"
 #include "../bridge/ipc.hpp"
 #include "../../sdk/include/IOKit/IOReturn.h"
+#if !defined(__OHOS__)
 #include <mine_gfx.h>
+#endif
 #ifdef MINE_HAVE_UDEV
 #include <libudev.h>
 #endif
@@ -18,6 +20,9 @@
 namespace mine {
 namespace {
 namespace fs=std::filesystem;
+#if defined(__OHOS__)
+fs::path machineIDPath;
+#endif
 std::string line(const fs::path &path) { std::ifstream in(path);std::string value;std::getline(in,value);return value; }
 bool number(const std::string &text,uint64_t &value) {
     if(text.empty())return false;
@@ -51,6 +56,7 @@ mine_iokit_pci_info pciProperties(const struct mine_iokit_info &entry, const fs:
     pci.device = pciNumber(node / "device");
     pci.class_code = pciNumber(node / "class");
     pci.revision = pciNumber(node / "revision");
+#if !defined(__OHOS__)
     unsigned domain, bus, slot, function;
     if (sysfs == "/sys" && (entry.flags & MINE_IOKIT_DISPLAY_CONTROLLER) &&
         std::sscanf(entry.name, "%x:%x:%x.%x", &domain, &bus, &slot, &function) == 4) {
@@ -61,6 +67,7 @@ mine_iokit_pci_info pciProperties(const struct mine_iokit_info &entry, const fs:
             std::snprintf(pci.model, sizeof(pci.model), "%s", gpu.model);
         }
     }
+#endif
     if (!pci.model[0]) {
         std::string model = line(node / "label");
 #ifdef MINE_HAVE_UDEV
@@ -134,10 +141,11 @@ struct mine_iokit_info rootInfo() {
 int rootEntry(const fs::path &sysfs,uint32_t *out) {
     std::error_code error;
     if(!fs::is_directory(sysfs/"devices",error))return kIOReturnNoDevice;
-    *out=ipc_reference(&objectDomain,std::make_shared<Service>(rootInfo(),sysfs/"devices",sysfs));
+    *out=ipc_reference(&objectDomain,std::make_shared<Service>(rootInfo(),sysfs/"devices",sysfs), IPC_OTYPE_IOKIT_OBJECT);
     return *out?KERN_SUCCESS:kIOReturnNoResources;
 }
 std::shared_ptr<Object> object(uint32_t port) { return std::static_pointer_cast<Object>(ipc_owner(port,&objectDomain)); }
+#if !defined(__OHOS__) || defined(MINE_OHOS_WINDOW_CLIENT)
 int displayService(uint32_t display, uint32_t *out) {
     if (!out) return kIOReturnBadArgument;
     *out = 0;
@@ -166,7 +174,8 @@ int displayService(uint32_t display, uint32_t *out) {
         fs::path node = connector.empty() ? fs::path() : fs::canonical(connector, error);
         auto inserted = services.emplace(display, 0).first;
         try {
-            inserted->second = ipc_reference(&objectDomain, std::make_shared<Service>(info, node, "/sys", display));
+            inserted->second = ipc_reference(&objectDomain, std::make_shared<Service>(info, node, "/sys", display),
+                                             IPC_OTYPE_IOKIT_OBJECT);
         } catch (...) {
             services.erase(inserted);
             throw;
@@ -193,6 +202,7 @@ int getDisplay(uint32_t port, mine_iokit_display_info *out) {
     } catch (const std::bad_alloc &) { return kIOReturnNoMemory; }
     catch (const fs::filesystem_error &) { return KERN_FAILURE; }
 }
+#endif
 int match(const char *provider,const char *bsd,const char *name,const uint64_t *id,uint32_t *out) {
     try { return iokit_iterator(iokit_scan("/sys"),provider,bsd,out,"/sys",name,id); }
     catch(const std::bad_alloc &){if(out)*out=0;return kIOReturnNoMemory;}
@@ -217,7 +227,7 @@ uint32_t next(uint32_t port) {
             node = fs::canonical(iter->sysfs / type / entry.name, ec);
             }
         }
-        auto result=ipc_reference(&objectDomain,std::make_shared<Service>(entry,node,iter->sysfs));
+        auto result=ipc_reference(&objectDomain,std::make_shared<Service>(entry,node,iter->sysfs), IPC_OTYPE_IOKIT_OBJECT);
         if(result)++iter->next;
         return result;
     }catch(const std::bad_alloc &){return 0;}
@@ -266,6 +276,42 @@ int getPlatform(uint32_t port, mine_iokit_platform_info *out) {
         }
         if (valid && nonzero && notAllF) {
             std::memcpy(result.uuid,uuid.data(),uuid.size());result.flags|=MINE_IOKIT_PLATFORM_UUID;
+        }
+        if (service->sysfs == "/sys") {
+            if (!(result.flags & MINE_IOKIT_PLATFORM_MODEL)) {
+                std::string dt = line("/proc/device-tree/model");
+                while (!dt.empty() && dt.back() == '\0') dt.pop_back();
+                if (dt.empty()) {
+#if defined(__aarch64__)
+                    dt = "Mac14,2";
+#else
+                    dt = "MacPro7,1";
+#endif
+                }
+                if (dt.size() < sizeof(result.model)) {
+                    std::memcpy(result.model, dt.data(), dt.size());
+                    result.flags |= MINE_IOKIT_PLATFORM_MODEL;
+                }
+            }
+            if (!(result.flags & MINE_IOKIT_PLATFORM_MANUFACTURER)) {
+                const char *mfg = "Apple Inc.";
+                std::memcpy(result.manufacturer, mfg, std::strlen(mfg));
+                result.flags |= MINE_IOKIT_PLATFORM_MANUFACTURER;
+            }
+            if (!(result.flags & MINE_IOKIT_PLATFORM_UUID)) {
+#if defined(__OHOS__)
+                const std::string mid = line(machineIDPath);
+#else
+                const std::string mid = line("/etc/machine-id");
+#endif
+                if (mid.size() == 32 && mid.find_first_not_of("0123456789abcdefABCDEF") == mid.npos) {
+                    std::string formatted = mid.substr(0,8) + "-" + mid.substr(8,4) + "-" +
+                        mid.substr(12,4) + "-" + mid.substr(16,4) + "-" + mid.substr(20,12);
+                    for (char &c : formatted) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    std::memcpy(result.uuid, formatted.data(), formatted.size());
+                    result.flags |= MINE_IOKIT_PLATFORM_UUID;
+                }
+            }
         }
         *out=result;
         return KERN_SUCCESS;
@@ -333,18 +379,21 @@ int parentEntry(uint32_t port, const char *plane, uint32_t *out) {
                 text(info.name,node.filename().string());
                 text(info.class_name,"IOService");
             }
-            *out = ipc_reference(&objectDomain,std::make_shared<Service>(info,node,service->sysfs));
+            *out = ipc_reference(&objectDomain,std::make_shared<Service>(info,node,service->sysfs), IPC_OTYPE_IOKIT_OBJECT);
             return *out ? KERN_SUCCESS : kIOReturnNoResources;
         }
         return rootEntry(service->sysfs,out);
     } catch (const std::bad_alloc &) { return kIOReturnNoMemory; }
 }
 } // namespace
+#if defined(__OHOS__)
+void iokit_set_machine_id_path(fs::path path) { machineIDPath = std::move(path); }
+#endif
 std::vector<struct mine_iokit_info> iokit_scan(const fs::path &sysfs) {
     std::vector<struct mine_iokit_info> devices;std::error_code error;
     if(fs::is_directory(sysfs/"devices",error))devices.push_back(rootInfo());
     error.clear();
-    if (fs::is_directory(sysfs/"class/dmi/id",error)) {
+    if (fs::is_directory(sysfs/"class/dmi/id",error) || sysfs == "/sys") {
         struct mine_iokit_info platform{};
         text(platform.name,"id");text(platform.class_name,"IOPlatformExpertDevice");
         platform.flags=MINE_IOKIT_PLATFORM;devices.push_back(platform);
@@ -392,7 +441,7 @@ int iokit_iterator(const std::vector<struct mine_iokit_info> &devices,const char
             }
             iter->devices.push_back(device);
         }
-        *out=ipc_reference(&objectDomain,iter);return *out ? KERN_SUCCESS : kIOReturnNoResources;
+        *out=ipc_reference(&objectDomain,iter,IPC_OTYPE_IOKIT_OBJECT);return *out ? KERN_SUCCESS : kIOReturnNoResources;
     }catch(const std::bad_alloc &){return kIOReturnNoMemory;}
 }
 uintptr_t iokit_symbol(const std::string &symbol) {
@@ -406,8 +455,10 @@ uintptr_t iokit_symbol(const std::string &symbol) {
     if(symbol=="_mine_host_iokit_next")return reinterpret_cast<uintptr_t>(&next);
     if(symbol=="_mine_host_iokit_info")return reinterpret_cast<uintptr_t>(&info);
     if(symbol=="_mine_host_iokit_conforms")return reinterpret_cast<uintptr_t>(&objectConforms);
+#if !defined(__OHOS__) || defined(MINE_OHOS_WINDOW_CLIENT)
     if(symbol=="_mine_host_iokit_display_service")return reinterpret_cast<uintptr_t>(&displayService);
     if(symbol=="_mine_host_iokit_get_display")return reinterpret_cast<uintptr_t>(&getDisplay);
+#endif
     return 0;
 }
 } // namespace mine

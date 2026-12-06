@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #import "WKConfigurationInternal.h"
+#import <WebKit/WKWebView.h>
 #import <WebKit/WKWebsiteDataStore.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSNotification.h>
@@ -132,9 +133,12 @@ static void invalidArgument(NSString *reason) {
     if ((self = [super init])) {
         _javaScriptCanOpenWindowsAutomatically = YES;
         _javaScriptEnabled = YES;
+        _elementFullscreenEnabled = YES;
     }
     return self;
 }
+- (BOOL)_fullScreenEnabled { return self.elementFullscreenEnabled; }
+- (void)_setFullScreenEnabled:(BOOL)enabled { self.elementFullscreenEnabled = enabled; }
 @end
 
 static BOOL asciiLetter(unichar character) {
@@ -168,10 +172,18 @@ BOOL mineWKHandlesURLScheme(NSString *scheme) {
 }
 
 
+@interface WKWebViewConfiguration ()
+// Cocoa clients configure this private preference with KVC. Keep the request
+// with its configuration; origin checks are enforced by the web backend.
+@property(nonatomic, getter=_allowUniversalAccessFromFileURLs, setter=_setAllowUniversalAccessFromFileURLs:)
+    BOOL allowUniversalAccessFromFileURLs;
+@end
+
 @implementation WKWebViewConfiguration {
     NSMutableDictionary<NSString *, id> *_urlSchemeHandlers;
 }
 @synthesize preferences = _preferences;
+@synthesize processPool = _processPool;
 @synthesize userContentController = _userContentController;
 @synthesize websiteDataStore = _websiteDataStore;
 
@@ -179,6 +191,11 @@ BOOL mineWKHandlesURLScheme(NSString *scheme) {
     if ((self = [super init]))
         _allowsAirPlayForMediaPlayback = YES;
     return self;
+}
+- (WKProcessPool *)processPool {
+    if (!_processPool)
+        _processPool = [[WKProcessPool alloc] init];
+    return _processPool;
 }
 - (WKPreferences *)preferences {
     if (!_preferences)
@@ -195,7 +212,7 @@ BOOL mineWKHandlesURLScheme(NSString *scheme) {
 }
 - (void)setURLSchemeHandler:(id<WKURLSchemeHandler>)handler forURLScheme:(NSString *)scheme {
     NSString *key = canonicalScheme(scheme);
-    if (!key || mineWKHandlesURLScheme(key))
+    if (!key || [WKWebView handlesURLScheme:key])
         invalidArgument([NSString stringWithFormat:@"'%@' cannot be used as a custom URL scheme", scheme]);
     if ([_urlSchemeHandlers objectForKey:key])
         invalidArgument([NSString stringWithFormat:@"A URL scheme handler is already registered for '%@'", scheme]);
@@ -212,6 +229,8 @@ BOOL mineWKHandlesURLScheme(NSString *scheme) {
 }
 - (id)copyWithZone:(NSZone *)zone {
     WKWebViewConfiguration *copy = [[[self class] allocWithZone:zone] init];
+    copy.processPool = self.processPool;
+    copy->_allowUniversalAccessFromFileURLs = _allowUniversalAccessFromFileURLs;
     [copy->_preferences release];
     copy->_preferences = [_preferences retain];
     [copy->_userContentController release];
@@ -227,6 +246,7 @@ BOOL mineWKHandlesURLScheme(NSString *scheme) {
     return copy;
 }
 - (void)dealloc {
+    [_processPool release];
     [_preferences release];
     [_userContentController release];
     [_websiteDataStore release];

@@ -24,6 +24,8 @@ Size AEGetDescDataSize(const AEDesc *desc);
 OSErr AEGetDescData(const AEDesc *desc,void *bytes,Size capacity);
 int32_t AEGetDescDataRange(const AEDesc *desc,void *bytes,Size offset,Size count);
 OSErr AEReplaceDescData(DescType type,const void *bytes,Size length,AEDesc *desc);
+OSErr AECoerceDesc(const AEDesc *, DescType, AEDesc *);
+OSErr AECoercePtr(DescType, const void *, Size, DescType, AEDesc *);
 #ifdef __cplusplus
 }
 #endif

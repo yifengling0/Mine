@@ -249,7 +249,7 @@ static void updateBooleanBindings(id view,NSString *property,MineBinding *pendin
     }
     if ([name isEqual:NSSelectedIndexBinding] && [self isKindOfClass:NSMatrix.class]) property=@"mineBindingSelectedIndex";
     if ([name isEqual:NSSelectedTagBinding] &&
-        ([self isKindOfClass:NSPopUpButton.class] || [self isKindOfClass:NSPopUpButtonCell.class])) property=@"mineBindingSelectedTag";
+        [self respondsToSelector:NSSelectorFromString(@"setMineBindingSelectedTag:")]) property=@"mineBindingSelectedTag";
     b->property=[property copy];
     b->transformer =
         [(opts[NSValueTransformerBindingOption]

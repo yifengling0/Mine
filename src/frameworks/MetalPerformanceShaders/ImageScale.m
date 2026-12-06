@@ -3,6 +3,7 @@
 #include <math.h>
 #include <limits.h>
 const MTLRegion MPSRectNoClip={{0,0,0},{(NSUInteger)-1,(NSUInteger)-1,(NSUInteger)-1}};
+BOOL MPSSupportsMTLDevice(id<MTLDevice> device) { return device != nil; }
 static void unsupported(NSString *reason){[[NSException exceptionWithName:NSInvalidArgumentException reason:reason userInfo:nil]raise];}
 @interface MTLCommandBuffer (MineMPSImageOperation)
 - (BOOL)mineEncodeBilinearSource:(MTLTexture *)source destination:(MTLTexture *)destination;
@@ -157,4 +158,80 @@ static void unsupported(NSString *reason){[[NSException exceptionWithName:NSInva
 - (NSUInteger)readCount{return _readCount;}
 - (void)setReadCount:(NSUInteger)value{_readCount=value;if(!value){[_texture release];_texture=nil;}}
 - (void)dealloc{[_command release];[super dealloc];}
+@end
+@implementation MPSImageConvolution { NSUInteger _kernelWidth, _kernelHeight; float _bias; NSData *_weights; }
+@synthesize kernelWidth=_kernelWidth, kernelHeight=_kernelHeight, bias=_bias;
+- (instancetype)initWithDevice:(id<MTLDevice>)device kernelWidth:(NSUInteger)width kernelHeight:(NSUInteger)height weights:(const float *)weights {
+    if (!device || !width || !height || !weights) { [self release]; return nil; }
+    if ((self = [super initWithDevice:device])) {
+        _kernelWidth = width; _kernelHeight = height;
+        _weights = [[NSData alloc] initWithBytes:weights length:width * height * sizeof(float)];
+    }
+    return self;
+}
+- (void)dealloc { [_weights release]; [super dealloc]; }
+@end
+@implementation MPSMatrixDescriptor
++ (size_t)rowBytesForColumns:(NSUInteger)columns dataType:(MPSDataType)dataType {
+    size_t elem = (dataType & 0xFFu) / 8u;
+    if (!elem) elem = sizeof(float);
+    return ((columns * elem + 15u) & ~(size_t)15u);
+}
++ (instancetype)matrixDescriptorWithRows:(NSUInteger)rows columns:(NSUInteger)columns rowBytes:(NSUInteger)rowBytes dataType:(MPSDataType)dataType {
+    return [self matrixDescriptorWithRows:rows columns:columns matrices:1 rowBytes:rowBytes matrixBytes:rows * rowBytes dataType:dataType];
+}
++ (instancetype)matrixDescriptorWithRows:(NSUInteger)rows columns:(NSUInteger)columns matrices:(NSUInteger)matrices rowBytes:(NSUInteger)rowBytes matrixBytes:(NSUInteger)matrixBytes dataType:(MPSDataType)dataType {
+    MPSMatrixDescriptor *d = [[[self alloc] init] autorelease];
+    d.rows = rows; d.columns = columns; d.matrices = matrices; d.rowBytes = rowBytes; d.matrixBytes = matrixBytes; d.dataType = dataType;
+    return d;
+}
+@end
+@implementation MPSMatrix {
+    id<MTLDevice> _device; MTLBuffer *_data;
+    NSUInteger _rows, _columns, _matrices, _rowBytes, _matrixBytes, _offset;
+    MPSDataType _dataType;
+}
+@synthesize device=_device, data=_data, rows=_rows, columns=_columns, matrices=_matrices, rowBytes=_rowBytes, matrixBytes=_matrixBytes, offset=_offset, dataType=_dataType;
+- (instancetype)initWithBuffer:(MTLBuffer *)buffer offset:(NSUInteger)offset descriptor:(MPSMatrixDescriptor *)descriptor {
+    if (!buffer || !descriptor) { [self release]; return nil; }
+    if ((self = [super init])) {
+        _data = [buffer retain];
+        _device = [[(id)buffer device] retain];
+        _offset = offset; _rows = descriptor.rows; _columns = descriptor.columns;
+        _matrices = descriptor.matrices ?: 1; _rowBytes = descriptor.rowBytes;
+        _matrixBytes = descriptor.matrixBytes; _dataType = descriptor.dataType;
+    }
+    return self;
+}
+- (instancetype)initWithBuffer:(MTLBuffer *)buffer descriptor:(MPSMatrixDescriptor *)descriptor {
+    return [self initWithBuffer:buffer offset:0 descriptor:descriptor];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MPSMatrixDescriptor *)descriptor {
+    if (!device || !descriptor) { [self release]; return nil; }
+    NSUInteger len = (descriptor.matrices ?: 1) * (descriptor.matrixBytes ?: descriptor.rows * descriptor.rowBytes);
+    if (!len) len = 4;
+    MTLBuffer *buf = [device newBufferWithLength:len options:MTLResourceStorageModeShared];
+    self = [self initWithBuffer:buf offset:0 descriptor:descriptor];
+    [buf release];
+    return self;
+}
+- (void)dealloc { [_data release]; [_device release]; [super dealloc]; }
+@end
+@implementation MPSMatrixMultiplication {
+    BOOL _transposeLeft, _transposeRight;
+    NSUInteger _resultRows, _resultColumns, _interiorColumns;
+    double _alpha, _beta;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device transposeLeft:(BOOL)transposeLeft transposeRight:(BOOL)transposeRight resultRows:(NSUInteger)resultRows resultColumns:(NSUInteger)resultColumns interiorColumns:(NSUInteger)interiorColumns alpha:(double)alpha beta:(double)beta {
+    if ((self = [super initWithDevice:device])) {
+        _transposeLeft = transposeLeft; _transposeRight = transposeRight;
+        _resultRows = resultRows; _resultColumns = resultColumns; _interiorColumns = interiorColumns;
+        _alpha = alpha; _beta = beta; _batchSize = NSUIntegerMax;
+    }
+    return self;
+}
+- (void)encodeToCommandBuffer:(MTLCommandBuffer *)commandBuffer leftMatrix:(MPSMatrix *)leftMatrix rightMatrix:(MPSMatrix *)rightMatrix resultMatrix:(MPSMatrix *)resultMatrix {
+    (void)commandBuffer; (void)leftMatrix; (void)rightMatrix; (void)resultMatrix;
+    unsupported(@"MPSMatrixMultiplication GPU encoding is not yet implemented");
+}
 @end

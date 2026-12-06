@@ -11,6 +11,8 @@
 #include <notify.h>
 #include <mine/task_abi.h>
 #include <mine/guest_identity.h>
+#include <mine/power_abi.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <string.h>
 #include <sys/sysctl.h>
 #include <time.h>
@@ -18,6 +20,35 @@
 
 NSNotificationName const NSProcessInfoThermalStateDidChangeNotification =
     @"NSProcessInfoThermalStateDidChangeNotification";
+
+@interface MineProcessActivity : NSObject
+- (instancetype)initWithOptions:(NSActivityOptions)options reason:(NSString *)reason;
+- (void)end;
+@end
+@implementation MineProcessActivity {
+    uint32_t _idleAssertion, _displayAssertion;
+}
+- (instancetype)initWithOptions:(NSActivityOptions)options reason:(NSString *)reason {
+    if ((self = [super init])) {
+        if (options & NSActivityIdleSystemSleepDisabled)
+            mine_power_create(MINE_POWER_IDLE, kIOPMAssertionLevelOn, reason.UTF8String, &_idleAssertion);
+        if (options & NSActivityIdleDisplaySleepDisabled)
+            mine_power_create(MINE_POWER_DISPLAY, kIOPMAssertionLevelOn, reason.UTF8String, &_displayAssertion);
+    }
+    return self;
+}
+- (void)end {
+    @synchronized(self) {
+        if (_idleAssertion) mine_power_release(_idleAssertion);
+        if (_displayAssertion) mine_power_release(_displayAssertion);
+        _idleAssertion = _displayAssertion = 0;
+    }
+}
+- (void)dealloc {
+    [self end];
+    [super dealloc];
+}
+@end
 
 static NSProcessInfoThermalState thermalStateForPressure(uint64_t pressure) {
     switch (pressure) {
@@ -42,6 +73,24 @@ static NSProcessInfoThermalState thermalStateForPressure(uint64_t pressure) {
         if (!instance)
             instance = [NSProcessInfo new];
         return instance;
+    }
+}
+- (id<NSObject>)beginActivityWithOptions:(NSActivityOptions)options reason:(NSString *)reason {
+    if (![reason isKindOfClass:NSString.class] || !reason.length)
+        mineRaise(NSInvalidArgumentException, @"A process activity requires a nonempty reason");
+    return [[[MineProcessActivity alloc] initWithOptions:options reason:reason] autorelease];
+}
+- (void)endActivity:(id<NSObject>)activity {
+    if ([(id)activity isKindOfClass:MineProcessActivity.class]) [(MineProcessActivity *)activity end];
+}
+- (void)performActivityWithOptions:(NSActivityOptions)options reason:(NSString *)reason
+                        usingBlock:(void (^)(void))block {
+    if (!block) mineRaise(NSInvalidArgumentException, @"A process activity requires a block");
+    id<NSObject> activity = [self beginActivityWithOptions:options reason:reason];
+    @try {
+        block();
+    } @finally {
+        [self endActivity:activity];
     }
 }
 - (instancetype)init {

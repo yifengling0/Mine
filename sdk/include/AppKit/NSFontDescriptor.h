@@ -3,6 +3,8 @@
 #import <Foundation/Foundation.h>
 
 typedef NSString *NSFontDescriptorAttributeName;
+typedef NSString *NSFontTextStyle __attribute__((swift_wrapper(struct)));
+FOUNDATION_EXPORT NSFontTextStyle const NSFontTextStyleBody;
 typedef NSString *NSFontDescriptorTraitKey;
 typedef NSString *NSFontDescriptorFeatureKey;
 typedef NSString *NSFontDescriptorSystemDesign __attribute__((swift_wrapper(struct)));

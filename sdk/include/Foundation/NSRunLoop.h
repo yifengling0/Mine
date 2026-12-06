@@ -3,7 +3,7 @@
 #import <Foundation/NSArray.h>
 #import <Foundation/NSDate.h>
 typedef struct __CFRunLoop *CFRunLoopRef;
-@class NSString, NSTimer, NSThread;
+@class NSString, NSTimer, NSThread, NSPort;
 typedef NSString *NSRunLoopMode __attribute__((swift_wrapper(struct), swift_name("NSRunLoop.Mode")));
 FOUNDATION_EXPORT NSRunLoopMode const NSDefaultRunLoopMode;
 FOUNDATION_EXPORT NSRunLoopMode const NSRunLoopCommonModes;
@@ -13,6 +13,8 @@ FOUNDATION_EXPORT NSRunLoopMode const NSRunLoopCommonModes;
 + (NSRunLoop *)mainRunLoop;
 @property(readonly, copy) NSRunLoopMode currentMode;
 - (void)addTimer:(NSTimer *)timer forMode:(NSRunLoopMode)mode;
+- (void)addPort:(NSPort *)port forMode:(NSRunLoopMode)mode;
+- (void)removePort:(NSPort *)port forMode:(NSRunLoopMode)mode;
 - (NSDate *)limitDateForMode:(NSRunLoopMode)mode;
 - (BOOL)runMode:(NSRunLoopMode)mode beforeDate:(NSDate *)date;
 - (void)acceptInputForMode:(NSRunLoopMode)mode beforeDate:(NSDate *)date;

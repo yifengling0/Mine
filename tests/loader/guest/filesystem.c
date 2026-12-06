@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <copyfile.h>
+#include <sys/xattr.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/uio.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -46,6 +48,22 @@ static int check_file_fragments(int directory) {
     return 0;
 }
 
+static void *check_thread_directory(void *ignored) {
+    (void)ignored;
+    char path[1024];
+    int directory = open("thread-dir", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0 || pthread_fchdir_np(directory) || close(directory))
+        return (void *)1;
+    int fd = open("thread-file", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0 || close(fd) || !getcwd(path, sizeof(path)) || !strstr(path, "/thread-dir"))
+        return (void *)1;
+    if (pthread_chdir_np("..") || access("source", R_OK) || pthread_fchdir_np(-1))
+        return (void *)1;
+    if (pthread_fchdir_np(-1) != -1 || errno != EBADF)
+        return (void *)1;
+    return NULL;
+}
+
 int main(void) {
     char temporary[] = "mine-filesystem-XXXXXX";
     char *original = getcwd(NULL, 0);
@@ -56,6 +74,24 @@ int main(void) {
     if (directory < 0 || source < 0 || !(fcntl(directory, F_GETFD) & FD_CLOEXEC) ||
         (fcntl(source, F_GETFL) & O_ACCMODE) != O_RDWR || write(source, "0123456789", 10) != 10)
         return 2;
+    pthread_t thread;
+    void *threadResult;
+    if (mkdir("thread-dir", 0700) || pthread_create(&thread, NULL, check_thread_directory, NULL) ||
+        pthread_join(thread, &threadResult) || threadResult ||
+        access("thread-file", F_OK) != -1 || errno != ENOENT ||
+        unlink("thread-dir/thread-file") || rmdir("thread-dir"))
+        return 93;
+    int exclusive = openat(directory, "source", O_WRONLY | O_EXLOCK | O_CLOEXEC);
+    if (exclusive < 0 || !(fcntl(exclusive, F_GETFD) & FD_CLOEXEC) ||
+        openat(directory, "source", O_RDONLY | O_SHLOCK | O_NONBLOCK) != -1 ||
+        errno != EWOULDBLOCK || close(exclusive))
+        return 91;
+    int sharedLock = openat(directory, "source", O_RDONLY | O_SHLOCK);
+    int secondLock = openat(directory, "source", O_RDONLY | O_SHLOCK | O_NONBLOCK);
+    if (sharedLock < 0 || secondLock < 0 ||
+        openat(directory, "source", O_WRONLY | O_EXLOCK | O_NONBLOCK) != -1 ||
+        errno != EWOULDBLOCK || close(secondLock) || close(sharedLock))
+        return 92;
     char *private = mmap(NULL, 10, PROT_READ | PROT_WRITE, MAP_PRIVATE, source, 0);
     char *shared = mmap(NULL, 10, PROT_READ | PROT_WRITE, MAP_SHARED, source, 0);
     if (private == MAP_FAILED || shared == MAP_FAILED || memcmp(private, "0123456789", 10))
@@ -106,6 +142,15 @@ int main(void) {
         return 8;
     copyfile_state_t copy = copyfile_state_alloc();
     off_t copied = -1;
+    const char attribute[] = "org.mine.copyfile-check";
+    if (!copy || copyfile("source", NULL, copy, COPYFILE_CHECK | COPYFILE_ALL) != 0 ||
+        fsetxattr(source, attribute, "test", 4, 0, 0) ||
+        copyfile("source", NULL, copy, COPYFILE_CHECK | COPYFILE_XATTR) != COPYFILE_XATTR ||
+        copyfile("symbolic", NULL, copy, COPYFILE_CHECK | COPYFILE_XATTR) != COPYFILE_XATTR ||
+        copyfile("symbolic", NULL, copy, COPYFILE_CHECK | COPYFILE_XATTR | COPYFILE_NOFOLLOW_SRC) != 0 ||
+        fremovexattr(source, attribute, 0) ||
+        fcopyfile(source, destination, copy, COPYFILE_CHECK | COPYFILE_XATTR) != -1 || errno != EINVAL)
+        return 86;
     if (!copy || fcopyfile(source, destination, copy, COPYFILE_DATA) ||
         copyfile_state_get(copy, COPYFILE_STATE_COPIED, &copied) || copied != 7 ||
         fstat(destination, &alias) || alias.st_size != 9 || lseek(destination, 0, SEEK_SET))

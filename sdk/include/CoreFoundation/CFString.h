@@ -14,6 +14,7 @@ typedef CFOptionFlags CFStringCompareFlags;
 typedef uint32_t CFStringEncoding;
 #define kCFStringEncodingInvalidId UINT32_MAX
 enum { kCFStringEncodingMacRoman=0,kCFStringEncodingASCII=0x0600,kCFStringEncodingISOLatin1=0x0201,
+ kCFStringEncodingWindowsLatin1=0x0500,
  kCFStringEncodingUTF8=0x08000100,kCFStringEncodingUnicode=0x0100,
  kCFStringEncodingUTF16=0x0100,kCFStringEncodingUTF16BE=0x10000100,
  kCFStringEncodingUTF16LE=0x14000100,kCFStringEncodingUTF32=0x0c000100,
@@ -27,6 +28,7 @@ enum { kCFCompareCaseInsensitive=1,kCFCompareBackwards=4,kCFCompareAnchored=8,
 #ifdef __cplusplus
 extern "C" {
 #endif
+CFStringRef __CFStringMakeConstantString(const char *);
 CFTypeID CFStringGetTypeID(void);
 CFStringRef CFStringCreateWithFileSystemRepresentation(CFAllocatorRef, const char *);
 Boolean CFStringGetFileSystemRepresentation(CFStringRef, char *, CFIndex);
@@ -36,7 +38,9 @@ CFStringRef CFStringCreateWithCString(CFAllocatorRef allocator, const char *byte
                                       CFStringEncoding encoding);
 unsigned long CFStringConvertEncodingToNSStringEncoding(CFStringEncoding encoding);
 CFStringEncoding CFStringConvertNSStringEncodingToEncoding(unsigned long encoding);
+CFStringRef CFStringConvertEncodingToIANACharSetName(CFStringEncoding encoding);
 const char *CFStringGetCStringPtr(CFStringRef string, CFStringEncoding encoding);
+CFStringEncoding CFStringGetFastestEncoding(CFStringRef string);
 const CFStringEncoding *CFStringGetListOfAvailableEncodings(void);
 CFIndex CFStringGetMaximumSizeForEncoding(CFIndex length, CFStringEncoding encoding);
 CFIndex CFStringGetBytes(CFStringRef string, CFRange range, CFStringEncoding encoding,
@@ -57,6 +61,7 @@ CFComparisonResult CFStringCompare(CFStringRef,CFStringRef,CFOptionFlags);
 Boolean CFStringHasPrefix(CFStringRef,CFStringRef);
 Boolean CFStringHasSuffix(CFStringRef,CFStringRef);
 CFIndex CFStringGetLength(CFStringRef string);
+void CFStringGetLineBounds(CFStringRef, CFRange, CFIndex *, CFIndex *, CFIndex *);
 Boolean CFStringGetCString(CFStringRef string, char *buffer, CFIndex capacity,
                            CFStringEncoding encoding);
 CFMutableStringRef CFStringCreateMutable(CFAllocatorRef allocator,CFIndex capacity);
@@ -72,6 +77,7 @@ void CFStringAppendFormatAndArguments(CFMutableStringRef, CFDictionaryRef, CFStr
 void CFStringCapitalize(CFMutableStringRef, CFLocaleRef);
 void CFStringLowercase(CFMutableStringRef, CFLocaleRef);
 void CFStringUppercase(CFMutableStringRef, CFLocaleRef);
+void CFStringFold(CFMutableStringRef, CFStringCompareFlags, CFLocaleRef);
 CFComparisonResult CFStringCompareWithOptions(CFStringRef, CFStringRef, CFRange, CFStringCompareFlags);
 CFComparisonResult CFStringCompareWithOptionsAndLocale(CFStringRef, CFStringRef, CFRange, CFStringCompareFlags, CFLocaleRef);
 CFRange CFStringFind(CFStringRef, CFStringRef, CFStringCompareFlags);

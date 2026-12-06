@@ -34,6 +34,46 @@ static void done(iconv_t cd) {
     if (iconv_close(cd))
         exit(3);
 }
+
+static void capture_scalar(unsigned int scalar, void *context) {
+    *(unsigned int *)context = scalar;
+}
+
+static void verify_controls(void) {
+    iconv_allocation_t storage;
+    int value = -1;
+    if (iconv_open_into("UTF-8//IGNORE", "utf8", &storage)) exit(10);
+    iconv_t cd = &storage;
+    if (iconvctl(cd, ICONV_TRIVIALP, &value) || value != 1 ||
+        iconvctl(cd, ICONV_GET_DISCARD_ILSEQ, &value) || value != 1) exit(11);
+    unsigned int seen = 0;
+    struct iconv_hooks hooks = {capture_scalar, NULL, &seen};
+    if (iconvctl(cd, ICONV_SET_HOOKS, &hooks)) exit(12);
+    char input[] = {(char)0xff, 'B'}, output[8];
+    char *read = input, *write = output;
+    size_t left = sizeof(input), space = sizeof(output);
+    if (iconv(cd, &read, &left, &write, &space) || left ||
+        write != output + 1 || output[0] != 'B' || seen != 'B') exit(13);
+    if (iconvctl(cd, ICONV_SET_HOOKS, NULL)) exit(14);
+    done(cd);
+
+    cd = open_pair("ASCII", "UTF-8");
+    value = 0;
+    if (iconvctl(cd, ICONV_SET_ILSEQ_INVALID, &value) ||
+        iconvctl(cd, ICONV_GET_ILSEQ_INVALID, &value) || value != 0) exit(15);
+    char accent[] = "\xc3\xa9";
+    read = accent; write = output; left = 2; space = sizeof(output);
+    size_t invalid = 0;
+    if (__iconv(cd, &read, &left, &write, &space, __ICONV_F_HIDE_INVALID, &invalid) != 1 ||
+        left || invalid != 1 || write != output) exit(16);
+    value = 1;
+    if (iconvctl(cd, ICONV_SET_TRANSLITERATE, &value) ||
+        iconvctl(cd, ICONV_GET_TRANSLITERATE, &value) || value != 1) exit(17);
+    read = accent; write = output; left = 2; space = sizeof(output);
+    if (iconv(cd, &read, &left, &write, &space) != 1 ||
+        left || write != output + 1 || output[0] != 'e') exit(18);
+    done(cd);
+}
 /* Check the Darwin names using independent scalar bytes, including NUL. */
 static void verify_ucs4_aliases(void) {
     const char *names[]={"UCS-4LE","ucs4le","uCs_4lE","UCS-4BE","ucs4be","uCs_4bE"};
@@ -61,6 +101,7 @@ static void verify_ucs4_aliases(void) {
 
 int main(void) {
     verify_ucs4_aliases();
+    verify_controls();
     iconv_t cd = open_pair("UTF-16LE", "UTF-8");
     trace("short-out", cd, "A\xc3\xa9", 3, 3);
     trace("retry-out", cd, "\xc3\xa9", 2, 2);

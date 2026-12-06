@@ -48,6 +48,45 @@ static BOOL finish(MTLCommandBuffer *command,id<MTLBlitCommandEncoder> blit) {
     return command.status==MTLCommandBufferStatusCompleted;
 }
 
+static int testExternalDestination(id<MTLDevice> device,id<MTLCommandQueue> queue,MTLTexture *source) {
+    static uint8_t external[65536] __attribute__((aligned(65536)));
+    memset(external,0xa5,sizeof(external));
+    MTLBuffer *buffer=[[device newBufferWithBytesNoCopy:external length:sizeof(external)
+        options:MTLResourceStorageModeShared deallocator:nil] autorelease];
+    CHECK(buffer && buffer.contents==external);
+    CHECK(source.width==8 && source.height==4);
+    const NSUInteger offset=256,row=256,rowBytes=source.width*4;
+    MTLCommandBuffer *command=[queue commandBuffer];
+    __block BOOL visibleInHandler=NO;
+    [command addCompletedHandler:^(MTLCommandBuffer *completed) {
+        visibleInHandler=completed.status==MTLCommandBufferStatusCompleted && external[offset]==42;
+    }];
+    id<MTLBlitCommandEncoder> blit=[command blitCommandEncoder];
+    CHECK(blit);
+    [blit copyFromTexture:source sourceSlice:2 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+               sourceSize:MTLSizeMake(source.width,source.height,1) toBuffer:buffer
+          destinationOffset:offset destinationBytesPerRow:row destinationBytesPerImage:0];
+    CHECK(finish(command,blit)&&visibleInHandler);
+    CHECK(external[offset-1]==0xa5);
+    for (NSUInteger y=0;y<source.height;++y) {
+        for (NSUInteger x=0;x<row;++x) {
+            CHECK(external[offset+y*row+x]==(x<rowBytes ? 42 : 0xa5));
+        }
+    }
+
+    uint32_t marker=0x01020304;
+    MTLBuffer *input=[[device newBufferWithBytes:&marker length:sizeof(marker)
+        options:MTLResourceStorageModeShared] autorelease];
+    CHECK(input);
+    command=[queue commandBuffer];
+    blit=[command blitCommandEncoder];
+    CHECK(blit);
+    [blit copyFromBuffer:input sourceOffset:0 toBuffer:buffer destinationOffset:0 size:sizeof(marker)];
+    CHECK(finish(command,blit));
+    CHECK(memcmp(external,&marker,sizeof(marker))==0 && external[sizeof(marker)]==0xa5);
+    return 0;
+}
+
 static int testSampling(id<MTLDevice> device,id<MTLCommandQueue> queue,MTLTexture *source,MTLTexture *target) {
     NSString *shader=@"#include <metal_stdlib>\nusing namespace metal;\n"
         "struct Input { float4 point [[attribute(0)]]; };\n"
@@ -69,6 +108,7 @@ static int testSampling(id<MTLDevice> device,id<MTLCommandQueue> queue,MTLTextur
     layout.layouts[0].stride=16;
     desc.vertexDescriptor=layout;
     MTLRenderPipelineState *pipeline=[[device newRenderPipelineStateWithDescriptor:desc error:&error] autorelease];
+    if(error)fprintf(stderr,"Metal texture pipeline: %s\n",error.localizedDescription.UTF8String);
     CHECK(pipeline);
     MTLSamplerDescriptor *samplerDesc=[[[MTLSamplerDescriptor alloc] init] autorelease];
     samplerDesc.mipFilter=MTLSamplerMipFilterNearest;
@@ -99,12 +139,14 @@ static int testSampling(id<MTLDevice> device,id<MTLCommandQueue> queue,MTLTextur
 int main(void) { @autoreleasepool {
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
     if(!device)return 77;
+    fprintf(stderr,"Metal texture device: %s\n",device.name.UTF8String);
     MTLTexture *large=texture(device,8,4,3),*small=texture(device,4,2,2);
     id<MTLCommandQueue> queue=[[device newCommandQueue] autorelease];
     CHECK(large&&small&&queue&&large.mipmapLevelCount==4&&small.mipmapLevelCount==3);
     for(NSUInteger slice=0;slice<large.arrayLength;++slice)
         for(NSUInteger level=0;level<large.mipmapLevelCount;++level)
             fill(large,level,slice,10+16*slice+level);
+    CHECK(testExternalDestination(device,queue,large)==0);
     MTLCommandBuffer *command=[queue commandBuffer];
     id<MTLBlitCommandEncoder> blit=[command blitCommandEncoder];
     CHECK(blit);
@@ -167,7 +209,7 @@ int main(void) { @autoreleasepool {
     fill(renderTarget,2,0,92);
     MTLTexture *sampleOutput=[[device newTextureWithDescriptor:desc] autorelease];
     CHECK(sampleOutput&&testSampling(device,queue,renderTarget,sampleOutput)==0&&matches(sampleOutput,0,0,92));
-    puts("texture copies, mip generation and render sampling preserved separate mip levels and slices");
+    puts("texture copies, external buffer writes, mip generation and render sampling passed");
     [device release];
     return 0;
 } }

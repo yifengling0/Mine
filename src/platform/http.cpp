@@ -196,8 +196,14 @@ int performStream(uintptr_t handle,const mine_http_request *r,mine_http_response
     OPT(CURLOPT_FOLLOWLOCATION, 0L);
     OPT(CURLOPT_SSL_VERIFYPEER, 1L);
     OPT(CURLOPT_SSL_VERIFYHOST, 2L);
-    if (r->ca_file && *r->ca_file)
+    if (r->ca_file && *r->ca_file) {
         OPT(CURLOPT_CAINFO, r->ca_file);
+    } else {
+#ifdef __OHOS__
+        OPT(CURLOPT_CAINFO, "/etc/ssl/certs/cacert.pem");
+        OPT(CURLOPT_CAPATH, static_cast<const char *>(nullptr));
+#endif
+    }
     if (std::isfinite(r->timeout) && r->timeout > 0) {
         long ms = (long)std::clamp(r->timeout * 1000., 1., double(INT32_MAX));
         OPT(CURLOPT_TIMEOUT_MS, ms);
@@ -254,10 +260,11 @@ int performStream(uintptr_t handle,const mine_http_request *r,mine_http_response
     out->headers = t->headers.data();
     out->header_length = t->headers.size();
     out->diagnostic = t->diagnostic[0] ? t->diagnostic : curl_easy_strerror(code);
-    if(std::getenv("MINE_TRACE_HTTP"))
-        std::fprintf(stderr,"mine: http %s %s status=%ld bytes=%zu result=%d tls=%s\n",
+    if(code!=CURLE_OK || std::getenv("MINE_TRACE_HTTP"))
+        std::fprintf(stderr,"mine: http %s %s status=%ld bytes=%zu result=%d tls=%s diag=%s\n",
             r->method?r->method:"GET",r->url?r->url:"?",response,(size_t)t->body.size(),
-            (int)code,r->ca_file&&*r->ca_file?"verified-ca":"system");
+            (int)code,r->ca_file&&*r->ca_file?"verified-ca":"system",
+            out->diagnostic?out->diagnostic:"");
     return status(code);
 }
 int perform(uintptr_t handle,const mine_http_request *r,mine_http_response *out) {

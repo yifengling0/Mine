@@ -117,6 +117,24 @@ typedef void (^PHAssetImageProgressHandler)(double progress, NSError *error, BOO
 @property(copy) void (^progressHandler)(double);
 @end
 
+@interface PHAssetResourceCreationOptions : NSObject
+@property(copy) NSString *originalFilename;
+@property(copy) NSString *uniformTypeIdentifier;
+@property BOOL shouldMoveFile;
+@end
+
+@interface PHAssetChangeRequest : NSObject
+@end
+
+@interface PHAssetCreationRequest : PHAssetChangeRequest
++ (instancetype)creationRequestForAsset;
++ (BOOL)supportsAssetResourceTypes:(NSArray<NSNumber *> *)types;
+- (void)addResourceWithType:(PHAssetResourceType)type fileURL:(NSURL *)fileURL
+                    options:(PHAssetResourceCreationOptions *)options;
+- (void)addResourceWithType:(PHAssetResourceType)type data:(NSData *)data
+                    options:(PHAssetResourceCreationOptions *)options;
+@end
+
 @interface PHImageManager : NSObject
 + (instancetype)defaultManager;
 - (PHImageRequestID)requestImageForAsset:(PHAsset *)asset targetSize:(CGSize)targetSize
@@ -152,5 +170,7 @@ typedef void (^PHAssetImageProgressHandler)(double progress, NSError *error, BOO
 + (PHAuthorizationStatus)authorizationStatusForAccessLevel:(PHAccessLevel)level;
 + (void)requestAuthorization:(void (^)(PHAuthorizationStatus status))handler;
 + (void)requestAuthorizationForAccessLevel:(PHAccessLevel)level handler:(void (^)(PHAuthorizationStatus status))handler;
+- (void)performChanges:(void (^)(void))changes completionHandler:(void (^)(BOOL success, NSError *error))handler;
+- (BOOL)performChangesAndWait:(void (^)(void))changes error:(NSError **)error;
 - (NSArray *)cloudIdentifiersForLocalIdentifiers:(NSArray<NSString *> *)identifiers;
 @end

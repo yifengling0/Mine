@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #import "FoundationPrivate.h"
 #import <Foundation/Foundation.h>
+#import <CoreServices/AEDataModel.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -43,7 +44,8 @@ static NSNumber *numberFromBytes(DescType t, NSData *bytes) {
 #undef MINE_AE_NUMBER
 }
 static NSString *textFromBytes(DescType type, NSData *bytes) {
-    if (type != typeUnicodeText && type != typeUTF8Text && type != typeApplicationBundleID)
+    if (type != typeUnicodeText && type != typeUTF8Text && type != typeApplicationBundleID &&
+        type != 'furl' && type != 'aprl')
         return nil;
     return [[[NSString alloc]
         initWithData:bytes
@@ -58,6 +60,7 @@ static NSString *textFromBytes(DescType type, NSData *bytes) {
 @end
 @implementation NSAppleEventDescriptor {
     DescType _type;
+    AEDesc _aeDesc;
     NSData *_bytes;
     NSMutableArray *_items, *_keys;
     NSMutableDictionary *_attributes;
@@ -68,6 +71,7 @@ static NSString *textFromBytes(DescType type, NSData *bytes) {
 - (instancetype)initWithDescriptorType:(DescType)t data:(NSData *)data {
     if ((self = [super init])) {
         _type = t;
+        _aeDesc = (AEDesc){t, (AEDataStorage)self};
         if (containerType(t)) {
             if (data.length) {
                 [self release];
@@ -144,6 +148,25 @@ static NSString *textFromBytes(DescType type, NSData *bytes) {
     return [self descriptorWithDescriptorType:typeApplicationBundleID
                                          data:[s dataUsingEncoding:NSUTF8StringEncoding]];
 }
++ (NSAppleEventDescriptor *)descriptorWithFileURL:(NSURL *)fileURL {
+    if (!fileURL) return nil;
+    NSString *str = fileURL.absoluteString;
+    if (!str.length) return nil;
+    return [self descriptorWithDescriptorType:'furl'
+                                         data:[str dataUsingEncoding:NSUTF8StringEncoding]];
+}
++ (NSAppleEventDescriptor *)descriptorWithApplicationURL:(NSURL *)applicationURL {
+    if (!applicationURL) return nil;
+    NSString *str = applicationURL.absoluteString;
+    if (!str.length) return nil;
+    return [self descriptorWithDescriptorType:'aprl'
+                                         data:[str dataUsingEncoding:NSUTF8StringEncoding]];
+}
++ (NSAppleEventDescriptor *)descriptorWithDate:(NSDate *)date {
+    if (!date) return nil;
+    int64_t secs = (int64_t)llround(date.timeIntervalSinceReferenceDate + 3061152000.0);
+    return [self descriptorWithDescriptorType:'ldt ' bytes:&secs length:sizeof(secs)];
+}
 + (NSAppleEventDescriptor *)currentProcessDescriptor {
     return [self descriptorWithProcessIdentifier:getpid()];
 }
@@ -183,17 +206,33 @@ static NSString *textFromBytes(DescType type, NSData *bytes) {
 - (DescType)descriptorType {
     return _type;
 }
+- (const AEDesc *)aeDesc { return &_aeDesc; }
 - (NSData *)data {
     return _bytes;
 }
 - (id)copyWithZone:(NSZone *)zone {
     NSAppleEventDescriptor *d = [[[self class] alloc] initWithDescriptorType:_type data:_bytes];
+    if (!d) return nil;
+    if (_keys && !d->_keys) {
+        [d->_bytes release];
+        d->_bytes = nil;
+        d->_items = [NSMutableArray new];
+        d->_keys = [NSMutableArray new];
+    }
     // Stored children are private snapshots. Readers and setters copy at the boundary.
     [d->_items addObjectsFromArray:_items];
     [d->_keys addObjectsFromArray:_keys];
     if (_attributes)
         [d->_attributes addEntriesFromDictionary:_attributes];
     return d;
+}
+- (NSAppleEventDescriptor *)mineRecordWithDescriptorType:(DescType)type {
+    if (!_keys || _attributes) return nil;
+    NSAppleEventDescriptor *record = snapshot(self);
+    if (!record) return nil;
+    record->_type = type;
+    record->_aeDesc.descriptorType = type;
+    return record;
 }
 - (OSType)mineCode {
     uint32_t v = 0;
@@ -245,9 +284,39 @@ static NSString *textFromBytes(DescType type, NSData *bytes) {
 - (Boolean)booleanValue {
     return [self mineNumber].doubleValue != 0;
 }
+- (NSURL *)fileURLValue {
+    if (_type == 'alis') {
+        return [NSURL URLByResolvingBookmarkData:_bytes options:0 relativeToURL:nil
+                             bookmarkDataIsStale:NULL error:NULL];
+    }
+    if (_type == 'furl' || _type == 'aprl') {
+        NSString *s = textFromBytes(_type, _bytes);
+        if (!s.length) return nil;
+        if ([s hasPrefix:@"/"]) return [NSURL fileURLWithPath:s];
+        return [NSURL URLWithString:s];
+    }
+    NSString *s = textFromBytes(_type, _bytes);
+    if (s.length) {
+        if ([s hasPrefix:@"file:"]) return [NSURL URLWithString:s];
+        if ([s hasPrefix:@"/"]) return [NSURL fileURLWithPath:s];
+    }
+    return nil;
+}
+- (NSDate *)dateValue {
+    if (_type == 'ldt ' && _bytes.length == sizeof(int64_t)) {
+        int64_t secs = 0;
+        memcpy(&secs, _bytes.bytes, sizeof(secs));
+        return [NSDate dateWithTimeIntervalSinceReferenceDate:(double)secs - 3061152000.0];
+    }
+    return nil;
+}
 - (NSAppleEventDescriptor *)coerceToDescriptorType:(DescType)t {
     if (t == _type || t == typeWildCard)
         return snapshot(self);
+    if (t == 'furl') {
+        NSURL *url = self.fileURLValue;
+        return url ? [NSAppleEventDescriptor descriptorWithFileURL:url] : nil;
+    }
     if (t == typeUnicodeText || t == typeUTF8Text) {
         NSString *s = self.stringValue;
         if (!s)

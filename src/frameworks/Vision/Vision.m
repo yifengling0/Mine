@@ -330,6 +330,30 @@ static BOOL fail(NSError **error, VNErrorCode code, NSString *message) {
 @implementation VNGenerateAttentionBasedSaliencyImageRequest
 @end
 @implementation VNRecognizeTextRequest
+- (instancetype)initWithCompletionHandler:(VNRequestCompletionHandler)handler {
+    if ((self = [super initWithCompletionHandler:handler])) {
+        _recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        _recognitionLanguages = [@[@"en-US"] copy];
+        _customWords = [@[] copy];
+        _usesLanguageCorrection = YES;
+        _minimumTextHeight = 1.0f / 32.0f;
+    }
+    return self;
+}
++ (NSArray<NSString *> *)supportedRecognitionLanguagesForTextRecognitionLevel:(VNRequestTextRecognitionLevel)level
+                                                                     revision:(NSUInteger)revision error:(NSError **)error {
+    fail(error, VNErrorCodeNotImplemented, @"Text recognition is unavailable");
+    return nil;
+}
+- (NSArray<NSString *> *)supportedRecognitionLanguagesAndReturnError:(NSError **)error {
+    return [[self class] supportedRecognitionLanguagesForTextRecognitionLevel:self.recognitionLevel
+                                                                    revision:self.revision error:error];
+}
+- (void)dealloc {
+    [_recognitionLanguages release];
+    [_customWords release];
+    [super dealloc];
+}
 @end
 @implementation VNClassifyImageRequest
 @end

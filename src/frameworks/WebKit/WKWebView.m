@@ -15,6 +15,7 @@
 /* Shared with the website-data-store implementation. */
 @interface NSObject (MineWKWebsiteSession)
 - (NSString *)mineDataDirectory;
+- (void)mineCookiesChanged;
 - (void)mineAttachCookieSession:(MineWKSession *)session;
 - (void)mineDetachCookieSession:(MineWKSession *)session;
 @end
@@ -58,6 +59,7 @@ static uint32_t webEventTime(NSEvent *event) {
 }
 
 @implementation WKWebView {
+    BOOL _drawsBackground;
     WKWebViewConfiguration *_configuration;
     MineWKSession *_session;
     NSArray *_messageNames;
@@ -82,6 +84,9 @@ static uint32_t webEventTime(NSEvent *event) {
 @synthesize navigationDelegate = _navigationDelegate, UIDelegate = _UIDelegate;
 @synthesize URL = _URL, customUserAgent = _customUserAgent;
 @synthesize title = _title;
++ (BOOL)handlesURLScheme:(NSString *)scheme {
+    return mineWKHandlesURLScheme(scheme);
+}
 @synthesize estimatedProgress = _estimatedProgress, loading = _loading;
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -90,6 +95,7 @@ static uint32_t webEventTime(NSEvent *event) {
 }
 - (instancetype)initWithFrame:(NSRect)frame configuration:(WKWebViewConfiguration *)configuration {
     if ((self = [super initWithFrame:frame])) {
+        _drawsBackground = YES;
         _configuration = [configuration copy];
         if (!_configuration)
             _configuration = [[WKWebViewConfiguration alloc] init];
@@ -117,8 +123,16 @@ static uint32_t webEventTime(NSEvent *event) {
 }
 - (uint32_t)mineRenderingOptions {
     WKPreferences *preferences = _configuration.preferences;
-    return _legacyOptions | (preferences.javaScriptEnabled ? 0 : MINE_WEB_DISABLE_JAVASCRIPT) |
-        (preferences.javaScriptCanOpenWindowsAutomatically ? 0 : MINE_WEB_DISABLE_SCRIPT_WINDOWS);
+    return _legacyOptions | (_drawsBackground ? 0 : MINE_WEB_TRANSPARENT_BACKGROUND) |
+        (preferences.javaScriptEnabled ? 0 : MINE_WEB_DISABLE_JAVASCRIPT) |
+        (preferences.javaScriptCanOpenWindowsAutomatically ? 0 : MINE_WEB_DISABLE_SCRIPT_WINDOWS) |
+        (preferences.elementFullscreenEnabled ? 0 : MINE_WEB_DISABLE_FULLSCREEN);
+}
+- (void)setDrawsBackground:(BOOL)value {
+    if (_drawsBackground == value) return;
+    _drawsBackground = value;
+    [_session sendOperation:MINE_WEB_OPTIONS detail:[self mineRenderingOptions] body:nil completion:nil];
+    self.needsDisplay = YES;
 }
 - (void)mineSetLegacyOptions:(uint32_t)options {
     if (_legacyOptions == options) return;
@@ -307,7 +321,9 @@ static uint32_t webEventTime(NSEvent *event) {
         [store mineAttachCookieSession:_session];
     [self mineScriptHandlersChanged:nil];
     for (NSString *scheme in [_configuration mineURLSchemeHandlerNames]) {
-        if ([_configuration urlSchemeHandlerForURLScheme:scheme])
+        // The embedding app may override +handlesURLScheme:. Built-in
+        // schemes still use the browser's native network and origin policy.
+        if (!mineWKHandlesURLScheme(scheme) && [_configuration urlSchemeHandlerForURLScheme:scheme])
             [_session sendOperation:MINE_WEB_REGISTER_SCHEME detail:0
                                body:[scheme dataUsingEncoding:NSUTF8StringEncoding] completion:nil];
     }
@@ -437,6 +453,10 @@ static uint32_t webEventTime(NSEvent *event) {
 - (void)stopLoading {
     [_session sendOperation:MINE_WEB_STOP_LOADING detail:0 body:nil completion:nil];
 }
+- (void)stopLoading:(id)sender { [self stopLoading]; }
+- (void)reload:(id)sender { [self reload]; }
+- (void)goBack:(id)sender { [self goBack]; }
+- (void)goForward:(id)sender { [self goForward]; }
 - (void)evaluateJavaScript:(NSString *)script completionHandler:(void (^)(id, NSError *))completion {
     NSData *code = [script dataUsingEncoding:NSUTF8StringEncoding];
     if (code && code.length <= MINE_WEB_MAX_BYTES && [self mineEnsureSession]) {
@@ -622,6 +642,8 @@ static uint32_t webEventTime(NSEvent *event) {
         if(_sharedFrame.token)mine_web_frame_release(_sharedFrame.token);
         _sharedFrame=(struct mine_web_frame){0};
         [self mineAcceptSnapshot:packet.operation width:packet.detail body:body];
+    } else if (packet.operation == MINE_WEB_COOKIES_CHANGED) {
+        [_configuration.websiteDataStore mineCookiesChanged];
     } else if (packet.operation == MINE_WEB_NAVIGATION) {
         [self mineHandleNavigation:packet body:body];
     } else if (packet.operation == MINE_WEB_PROGRESS && packet.id == _activeNavigation) {

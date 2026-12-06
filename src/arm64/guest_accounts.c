@@ -89,3 +89,23 @@ struct group *getgrnam(const char *name) {
     if (!name) { errno = EINVAL; return NULL; }
     return group(0, name);
 }
+
+extern struct passwd *mine_host_arm64_getpwent(void);
+extern void mine_host_arm64_setpwent(void);
+extern void mine_host_arm64_endpwent(void);
+static _Thread_local struct passwd *enumeratedPassword;
+
+struct passwd *getpwent(void) {
+    struct passwd *next = mine_host_arm64_getpwent();
+    free(enumeratedPassword);
+    enumeratedPassword = next;
+    return next;
+}
+
+void setpwent(void) { mine_host_arm64_setpwent(); }
+
+void endpwent(void) {
+    mine_host_arm64_endpwent();
+    free(enumeratedPassword);
+    enumeratedPassword = NULL;
+}

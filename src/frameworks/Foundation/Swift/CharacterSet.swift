@@ -84,6 +84,10 @@ public struct CharacterSet : ReferenceConvertible, Equatable, Hashable, SetAlgeb
         _storage.longCharacterIsMember(member.value)
     }
 
+    public func isSuperset(of other: CharacterSet) -> Bool {
+        _storage.isSuperset(of: other._storage)
+    }
+
     @discardableResult
     public mutating func insert(_ newMember: Unicode.Scalar) -> (inserted: Bool, memberAfterInsert: Unicode.Scalar) {
         let inserted = !contains(newMember)

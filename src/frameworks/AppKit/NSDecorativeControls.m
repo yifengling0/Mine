@@ -20,6 +20,16 @@ static CGFloat positive(CGFloat v) {
     }
     return self;
 }
+- (void)sizeToFit {
+    if (_style != NSProgressIndicatorStyleSpinning)
+        return;
+    CGFloat side = 32;
+    if (_controlSize == NSControlSizeSmall)
+        side = 16;
+    else if (_controlSize == NSControlSizeMini)
+        side = 10;
+    [self setFrameSize:NSMakeSize(side, side)];
+}
 - (void)mineTimer {
     [_timer invalidate];
     [_timer release];

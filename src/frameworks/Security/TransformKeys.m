@@ -2,33 +2,67 @@
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CFNumber.h>
 #include <Security/Security.h>
+#include <Security/cssmerr.h>
 
 CFStringRef const kSecDigestSHA1 = CFSTR("SHA1 Digest");
 CFStringRef const kSecTransformInputAttributeName = CFSTR("INPUT");
 CFStringRef const kSecTransformOutputAttributeName = CFSTR("OUTPUT");
 CFStringRef const kSecTransformErrorDomain = CFSTR("com.apple.security.transforms.error");
 CFStringRef const kSecBase64Encoding = CFSTR("base64");
+CFStringRef const kSecBase32Encoding = CFSTR("base32");
 CFStringRef const kSecEncodeTypeAttribute = CFSTR("EncodeType");
 CFStringRef const kSecDecodeTypeAttribute = CFSTR("DecodeType");
 CFStringRef const kSecEncodeLineLengthAttribute = CFSTR("LineLength");
 CFStringRef const kSecLineLength64 = CFSTR("64");
 CFStringRef const kSecLineLength76 = CFSTR("76");
 
-@interface MineBase64Transform : NSObject {
+@interface MineEncodingTransform : NSObject {
 @public
     NSData *input;
     NSData *output;
     NSNumber *lineLength;
+    CFStringRef encoding;
     BOOL decoding;
     BOOL executed;
 }
 @end
 
-@implementation MineBase64Transform
+@implementation MineEncodingTransform
 - (void)dealloc {
     [input release];
     [output release];
     [lineLength release];
+    [super dealloc];
+}
+@end
+
+@interface MineReadTransform : NSObject {
+@public
+    CFReadStreamRef stream;
+    BOOL executed;
+}
+@end
+@implementation MineReadTransform
+- (void)dealloc {
+    if (stream) CFRelease(stream);
+    [super dealloc];
+}
+@end
+
+@interface MineTransformGroup : NSObject {
+@public
+    NSMutableArray *chains;
+    BOOL executed;
+}
+@end
+@implementation MineTransformGroup
+- (instancetype)init {
+    self = [super init];
+    if (self) chains = [NSMutableArray new];
+    return self;
+}
+- (void)dealloc {
+    [chains release];
     [super dealloc];
 }
 @end
@@ -41,11 +75,15 @@ static void transformError(CFErrorRef *error, CFIndex code, NSString *descriptio
 
 static SecTransformRef createTransform(CFTypeRef encoding, CFErrorRef *error, BOOL decoding) {
     if (error) *error = NULL;
-    if (encoding && !CFEqual(encoding, kSecBase64Encoding)) {
+    CFStringRef selected = kSecBase64Encoding;
+    if (encoding && CFEqual(encoding, kSecBase32Encoding))
+        selected = kSecBase32Encoding;
+    else if (encoding && !CFEqual(encoding, kSecBase64Encoding)) {
         transformError(error, kSecTransformErrorInvalidInput, @"Unsupported encoding");
         return NULL;
     }
-    MineBase64Transform *transform = [MineBase64Transform new];
+    MineEncodingTransform *transform = [MineEncodingTransform new];
+    transform->encoding = selected;
     transform->decoding = decoding;
     return (SecTransformRef)transform;
 }
@@ -59,7 +97,7 @@ SecTransformRef SecDecodeTransformCreate(CFTypeRef encoding, CFErrorRef *error) 
 }
 
 static BOOL isTransform(SecTransformRef transform) {
-    return [(id)transform isKindOfClass:[MineBase64Transform class]];
+    return [(id)transform isKindOfClass:MineEncodingTransform.class];
 }
 
 Boolean SecTransformSetAttribute(SecTransformRef reference, CFStringRef key, CFTypeRef value,
@@ -69,7 +107,7 @@ Boolean SecTransformSetAttribute(SecTransformRef reference, CFStringRef key, CFT
         transformError(error, kSecTransformInvalidArgument, @"Invalid transform or attribute");
         return false;
     }
-    MineBase64Transform *transform = (id)reference;
+    MineEncodingTransform *transform = (id)reference;
     @synchronized (transform) {
         if (transform->executed) {
             transformError(error, kSecTransformErrorUnsupportedAttribute, @"Transform has already executed");
@@ -77,7 +115,7 @@ Boolean SecTransformSetAttribute(SecTransformRef reference, CFStringRef key, CFT
         }
         if (CFEqual(key, kSecTransformInputAttributeName)) {
             if (value && CFGetTypeID(value) != CFDataGetTypeID()) {
-                transformError(error, kSecTransformErrorInvalidType, @"Base64 input must be data");
+                transformError(error, kSecTransformErrorInvalidType, @"Encoding input must be data");
                 return false;
             }
             NSData *inputCopy = [(NSData *)value copy];
@@ -113,22 +151,21 @@ Boolean SecTransformSetAttribute(SecTransformRef reference, CFStringRef key, CFT
 
 CFTypeRef SecTransformGetAttribute(SecTransformRef reference, CFStringRef key) {
     if (!isTransform(reference) || !key) return NULL;
-    MineBase64Transform *transform = (id)reference;
+    MineEncodingTransform *transform = (id)reference;
     @synchronized (transform) {
         if (CFEqual(key, kSecTransformInputAttributeName)) return (CFTypeRef)transform->input;
         if (CFEqual(key, kSecTransformOutputAttributeName)) return (CFTypeRef)transform->output;
         if (!transform->decoding && CFEqual(key, kSecEncodeLineLengthAttribute))
             return (CFTypeRef)transform->lineLength;
         CFStringRef type = transform->decoding ? kSecDecodeTypeAttribute : kSecEncodeTypeAttribute;
-        return CFEqual(key, type) ? kSecBase64Encoding : NULL;
+        return CFEqual(key, type) ? transform->encoding : NULL;
     }
 }
 
-static NSData *encodeBase64(NSData *input, NSUInteger lineLength) {
-    NSData *encoded = [input base64EncodedDataWithOptions:0];
+static NSData *wrapEncodedLines(NSData *encoded, NSUInteger lineLength, NSUInteger quantum) {
     if (!lineLength || lineLength >= encoded.length)
         return encoded;
-    lineLength = lineLength < 4 ? 4 : lineLength - lineLength % 4;
+    lineLength = lineLength < quantum ? quantum : lineLength - lineLength % quantum;
     const uint8_t *bytes = encoded.bytes;
     NSUInteger length = encoded.length;
     if (length > NSUIntegerMax - (length - 1) / lineLength)
@@ -144,7 +181,7 @@ static NSData *encodeBase64(NSData *input, NSUInteger lineLength) {
     return lines;
 }
 
-static NSData *decodeBase64(NSData *input) {
+static NSData *stripEncodingWhitespace(NSData *input) {
     const uint8_t *bytes = input.bytes;
     NSUInteger start = 0;
     NSMutableData *filtered = nil;
@@ -156,16 +193,191 @@ static NSData *decodeBase64(NSData *input) {
         start = i + 1;
     }
     if (filtered) [filtered appendBytes:bytes + start length:input.length - start];
-    return [[[NSData alloc] initWithBase64EncodedData:filtered ?: input options:0] autorelease];
+    return filtered ?: input;
+}
+
+static NSData *encodeBase32(NSData *input) {
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    NSUInteger groups = input.length / 5 + (input.length % 5 != 0);
+    if (groups > NSUIntegerMax / 8) return nil;
+    NSMutableData *result = [NSMutableData dataWithLength:groups * 8];
+    const uint8_t *source = input.bytes;
+    uint8_t *target = result.mutableBytes;
+    NSUInteger output = 0;
+    uint32_t bits = 0;
+    unsigned available = 0;
+    for (NSUInteger i = 0; i < input.length; ++i) {
+        bits = (bits << 8) | source[i];
+        available += 8;
+        while (available >= 5) {
+            available -= 5;
+            target[output++] = alphabet[(bits >> available) & 31];
+        }
+    }
+    if (available) target[output++] = alphabet[(bits << (5 - available)) & 31];
+    while (output < result.length) target[output++] = '=';
+    return result;
+}
+
+static NSData *decodeBase32(NSData *input) {
+    if (input.length % 8) return nil;
+    const uint8_t *source = input.bytes;
+    NSUInteger end = input.length;
+    while (end && source[end - 1] == '=') --end;
+    NSUInteger padding = input.length - end;
+    if (padding != 0 && padding != 1 && padding != 3 && padding != 4 && padding != 6) return nil;
+    NSUInteger size = end / 8 * 5 + end % 8 * 5 / 8;
+    NSMutableData *result = [NSMutableData dataWithLength:size];
+    uint8_t *target = result.mutableBytes;
+    NSUInteger output = 0;
+    uint32_t bits = 0;
+    unsigned available = 0;
+    for (NSUInteger i = 0; i < end; ++i) {
+        uint8_t character = source[i];
+        unsigned value;
+        if (character >= 'A' && character <= 'Z') value = character - 'A';
+        else if (character >= 'a' && character <= 'z') value = character - 'a';
+        else if (character >= '2' && character <= '7') value = character - '2' + 26;
+        else return nil;
+        bits = (bits << 5) | value;
+        available += 5;
+        if (available >= 8) {
+            available -= 8;
+            target[output++] = (uint8_t)(bits >> available);
+        }
+    }
+    return (bits & ((1u << available) - 1)) ? nil : result;
+}
+
+SecGroupTransformRef SecTransformCreateGroupTransform(void) {
+    return (SecGroupTransformRef)[MineTransformGroup new];
+}
+
+SecTransformRef SecTransformCreateReadTransformWithReadStream(CFReadStreamRef stream) {
+    if (!stream) return NULL;
+    MineReadTransform *transform = [MineReadTransform new];
+    if (transform) transform->stream = (CFReadStreamRef)CFRetain(stream);
+    return (SecTransformRef)transform;
+}
+
+SecGroupTransformRef SecTransformConnectTransforms(SecTransformRef source, CFStringRef outputKey,
+    SecTransformRef destination, CFStringRef inputKey, SecGroupTransformRef group, CFErrorRef *error) {
+    if (error) *error = NULL;
+    if (![(id)group isKindOfClass:MineTransformGroup.class] ||
+        (!isTransform(source) && ![(id)source isKindOfClass:MineReadTransform.class]) ||
+        !isTransform(destination) || source == destination || !outputKey || !inputKey ||
+        !CFEqual(outputKey, kSecTransformOutputAttributeName) || !CFEqual(inputKey, kSecTransformInputAttributeName)) {
+        transformError(error, kSecTransformInvalidArgument, @"Invalid transform connection");
+        return NULL;
+    }
+    MineTransformGroup *graph = (id)group;
+    @synchronized (graph) {
+        if (graph->executed) {
+            transformError(error, kSecTransformErrorUnsupportedAttribute, @"Transform group has already executed");
+            return NULL;
+        }
+        NSMutableArray *before = nil, *after = nil;
+        for (NSMutableArray *chain in graph->chains) {
+            if ([chain containsObject:(id)source]) {
+                if (chain.lastObject == (id)source) before = chain;
+                else {
+                    transformError(error, kSecTransformErrorMoreThanOneOutput, @"Source output is already connected");
+                    return NULL;
+                }
+            }
+            if ([chain containsObject:(id)destination]) {
+                if (chain.firstObject == (id)destination) after = chain;
+                else {
+                    transformError(error, kSecTransformErrorInvalidInput, @"Destination input is already connected");
+                    return NULL;
+                }
+            }
+        }
+        if (before && before == after) {
+            transformError(error, kSecTransformErrorInvalidInput, @"Transform connection would form a cycle");
+            return NULL;
+        }
+        if (!before) {
+            before = [NSMutableArray arrayWithObject:(id)source];
+            [graph->chains addObject:before];
+        }
+        if (after) {
+            [before addObjectsFromArray:after];
+            [graph->chains removeObjectIdenticalTo:after];
+        } else [before addObject:(id)destination];
+        return group;
+    }
+}
+
+static CFTypeRef readTransform(MineReadTransform *transform, CFErrorRef *error) {
+    @synchronized (transform) {
+        if (transform->executed) {
+            transformError(error, kSecTransformErrorMoreThanOneOutput, @"Read transform has already executed");
+            return NULL;
+        }
+        transform->executed = YES;
+        CFReadStreamRef stream = transform->stream;
+        BOOL opened = CFReadStreamGetStatus(stream) == kCFStreamStatusNotOpen;
+        if (opened && !CFReadStreamOpen(stream)) {
+            if (error) *error = CFReadStreamCopyError(stream);
+            if (error && !*error) transformError(error, kSecTransformErrorInvalidInput, @"Could not open stream");
+            return NULL;
+        }
+        NSMutableData *data = [NSMutableData data];
+        uint8_t block[8192];
+        CFIndex length;
+        @try {
+            while ((length = CFReadStreamRead(stream, block, sizeof(block))) > 0)
+                [data appendBytes:block length:(NSUInteger)length];
+            if (length < 0 && error) {
+                *error = CFReadStreamCopyError(stream);
+                if (!*error) transformError(error, kSecTransformErrorInvalidInput, @"Could not read stream");
+            }
+        } @finally {
+            if (opened) CFReadStreamClose(stream);
+        }
+        return length < 0 ? NULL : (CFTypeRef)[data copy];
+    }
+}
+
+static CFTypeRef executeGroup(MineTransformGroup *group, CFErrorRef *error) {
+    NSArray *chain;
+    @synchronized (group) {
+        if (group->executed || group->chains.count != 1) {
+            transformError(error, kSecTransformErrorMoreThanOneOutput, @"The group must have a single output");
+            return NULL;
+        }
+        chain = [[group->chains.firstObject copy] autorelease];
+        group->executed = YES;
+    }
+    CFTypeRef data = NULL;
+    for (id stage in chain) {
+        if (data) {
+            Boolean accepted = SecTransformSetAttribute((SecTransformRef)stage, kSecTransformInputAttributeName, data, error);
+            CFRelease(data);
+            if (!accepted) return NULL;
+        }
+        data = SecTransformExecute((SecTransformRef)stage, error);
+        if (!data) return NULL;
+    }
+    return data;
 }
 
 CFTypeRef SecTransformExecute(SecTransformRef reference, CFErrorRef *error) {
+    if ([(id)reference isKindOfClass:MineTransformGroup.class]) {
+        if (error) *error = NULL;
+        return executeGroup((id)reference, error);
+    }
+    if ([(id)reference isKindOfClass:MineReadTransform.class]) {
+        if (error) *error = NULL;
+        return readTransform((id)reference, error);
+    }
     if (error) *error = NULL;
     if (!isTransform(reference)) {
         transformError(error, kSecTransformInvalidArgument, @"Invalid transform");
         return NULL;
     }
-    MineBase64Transform *transform = (id)reference;
+    MineEncodingTransform *transform = (id)reference;
     @synchronized (transform) {
         if (transform->executed) {
             transformError(error, kSecTransformErrorMoreThanOneOutput, @"Transform has already executed");
@@ -176,10 +388,19 @@ CFTypeRef SecTransformExecute(SecTransformRef reference, CFErrorRef *error) {
             return NULL;
         }
         transform->executed = YES;
-        NSData *output = transform->decoding ? decodeBase64(transform->input)
-                                             : encodeBase64(transform->input, transform->lineLength.unsignedIntValue);
+        BOOL base32 = transform->encoding == kSecBase32Encoding;
+        NSData *output;
+        if (transform->decoding) {
+            NSData *input = stripEncodingWhitespace(transform->input);
+            output = base32 ? decodeBase32(input) :
+                [[[NSData alloc] initWithBase64EncodedData:input options:0] autorelease];
+        } else {
+            NSData *encoded = base32 ? encodeBase32(transform->input) :
+                [transform->input base64EncodedDataWithOptions:0];
+            output = wrapEncodedLines(encoded, transform->lineLength.unsignedIntValue, base32 ? 8 : 4);
+        }
         if (!output) {
-            transformError(error, kSecTransformErrorInvalidInput, @"Invalid Base64 data");
+            transformError(error, kSecTransformErrorInvalidInput, @"Invalid encoded data");
             return NULL;
         }
         transform->output = [output copy];
@@ -206,7 +427,15 @@ CFStringRef SecCopyErrorMessageString(OSStatus status, void *reserved) {
         case errSecUnknownFormat: message = CFSTR("The data format is unknown."); break;
         case errSecDecode: message = CFSTR("The data could not be decoded."); break;
         case errSecInvalidCertificateRef: message = CFSTR("The certificate reference is invalid."); break;
-        case errSecVerifyFailed: message = CFSTR("The signature could not be verified."); break;
+        case errSecVerifyFailed:
+        case CSSMERR_TP_VERIFICATION_FAILURE: message = CFSTR("The signature could not be verified."); break;
+        case CSSMERR_TP_CERT_REVOKED: message = CFSTR("The certificate was revoked."); break;
+        case CSSMERR_TP_CERT_EXPIRED: message = CFSTR("The certificate has expired."); break;
+        case CSSMERR_TP_CERT_NOT_VALID_YET: message = CFSTR("The certificate is not yet valid."); break;
+        case CSSMERR_TP_NOT_TRUSTED: message = CFSTR("The certificate chain is not trusted."); break;
+        case CSSMERR_APPLETP_HOSTNAME_MISMATCH: message = CFSTR("The certificate does not match the host name."); break;
+        case CSSMERR_APPLETP_INCOMPLETE_REVOCATION_CHECK: message = CFSTR("Certificate revocation could not be checked."); break;
+        case CSSMERR_TP_VERIFY_ACTION_FAILED: message = CFSTR("The certificate failed the trust policy."); break;
         case errSecMissingEntitlement: message = CFSTR("A required entitlement is missing."); break;
         default: return NULL;
     }

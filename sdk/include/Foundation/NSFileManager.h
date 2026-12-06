@@ -5,8 +5,33 @@
 #import <Foundation/NSError.h>
 #import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSURL.h>
-@class NSDate, NSDirectoryEnumerator;
+@class NSDate, NSDirectoryEnumerator, NSFileManager;
 @protocol NSCoding;
+@protocol NSFileManagerDelegate <NSObject>
+@optional
+- (BOOL)fileManager:(NSFileManager *)manager shouldCopyItemAtPath:(NSString *)source toPath:(NSString *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldCopyItemAtURL:(NSURL *)source toURL:(NSURL *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldMoveItemAtPath:(NSString *)source toPath:(NSString *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldMoveItemAtURL:(NSURL *)source toURL:(NSURL *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldLinkItemAtPath:(NSString *)source toPath:(NSString *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldLinkItemAtURL:(NSURL *)source toURL:(NSURL *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldRemoveItemAtPath:(NSString *)path;
+- (BOOL)fileManager:(NSFileManager *)manager shouldRemoveItemAtURL:(NSURL *)url;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error
+    copyingItemAtPath:(NSString *)source toPath:(NSString *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error
+    copyingItemAtURL:(NSURL *)source toURL:(NSURL *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error
+    movingItemAtPath:(NSString *)source toPath:(NSString *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error
+    movingItemAtURL:(NSURL *)source toURL:(NSURL *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error
+    linkingItemAtPath:(NSString *)source toPath:(NSString *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error
+    linkingItemAtURL:(NSURL *)source toURL:(NSURL *)destination;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error removingItemAtPath:(NSString *)path;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error removingItemAtURL:(NSURL *)url;
+@end
 FOUNDATION_EXPORT NSString *const NSUbiquityIdentityDidChangeNotification;
 FOUNDATION_EXPORT NSString *NSFileTypeForHFSTypeCode(uint32_t code);
 typedef NSString *NSFileAttributeKey, *NSFileAttributeType;
@@ -15,6 +40,7 @@ FOUNDATION_EXPORT NSFileAttributeKey const NSFileType, NSFileSize, NSFileModific
     NSFileReferenceCount, NSFileSystemFileNumber, NSFileSystemNumber, NSFileSystemSize,
     NSFileSystemFreeSize, NSFileSystemNodes, NSFileSystemFreeNodes, NSFileOwnerAccountName,
     NSFileGroupOwnerAccountName, NSFileHFSCreatorCode, NSFileHFSTypeCode, NSFileExtensionHidden, NSFileImmutable;
+FOUNDATION_EXPORT NSString *const NSFileBusy;
 FOUNDATION_EXPORT NSFileAttributeType const NSFileTypeDirectory, NSFileTypeRegular,
     NSFileTypeSymbolicLink, NSFileTypeCharacterSpecial, NSFileTypeBlockSpecial, NSFileTypeSocket,
     NSFileTypeUnknown;
@@ -34,6 +60,7 @@ typedef NSInteger NSURLRelationship;
 enum { NSURLRelationshipContains = 0, NSURLRelationshipSame = 1, NSURLRelationshipOther = 2 };
 @interface NSFileManager : NSObject
 + (NSFileManager *)defaultManager;
+@property(nonatomic, weak) id<NSFileManagerDelegate> delegate;
 @property(readonly, copy, nullable) id<NSObject, NSCopying, NSCoding> ubiquityIdentityToken;
 - (NSURL *)URLForUbiquityContainerIdentifier:(NSString *)identifier;
 - (nullable NSURL *)containerURLForSecurityApplicationGroupIdentifier:(NSString *)identifier;
@@ -67,6 +94,7 @@ enum { NSURLRelationshipContains = 0, NSURLRelationshipSame = 1, NSURLRelationsh
 - (BOOL)moveItemAtPath:(NSString *)from toPath:(NSString *)to error:(NSError **)error;
 - (BOOL)moveItemAtURL:(NSURL *)from toURL:(NSURL *)to error:(NSError **)error;
 - (BOOL)linkItemAtPath:(NSString *)from toPath:(NSString *)to error:(NSError **)error;
+- (BOOL)linkItemAtURL:(NSURL *)from toURL:(NSURL *)to error:(NSError **)error;
 - (NSString *)destinationOfSymbolicLinkAtPath:(NSString *)path error:(NSError **)error;
 - (BOOL)createSymbolicLinkAtPath:(NSString *)path
              withDestinationPath:(NSString *)dest
@@ -89,6 +117,7 @@ enum { NSURLRelationshipContains = 0, NSURLRelationshipSame = 1, NSURLRelationsh
                 error:(NSError **)error;
 - (NSDictionary *)attributesOfFileSystemForPath:(NSString *)path error:(NSError **)error;
 - (NSString *)displayNameAtPath:(NSString *)path;
+- (NSArray<NSString *> *)componentsToDisplayForPath:(NSString *)path;
 - (NSString *)stringWithFileSystemRepresentation:(const char *)str length:(NSUInteger)n;
 - (NSArray<NSURL *> *)URLsForDirectory:(NSSearchPathDirectory)directory
                              inDomains:(NSSearchPathDomainMask)domains;

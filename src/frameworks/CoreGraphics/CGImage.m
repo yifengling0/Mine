@@ -14,6 +14,7 @@
     size_t width,height,bitsPerPixel,bytesPerRow;
     CGColorSpaceRef space;
     CGDataProviderRef provider;
+    CFStringRef sourceType;
     CGBitmapInfo info;
     CGColorRenderingIntent intent;
     CGFloat decode[6];
@@ -24,11 +25,20 @@
 - (void)dealloc {
     CGDataProviderRelease(provider);
     CGColorSpaceRelease(space);
+    if (sourceType) CFRelease(sourceType);
     [super dealloc];
 }
 @end
 
 CFTypeID CGImageGetTypeID(void) { return (CFTypeID)MineCGImage.class; }
+CFStringRef CGImageGetUTType(CGImageRef ref) {
+    MineCGImage *image = (MineCGImage *)ref;
+    return [image isKindOfClass:MineCGImage.class] ? image->sourceType : NULL;
+}
+void mine_cgimage_set_type(CGImageRef ref, CFStringRef type) {
+    MineCGImage *image = (MineCGImage *)ref;
+    if (image && type && !image->sourceType) image->sourceType = CFRetain(type);
+}
 CGImageRef CGImageCreate(size_t width,size_t height,size_t bitsPerComponent,
     size_t bitsPerPixel,size_t bytesPerRow,CGColorSpaceRef space,CGBitmapInfo info,
     CGDataProviderRef provider,const CGFloat *decode,bool shouldInterpolate,
@@ -102,11 +112,8 @@ static void releaseCroppedPixels(void *info,const void *bytes,size_t length) {
     (void)length;
     free((void *)bytes);
 }
-CGImageRef CGImageCreateWithJPEGDataProvider(CGDataProviderRef source,const CGFloat *decode,
-    bool shouldInterpolate,CGColorRenderingIntent intent) {
-    size_t length=0;
-    const uint8_t *bytes=mine_cg_data_provider_bytes(source,&length);
-    if(!bytes || length<3 || bytes[0]!=0xff || bytes[1]!=0xd8 || bytes[2]!=0xff)return NULL;
+static CGImageRef imageFromEncodedBytes(const uint8_t *bytes, size_t length, CGImageAlphaInfo alpha,
+    const CGFloat *decode, bool shouldInterpolate, CGColorRenderingIntent intent, CFStringRef type) {
     int width=0,height=0;
     uint32_t *pixels=mineDecodeBitmap(bytes,length,&width,&height);
     if(!pixels)return NULL;
@@ -114,11 +121,32 @@ CGImageRef CGImageCreateWithJPEGDataProvider(CGDataProviderRef source,const CGFl
     CGDataProviderRef provider=CGDataProviderCreateWithData(NULL,pixels,row*(size_t)height,releaseCroppedPixels);
     if(!provider){free(pixels);return NULL;}
     CGColorSpaceRef color=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef result=CGImageCreate(width,height,8,32,row,color,kCGImageAlphaNoneSkipFirst|kCGBitmapByteOrder32Little,
+    CGImageRef result=CGImageCreate(width,height,8,32,row,color,alpha|kCGBitmapByteOrder32Little,
         provider,decode,shouldInterpolate,intent);
+    mine_cgimage_set_type(result, type);
     CGColorSpaceRelease(color);
     CGDataProviderRelease(provider);
     return result;
+}
+CGImageRef CGImageCreateWithJPEGDataProvider(CGDataProviderRef source, const CGFloat *decode,
+    bool shouldInterpolate, CGColorRenderingIntent intent) {
+    static const uint8_t signature[] = {0xff, 0xd8, 0xff};
+    size_t length = 0;
+    const uint8_t *bytes = mine_cg_data_provider_bytes(source, &length);
+    if (!bytes || length < sizeof(signature) || memcmp(bytes, signature, sizeof(signature)))
+        return NULL;
+    return imageFromEncodedBytes(bytes, length, kCGImageAlphaNoneSkipFirst, decode, shouldInterpolate, intent,
+                                 (CFStringRef)@"public.jpeg");
+}
+CGImageRef CGImageCreateWithPNGDataProvider(CGDataProviderRef source, const CGFloat *decode,
+    bool shouldInterpolate, CGColorRenderingIntent intent) {
+    static const uint8_t signature[] = {137, 'P', 'N', 'G', 13, 10, 26, 10};
+    size_t length = 0;
+    const uint8_t *bytes = mine_cg_data_provider_bytes(source, &length);
+    if (!bytes || length < sizeof(signature) || memcmp(bytes, signature, sizeof(signature)))
+        return NULL;
+    return imageFromEncodedBytes(bytes, length, kCGImageAlphaPremultipliedFirst, decode, shouldInterpolate, intent,
+                                 (CFStringRef)@"public.png");
 }
 CGImageRef CGImageCreateWithImageInRect(CGImageRef ref,CGRect rect) {
     MineCGImage *image=(MineCGImage *)ref;
@@ -327,6 +355,7 @@ static CGImageRef copyImage(MineCGImage *image,CGColorSpaceRef space) {
     copy->info=image->info;copy->intent=image->intent;
     copy->hasDecode=image->hasDecode;copy->shouldInterpolate=image->shouldInterpolate;
     copy->isMask=image->isMask;
+    mine_cgimage_set_type((CGImageRef)copy, image->sourceType);
     memcpy(copy->decode,image->decode,sizeof(copy->decode));
     return (CGImageRef)copy;
 }

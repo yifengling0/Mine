@@ -82,3 +82,75 @@
 }},
 {"_mine_host_xar_prop_get", [](Cpu &cpu, State &s) { cpu.xarProperty(s,false); }},
 {"_mine_host_xar_subdoc_prop_get", [](Cpu &cpu, State &s) { cpu.xarProperty(s,true); }},
+{"_mine_host_xar_add_frombuffer", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] {
+        static const auto add = reinterpret_cast<decltype(&xar_add_frombuffer)>(
+            xar_symbol("_mine_host_xar_add_frombuffer"));
+        const auto archive = cpu.process_.xarArchives.find(s.x[0]);
+        auto *parent = cpu.findXarEntry(s.x[1], false);
+        if (archive == cpu.process_.xarArchives.end() ||
+            (s.x[1] && (!parent || parent->archive != archive->first)) || (!s.x[3] && s.x[4])) {
+            s.x[0] = 0;
+            return;
+        }
+        char empty = 0;
+        auto *buffer = s.x[4] ? const_cast<char *>(static_cast<const char *>(cpu.readable(s.x[3], s.x[4]))) : &empty;
+        auto file = add(static_cast<xar_t>(archive->second.get()),
+                        parent ? static_cast<xar_file_t>(parent->native) : nullptr,
+                        cpu.cString(s.x[2]).data(), buffer, s.x[4]);
+        s.x[0] = cpu.xarEntry(file, archive->first, false);
+    });
+}},
+{"_mine_host_xar_add_frompath", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] {
+        static const auto add = reinterpret_cast<decltype(&xar_add_frompath)>(
+            xar_symbol("_mine_host_xar_add_frompath"));
+        const auto archive = cpu.process_.xarArchives.find(s.x[0]);
+        auto *parent = cpu.findXarEntry(s.x[1], false);
+        if (archive == cpu.process_.xarArchives.end() ||
+            (s.x[1] && (!parent || parent->archive != archive->first))) {
+            s.x[0] = 0;
+            return;
+        }
+        auto file = add(static_cast<xar_t>(archive->second.get()),
+                        parent ? static_cast<xar_file_t>(parent->native) : nullptr,
+                        cpu.cString(s.x[2]).data(), cpu.cString(s.x[3]).data());
+        s.x[0] = cpu.xarEntry(file, archive->first, false);
+    });
+}},
+{"_mine_host_xar_opt_set", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, -1, [&] {
+        static const auto set = reinterpret_cast<decltype(&xar_opt_set)>(xar_symbol("_mine_host_xar_opt_set"));
+        const auto archive = cpu.process_.xarArchives.find(s.x[0]);
+        s.x[0] = archive == cpu.process_.xarArchives.end() ? -1 :
+            set(static_cast<xar_t>(archive->second.get()), cpu.cString(s.x[1]).data(),
+                cpu.cString(s.x[2]).data());
+    });
+}},
+{"_mine_host_xar_prop_set", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, -1, [&] {
+        static const auto set = reinterpret_cast<decltype(&xar_prop_set)>(xar_symbol("_mine_host_xar_prop_set"));
+        auto *entry = cpu.findXarEntry(s.x[0], false);
+        s.x[0] = entry ? set(static_cast<xar_file_t>(entry->native), cpu.cString(s.x[1]).data(),
+                            optionalString(cpu, s.x[2])) : -1;
+    });
+}},
+{"_mine_host_xar_subdoc_new", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] {
+        static const auto create = reinterpret_cast<decltype(&xar_subdoc_new)>(
+            xar_symbol("_mine_host_xar_subdoc_new"));
+        const auto archive = cpu.process_.xarArchives.find(s.x[0]);
+        if (archive == cpu.process_.xarArchives.end()) { s.x[0] = 0; return; }
+        auto entry = create(static_cast<xar_t>(archive->second.get()), cpu.cString(s.x[1]).data());
+        s.x[0] = cpu.xarEntry(entry, archive->first, true);
+    });
+}},
+{"_mine_host_xar_subdoc_prop_set", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, -1, [&] {
+        static const auto set = reinterpret_cast<decltype(&xar_subdoc_prop_set)>(
+            xar_symbol("_mine_host_xar_subdoc_prop_set"));
+        auto *entry = cpu.findXarEntry(s.x[0], true);
+        s.x[0] = entry ? set(static_cast<xar_subdoc_t>(entry->native), cpu.cString(s.x[1]).data(),
+                            optionalString(cpu, s.x[2])) : -1;
+    });
+}},

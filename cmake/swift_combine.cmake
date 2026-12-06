@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-option(MINE_BUILD_SWIFT_COMBINE "Build the real source Combine dataflow candidate; original Apple ABI unproved" OFF)
 if(MINE_BUILD_SWIFT_COMBINE AND NOT MINE_BUILD_SWIFT_RUNTIME)
   message(FATAL_ERROR "MINE_BUILD_SWIFT_COMBINE requires MINE_BUILD_SWIFT_RUNTIME=ON")
 endif()

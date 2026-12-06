@@ -3,9 +3,13 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 static char visibilityKey;
+static char customSpacingKey;
 @implementation NSStackView {
     NSMutableArray *_areas[3];
+    NSMapTable *_visibilityPriorities;
     BOOL _organizing;
+    float _huggingPriority[2];
+    float _clippingResistancePriority[2];
 }
 - (instancetype)initWithFrame:(NSRect)f {
     if ((self = [super initWithFrame:f])) {
@@ -20,6 +24,9 @@ static char visibilityKey;
 }
 + (instancetype)stackViewWithViews:(NSArray *)views {
     NSStackView *s = [[[self alloc] initWithFrame:NSZeroRect] autorelease];
+    // The arranged views and the caller's anchors determine the size of a
+    // factory-created stack. Its initial empty frame supplies no constraints.
+    s.translatesAutoresizingMaskIntoConstraints = NO;
     for (NSView *v in views)
         [s addArrangedSubview:v];
     return s;
@@ -50,7 +57,8 @@ static char visibilityKey;
     self.needsLayout = YES;
 }
 - (void)mineAttach:(NSView *)v {
-    BOOL detaching = _detachesHiddenViews && v.hidden;
+    BOOL detaching = (_detachesHiddenViews && v.hidden) ||
+        [self visibilityPriorityForView:v] == NSStackViewVisibilityPriorityNotVisible;
     _organizing = YES;
     @try {
         if (detaching && v.superview == self)
@@ -91,6 +99,55 @@ static char visibilityKey;
     NSMutableArray *group = [self mineArea:g];
     [self mineAdd:v in:group at:group.count];
 }
+- (void)insertView:(NSView *)v atIndex:(NSUInteger)index inGravity:(NSInteger)g {
+    NSMutableArray *group = [self mineArea:g];
+    if (index > group.count) index = group.count;
+    [self mineAdd:v in:group at:index];
+}
+- (void)removeView:(NSView *)v {
+    [self removeArrangedSubview:v];
+    if (v.superview == self) [v removeFromSuperview];
+}
+- (NSArray *)views {
+    return self.arrangedSubviews;
+}
+- (void)setCustomSpacing:(CGFloat)spacing afterView:(NSView *)view {
+    if (!view) return;
+    objc_setAssociatedObject(view, &customSpacingKey, @(spacing), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self mineInvalidate];
+}
+- (CGFloat)customSpacingAfterView:(NSView *)view {
+    NSNumber *n = view ? objc_getAssociatedObject(view, &customSpacingKey) : nil;
+    return n ? (CGFloat)n.doubleValue : 3.4028234663852886e+38; /* NSStackViewSpacingUseDefault */
+}
+- (void)setVisibilityPriority:(NSStackViewVisibilityPriority)priority forView:(NSView *)view {
+    if (!view || [self visibilityPriorityForView:view] == priority) return;
+    if (!_visibilityPriorities) _visibilityPriorities = [[NSMapTable weakToStrongObjectsMapTable] retain];
+    [_visibilityPriorities setObject:@(priority) forKey:view];
+    if (objc_getAssociatedObject(view, &visibilityKey) == self) [self mineAttach:view];
+}
+- (NSStackViewVisibilityPriority)visibilityPriorityForView:(NSView *)view {
+    NSNumber *n = view ? [_visibilityPriorities objectForKey:view] : nil;
+    return n ? n.floatValue : NSStackViewVisibilityPriorityMustHold;
+}
+- (void)setHuggingPriority:(float)priority forOrientation:(NSUserInterfaceLayoutOrientation)orientation {
+    if (orientation == NSUserInterfaceLayoutOrientationHorizontal || orientation == NSUserInterfaceLayoutOrientationVertical)
+        _huggingPriority[orientation] = priority;
+}
+- (float)huggingPriorityForOrientation:(NSUserInterfaceLayoutOrientation)orientation {
+    if (orientation == NSUserInterfaceLayoutOrientationHorizontal || orientation == NSUserInterfaceLayoutOrientationVertical)
+        return _huggingPriority[orientation] ?: 500.0f;
+    return 500.0f;
+}
+- (void)setClippingResistancePriority:(float)priority forOrientation:(NSUserInterfaceLayoutOrientation)orientation {
+    if (orientation == NSUserInterfaceLayoutOrientationHorizontal || orientation == NSUserInterfaceLayoutOrientationVertical)
+        _clippingResistancePriority[orientation] = priority;
+}
+- (float)clippingResistancePriorityForOrientation:(NSUserInterfaceLayoutOrientation)orientation {
+    if (orientation == NSUserInterfaceLayoutOrientationHorizontal || orientation == NSUserInterfaceLayoutOrientationVertical)
+        return _clippingResistancePriority[orientation] ?: 1000.0f;
+    return 1000.0f;
+}
 - (void)addArrangedSubview:(NSView *)v {
     [self addView:v inGravity:NSStackViewGravityLeading];
 }
@@ -111,6 +168,7 @@ static char visibilityKey;
         if (i != NSNotFound) {
             [v removeObserver:self forKeyPath:@"hidden" context:&visibilityKey];
             objc_setAssociatedObject(v, &visibilityKey, nil, OBJC_ASSOCIATION_ASSIGN);
+            [_visibilityPriorities removeObjectForKey:v];
             [_areas[k] removeObjectAtIndex:i];
             [self mineInvalidate];
             break;
@@ -186,6 +244,7 @@ STACK_PROP(NSUserInterfaceLayoutOrientation, Orientation, orientation)
         objc_setAssociatedObject(v, &visibilityKey, nil, OBJC_ASSOCIATION_ASSIGN);
     for (int i = 0; i < 3; i++)
         [_areas[i] release];
+    [_visibilityPriorities release];
     [super dealloc];
 }
 @end

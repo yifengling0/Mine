@@ -44,3 +44,5 @@ CFStringRef SecCopyErrorMessageString(OSStatus status, void *reserved);
 #define errSecNoSuchKeychain (-25294)
 #define errSecInvalidKeychain (-25295)
 #define errSecDuplicateKeychain (-25296)
+#define errSecDuplicateCallback (-25297)
+#define errSecInvalidCallback (-25298)

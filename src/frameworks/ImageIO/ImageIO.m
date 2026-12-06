@@ -37,6 +37,7 @@ const CFStringRef kCGImagePropertyGPSLongitude=(CFStringRef)@"Longitude", kCGIma
 const CFStringRef kCGImagePropertyTIFFDateTime=(CFStringRef)@"DateTime";
 const CFStringRef kCGImagePropertyIPTCDictionary=(CFStringRef)@"{IPTC}";
 const CFStringRef kCGImagePropertyMakerCanonDictionary=(CFStringRef)@"{MakerCanon}";
+const CFStringRef kCGImagePropertyMakerAppleDictionary=(CFStringRef)@"{MakerApple}";
 const CFStringRef kCGImagePropertyMakerNikonDictionary=(CFStringRef)@"{MakerNikon}";
 const CFStringRef kCGImagePropertyPNGDictionary=(CFStringRef)@"{PNG}";
 const CFStringRef kCGImagePropertyRawDictionary=(CFStringRef)@"{Raw}";
@@ -47,6 +48,7 @@ const CFStringRef kCGImagePropertyDepth=(CFStringRef)@"Depth";
 const CFStringRef kCGImagePropertyProfileName=(CFStringRef)@"ProfileName";
 const CFStringRef kCGImagePropertyAPNGDelayTime=(CFStringRef)@"DelayTime";
 const CFStringRef kCGImagePropertyAPNGUnclampedDelayTime=(CFStringRef)@"UnclampedDelayTime";
+const CFStringRef kCGImagePropertyAPNGLoopCount=(CFStringRef)@"LoopCount";
 const CFStringRef kCGImagePropertyGIFDictionary=(CFStringRef)@"{GIF}";
 const CFStringRef kCGImagePropertyGIFDelayTime=(CFStringRef)@"DelayTime";
 const CFStringRef kCGImagePropertyGIFUnclampedDelayTime=(CFStringRef)@"UnclampedDelayTime";
@@ -54,8 +56,11 @@ const CFStringRef kCGImagePropertyGIFLoopCount=(CFStringRef)@"LoopCount";
 const CFStringRef kCGImagePropertyGIFHasGlobalColorMap=(CFStringRef)@"HasGlobalColorMap";
 const CFStringRef kCGImageDestinationLossyCompressionQuality=(CFStringRef)@"kCGImageDestinationLossyCompressionQuality";
 const CFStringRef kCGImageDestinationBackgroundColor=(CFStringRef)@"kCGImageDestinationBackgroundColor";
+const CFStringRef kCGImageDestinationEmbedThumbnail=(CFStringRef)@"kCGImageDestinationEmbedThumbnail";
+const CFStringRef kCGImageDestinationImageMaxPixelSize=(CFStringRef)@"kCGImageDestinationImageMaxPixelSize";
 const CFStringRef kCGImageSourceShouldAllowFloat=(CFStringRef)@"kCGImageSourceShouldAllowFloat";
 const CFStringRef kCGImageSourceShouldCache=(CFStringRef)@"kCGImageSourceShouldCache";
+const CFStringRef kCGImageSourceShouldCacheImmediately=(CFStringRef)@"kCGImageSourceShouldCacheImmediately";
 const CFStringRef kCGImageSourceTypeIdentifierHint=(CFStringRef)@"kCGImageSourceTypeIdentifierHint";
 const CFStringRef kCGImageSourceCreateThumbnailFromImageAlways=(CFStringRef)@"kCGImageSourceCreateThumbnailFromImageAlways";
 const CFStringRef kCGImageSourceCreateThumbnailWithTransform=(CFStringRef)@"kCGImageSourceCreateThumbnailWithTransform";
@@ -87,7 +92,7 @@ static BOOL sourceOptions(CFDictionaryRef options) {
         if([key isEqual:(id)kCGImageSourceTypeIdentifierHint]) {
             if(![values[key] isKindOfClass:NSString.class])return NO;
         } else if([key isEqual:(id)kCGImageSourceShouldAllowFloat] ||
-                  [key isEqual:(id)kCGImageSourceShouldCache]) {
+                  [key isEqual:(id)kCGImageSourceShouldCache] || [key isEqual:(id)kCGImageSourceShouldCacheImmediately]) {
             if(![values[key] isKindOfClass:NSNumber.class])return NO;
         } else if([key isEqual:(id)kCGImageSourceSubsampleFactor]) {
             if(!subsampleFactor(values[key]))return NO;
@@ -110,7 +115,8 @@ typedef struct {
     unsigned depth;
     uint32_t orientation,exifWidth,exifHeight,exifColorSpace;
     uint32_t width,height;
-    uint32_t pngGamma,pngSRGB;
+    uint32_t pngGamma,pngSRGB,apngLoopCount;
+    BOOL animatedPNG;
     double dpiWidth,dpiHeight;
     NSString *exifDate,*exifComment,*tiffDescription,*tiffDate;
     NSDictionary *gps;
@@ -293,7 +299,11 @@ static BOOL pngMetadata(const unsigned char *p,size_t n,SourceMetadata *m) {
         uint32_t length=read32(p+at,NO);
         if(length>n-at-12)return NO;
         const unsigned char *name=p+at+4,*payload=p+at+8;
-        if(!memcmp(name,"acTL",4))return NO;
+        if (!memcmp(name,"acTL",4)) {
+            if (m->animatedPNG || length != 8 || !read32(payload, NO)) return NO;
+            m->animatedPNG = YES;
+            m->apngLoopCount = read32(payload + 4, NO);
+        }
         if(!memcmp(name,"iCCP",4)) {
             if(m->icc || !(m->icc=readPNGICC(payload,length)))return NO;
         }
@@ -509,8 +519,81 @@ static BOOL gifMetadata(NSData *data,SourceMetadata *m,NSMutableArray *delays) {
 }
 @end
 
+@interface MineIncrementalImageSource : NSObject {
+    NSDictionary *_options;
+    NSData *_data;
+    MineCGImageSource *_decoder;
+    BOOL _final, _attempted;
+}
+- (instancetype)initWithOptions:(NSDictionary *)options;
+- (void)updateData:(NSData *)data final:(BOOL)final;
+- (MineCGImageSource *)decoder;
+- (CGImageSourceStatus)status;
+@end
+
+@implementation MineIncrementalImageSource
+- (instancetype)initWithOptions:(NSDictionary *)options {
+    if ((self = [super init])) _options = [options copy];
+    return self;
+}
+- (void)dealloc {
+    [_options release];
+    [_data release];
+    [_decoder release];
+    [super dealloc];
+}
+- (void)updateData:(NSData *)data final:(BOOL)final {
+    @synchronized (self) {
+        if (_final) return;
+        NSData *snapshot = [data copy];
+        [_data release];
+        _data = snapshot;
+        [_decoder release];
+        _decoder = nil;
+        _attempted = NO;
+        _final = final;
+    }
+}
+// The caller holds the source lock. As in HSM, only PNG and JPEG are
+// offered to a decoder before the stream has delivered its final data.
+- (void)prepareDecoder {
+    if (!_data || _attempted) return;
+    _attempted = YES;
+    const unsigned char *bytes = _data.bytes;
+    BOOL png = _data.length >= 8 && !memcmp(bytes, "\x89PNG\r\n\x1a\n", 8);
+    BOOL jpeg = _data.length >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8;
+    if (_final || png || jpeg)
+        _decoder = (MineCGImageSource *)CGImageSourceCreateWithData((CFDataRef)_data, (CFDictionaryRef)_options);
+}
+- (MineCGImageSource *)decoder {
+    @synchronized (self) {
+        [self prepareDecoder];
+        return [[_decoder retain] autorelease];
+    }
+}
+- (CGImageSourceStatus)status {
+    @synchronized (self) {
+        [self prepareDecoder];
+        if (_final) return _decoder ? CGImageSourceGetStatus((CGImageSourceRef)_decoder) : kCGImageStatusUnknownType;
+        return _decoder ? kCGImageStatusIncomplete : kCGImageStatusReadingHeader;
+    }
+}
+@end
+
 static MineCGImageSource *imageSource(CGImageSourceRef source) {
+    if ([(id)source isKindOfClass:MineIncrementalImageSource.class])
+        return [(MineIncrementalImageSource *)source decoder];
     return [(id)source isKindOfClass:MineCGImageSource.class]?(MineCGImageSource *)source:nil;
+}
+
+CGImageSourceRef CGImageSourceCreateIncremental(CFDictionaryRef options) {
+    if (!sourceOptions(options)) return NULL;
+    return (CGImageSourceRef)[[MineIncrementalImageSource alloc] initWithOptions:(NSDictionary *)options];
+}
+
+void CGImageSourceUpdateData(CGImageSourceRef ref, CFDataRef data, bool final) {
+    if ([(id)ref isKindOfClass:MineIncrementalImageSource.class] && [(id)data isKindOfClass:NSData.class])
+        [(MineIncrementalImageSource *)ref updateData:(NSData *)data final:final];
 }
 
 CFArrayRef CGImageSourceCopyTypeIdentifiers(void) {
@@ -554,6 +637,7 @@ static BOOL decodeStillImage(MineCGImageSource *source) {
     }
     CGImageRef image=imageWithProfile(samples,(size_t)width,(size_t)height,source->profile);
     if(!image){if(samples!=pixels)free(pixels);return NO;}
+    mine_cgimage_set_type(image, source->metadata.type);
     source->image=image;
     source->pixels=pixels;
     source->ownsPixels=samples!=pixels;
@@ -621,12 +705,17 @@ CFStringRef CGImageSourceGetType(CGImageSourceRef ref) {
     return source?source->metadata.type:NULL;
 }
 
-size_t CGImageSourceGetCount(CGImageSourceRef ref) {
-    MineCGImageSource *source=imageSource(ref);
+static size_t imageCount(MineCGImageSource *source) {
     return source?(source->gifData?source->gifDelays.count:1):0;
 }
 
+size_t CGImageSourceGetCount(CGImageSourceRef ref) {
+    return imageCount(imageSource(ref));
+}
+
 CGImageSourceStatus CGImageSourceGetStatus(CGImageSourceRef ref) {
+    if ([(id)ref isKindOfClass:MineIncrementalImageSource.class])
+        return [(MineIncrementalImageSource *)ref status];
     MineCGImageSource *source=imageSource(ref);
     if(!source)return kCGImageStatusInvalidData;
     @synchronized(source) { return source->decodeFailed?kCGImageStatusInvalidData:kCGImageStatusComplete; }
@@ -658,7 +747,7 @@ CFDictionaryRef CGImageSourceCopyProperties(CGImageSourceRef ref,CFDictionaryRef
 
 CFDictionaryRef CGImageSourceCopyPropertiesAtIndex(CGImageSourceRef ref,size_t index,CFDictionaryRef options) {
     MineCGImageSource *source=imageSource(ref);
-    if(!source||index>=CGImageSourceGetCount(ref)||!sourceOptions(options))return NULL;
+    if(!source||index>=imageCount(source)||!sourceOptions(options))return NULL;
     SourceMetadata m=source->metadata;
     NSMutableDictionary *properties=[NSMutableDictionary dictionaryWithDictionary:@{
         (id)kCGImagePropertyPixelWidth:@(source->gifData?m.gifWidth:m.width),
@@ -676,6 +765,7 @@ CFDictionaryRef CGImageSourceCopyPropertiesAtIndex(CGImageSourceRef ref,size_t i
         NSMutableDictionary *png=[NSMutableDictionary dictionary];
         if(m.pngGamma)png[@"Gamma"]=@(m.pngGamma);
         if(m.srgb)png[@"sRGBIntent"]=@(m.pngSRGB);
+        if(m.animatedPNG)png[(id)kCGImagePropertyAPNGLoopCount]=@(m.apngLoopCount);
         if(png.count)properties[(id)kCGImagePropertyPNGDictionary]=[[png copy] autorelease];
     }
     if(m.gps) properties[(id)kCGImagePropertyGPSDictionary]=m.gps;
@@ -712,7 +802,7 @@ static void addPropertyTag(CGMutableImageMetadataRef metadata,CFStringRef path,i
 
 CGImageMetadataRef CGImageSourceCopyMetadataAtIndex(CGImageSourceRef ref,size_t index,CFDictionaryRef options) {
     MineCGImageSource *source=imageSource(ref);
-    if(!source||index>=CGImageSourceGetCount(ref)||!sourceOptions(options)||source->gifData)return NULL;
+    if(!source||index>=imageCount(source)||!sourceOptions(options)||source->gifData)return NULL;
     @synchronized(source) {
         if(!source->metadataLoaded) {
             SourceMetadata m=source->metadata;
@@ -761,6 +851,7 @@ static CGImageRef sourceImageAtIndex(MineCGImageSource *source,size_t index) {
     }
     CGImageRef image=mine_cgimage_from_bitmap(pixels,source->metadata.gifWidth,source->metadata.gifHeight);
     if(!image) { source->decodeFailed=YES;return NULL; }
+    mine_cgimage_set_type(image, source->metadata.type);
     CGImageRelease(source->image);source->image=image;source->pixels=pixels;source->gifCached=index;
     return image;
 }
@@ -772,7 +863,7 @@ static void discardDecodedImage(MineCGImageSource *source) {
     source->ownsPixels=NO;
     source->gifCached=SIZE_MAX;
 }
-static uint32_t orientedPixel(MineCGImageSource *source,size_t w,size_t h,size_t x,size_t y,unsigned orientation) {
+static uint32_t orientedPixel(const uint32_t *source,size_t w,size_t h,size_t x,size_t y,unsigned orientation) {
     size_t column=x,row=y;
     switch(orientation) {
         case 2: column=w-1-x;break;
@@ -783,7 +874,7 @@ static uint32_t orientedPixel(MineCGImageSource *source,size_t w,size_t h,size_t
         case 7: column=w-1-y;row=h-1-x;break;
         case 8: column=w-1-y;row=x;break;
     }
-    return source->pixels[row*w+column];
+    return source[row*w+column];
 }
 
 static double samplePosition(size_t target,size_t sourceLength,size_t targetLength) {
@@ -791,8 +882,8 @@ static double samplePosition(size_t target,size_t sourceLength,size_t targetLeng
     return p<0?0:p>sourceLength-1?sourceLength-1:p;
 }
 
-static CGImageRef makeThumbnail(MineCGImageSource *source,size_t maximum,unsigned orientation) {
-    size_t w=CGImageGetWidth(source->image),h=CGImageGetHeight(source->image);
+static CGImageRef resizedImage(CGImageRef image,const uint32_t *source,size_t maximum,unsigned orientation,BOOL preserveProfile) {
+    size_t w=CGImageGetWidth(image),h=CGImageGetHeight(image);
     size_t orientedW=orientation>=5?h:w,orientedH=orientation>=5?w:h;
     size_t width=orientedW,height=orientedH,largest=width>height?width:height;
     if(maximum&&largest>maximum) {
@@ -801,7 +892,7 @@ static CGImageRef makeThumbnail(MineCGImageSource *source,size_t maximum,unsigne
         if(!width)width=1;
         if(!height)height=1;
     }
-    if(orientation<=1&&width==w&&height==h)return CGImageRetain(source->image);
+    if(orientation<=1&&width==w&&height==h)return CGImageRetain(image);
     uint32_t *pixels=malloc(width*height*sizeof(*pixels));
     if(!pixels)return NULL;
     for(size_t y=0;y<height;++y) {
@@ -826,8 +917,28 @@ static CGImageRef makeThumbnail(MineCGImageSource *source,size_t maximum,unsigne
             pixels[y*width+x]=out;
         }
     }
-    return source->metadata.icc ? imageWithProfile(pixels,width,height,CGImageGetColorSpace(source->image))
+    return preserveProfile ? imageWithProfile(pixels,width,height,CGImageGetColorSpace(image))
                                 : mine_cgimage_from_bitmap(pixels,width,height);
+}
+
+static CGImageRef makeThumbnail(MineCGImageSource *source,size_t maximum,unsigned orientation) {
+    return resizedImage(source->image, source->pixels, maximum, orientation, source->metadata.icc != nil);
+}
+
+static CGImageRef resizeDestination(CGImageRef image, size_t maximum) {
+    if (!maximum || (CGImageGetWidth(image) <= maximum && CGImageGetHeight(image) <= maximum)) return CGImageRetain(image);
+    size_t size = 0;
+    unsigned char *bytes = mine_cgimage_copy_rgba8(image, &size);
+    if (!bytes) return NULL;
+    uint32_t *pixels = (uint32_t *)bytes;
+    for (size_t index = 0; index < size / 4; ++index) {
+        const unsigned char *rgba = bytes + index * 4;
+        uint32_t a = rgba[3], r = (rgba[0] * a + 127) / 255, g = (rgba[1] * a + 127) / 255, b = (rgba[2] * a + 127) / 255;
+        pixels[index] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    CGImageRef result = resizedImage(image, pixels, maximum, 1, NO);
+    free(bytes);
+    return result;
 }
 
 CGImageRef CGImageSourceCreateImageAtIndex(CGImageSourceRef ref,size_t index,CFDictionaryRef options) {
@@ -851,7 +962,7 @@ CGImageRef CGImageSourceCreateImageAtIndex(CGImageSourceRef ref,size_t index,CFD
 
 CGImageRef CGImageSourceCreateThumbnailAtIndex(CGImageSourceRef ref,size_t index,CFDictionaryRef options) {
     MineCGImageSource *source=imageSource(ref);
-    if(!source||index>=CGImageSourceGetCount(ref)||![(id)options isKindOfClass:NSDictionary.class])return NULL;
+    if(!source||index>=imageCount(source)||![(id)options isKindOfClass:NSDictionary.class])return NULL;
     NSDictionary *values=(NSDictionary *)options;
     BOOL create=NO,transform=NO;
     size_t maximum=0;
@@ -913,7 +1024,7 @@ static void rational(unsigned char *p,double value) {
     while(value*denominator>UINT32_MAX && denominator>1)denominator/=10;
     put32(p,(uint32_t)llround(value*denominator));put32(p+4,denominator);
 }
-static NSData *destinationExif(NSDictionary *properties,size_t width,size_t height,BOOL embeddedICC) {
+static NSData *destinationExif(NSDictionary *properties,size_t width,size_t height,BOOL embeddedICC,NSData *thumbnail) {
     NSNumber *orientation=properties[(id)kCGImagePropertyOrientation];
     double dx=[properties[(id)kCGImagePropertyDPIWidth]doubleValue],dy=[properties[(id)kCGImagePropertyDPIHeight]doubleValue];
     NSDictionary *exifProperties=properties[(id)kCGImagePropertyExifDictionary];
@@ -937,12 +1048,14 @@ static NSData *destinationExif(NSDictionary *properties,size_t width,size_t heig
         }
     }
     BOOL dpi=dx>0 || dy>0,exif=exifProperties.count>0;
-    if(!orientation && !dpi && !exif && !descriptionField)return nil;
+    if(!orientation && !dpi && !exif && !descriptionField && !thumbnail.length)return nil;
     unsigned count=(orientation?1:0)+(dpi?3:0)+(exif?1:0)+(descriptionField?1:0);
     unsigned exifCount=3+(dateField?1:0)+(commentField?1:0);
     size_t exifTable=2+12*exifCount+4;
     size_t tableEnd=8+2+count*12+4,length=tableEnd+(dpi?16:0)+((descriptionField.length+1)&~(size_t)1);
     if(exif)length+=exifTable+((dateField.length+1)&~(size_t)1)+((commentField.length+1)&~(size_t)1);
+    const size_t thumbTable = 2 + 3 * 12 + 4;
+    if (thumbnail.length) length += thumbTable + thumbnail.length;
     NSMutableData *data=[NSMutableData dataWithLength:length];unsigned char *p=data.mutableBytes;
     memcpy(p,"MM\0*",4);put32(p+4,8);put16(p+8,count);
     unsigned entry=0;size_t extra=tableEnd;
@@ -963,6 +1076,15 @@ static NSData *destinationExif(NSDictionary *properties,size_t width,size_t heig
         ifdEntry(field,0xa001,3,embeddedICC ? 65535 : 1);
         ifdEntry(field+12,0xa002,4,(uint32_t)width);
         ifdEntry(field+24,0xa003,4,(uint32_t)height);
+    }
+    if (thumbnail.length) {
+        size_t offset = length - thumbTable - thumbnail.length;
+        put32(p + 10 + 12 * count, (uint32_t)offset);
+        put16(p + offset, 3);
+        ifdEntry(p + offset + 2, 0x0103, 3, 6);
+        ifdEntry(p + offset + 14, 0x0201, 4, (uint32_t)(offset + thumbTable));
+        ifdEntry(p + offset + 26, 0x0202, 4, (uint32_t)thumbnail.length);
+        memcpy(p + offset + thumbTable, thumbnail.bytes, thumbnail.length);
     }
     return data;
 }
@@ -1025,7 +1147,7 @@ static NSData *encodePNG(CGImageRef image,NSDictionary *properties,NSData *xmp) 
         unsigned char resolution[9];put32(resolution,(uint32_t)llround(dx/.0254));put32(resolution+4,(uint32_t)llround(dy/.0254));resolution[8]=1;
         chunk(data,"pHYs",resolution,9);
     }
-    NSData *exif=destinationExif(properties,width,height,profile!=nil);
+    NSData *exif=destinationExif(properties,width,height,profile!=nil,nil);
     if(exif)chunk(data,"eXIf",exif.bytes,(uint32_t)exif.length);
     if(xmp.length) {
         NSMutableData *text=[NSMutableData data];
@@ -1084,7 +1206,16 @@ static NSData *encodeJPEG(CGImageRef image,NSDictionary *properties,NSData *xmp)
     NSMutableData *encoded=[NSMutableData data];
     int result=stbi_write_jpg_to_func(appendJPEG,encoded,(int)width,(int)height,4,pixels,level);free(pixels);
     if(!result)return nil;
-    NSData *exif=destinationExif(properties,width,height,profile!=nil);
+    NSData *thumbnail = nil;
+    NSNumber *embed = properties[(id)kCGImageDestinationEmbedThumbnail];
+    if ([embed isKindOfClass:NSNumber.class] && embed.boolValue) {
+        CGImageRef small = resizeDestination(image, 160);
+        if (small) {
+            thumbnail = encodeJPEG(small, @{(id)kCGImageDestinationLossyCompressionQuality:@0.65}, nil);
+            CGImageRelease(small);
+        }
+    }
+    NSData *exif=destinationExif(properties,width,height,profile!=nil,thumbnail);
     if(exif.length>65527||xmp.length>65533-sizeof(jpegXMPPrefix))return nil;
     if(exif||xmp.length||profile.length) {
         NSMutableData *wrapped=[NSMutableData data];[wrapped appendBytes:encoded.bytes length:2];
@@ -1160,6 +1291,12 @@ static BOOL destinationProperties(NSDictionary *p,CGImageRef image) {
                 NSData *ascii=[description dataUsingEncoding:NSASCIIStringEncoding];
                 if(!ascii || (ascii.length && memchr(ascii.bytes,0,ascii.length)))return NO;
             }
+        } else if ([key isEqual:(id)kCGImageDestinationEmbedThumbnail]) {
+            if (![value isKindOfClass:NSNumber.class]) return NO;
+        } else if ([key isEqual:(id)kCGImageDestinationImageMaxPixelSize]) {
+            if (![value isKindOfClass:NSNumber.class]) return NO;
+            double size = [value doubleValue];
+            if (!isfinite(size) || size < 1 || size > UINT32_MAX || floor(size) != size) return NO;
         } else if([key isEqual:(id)kCGImageDestinationBackgroundColor]) {
             if(CFGetTypeID((CFTypeRef)value)!=CGColorGetTypeID() || CGColorGetAlpha((CGColorRef)value)!=1)return NO;
         } else if([key isEqual:(id)kCGImageDestinationLossyCompressionQuality] ||
@@ -1243,7 +1380,10 @@ Boolean CGImageDestinationFinalize(CGImageDestinationRef ref) {
     d->finalized=YES;
     NSDictionary *properties=combinedProperties(d->globalProperties,d->properties);
     if(!destinationProperties(properties,d->image)) { d->failed=YES;return 0; }
-    NSData *encoded=[d->type isEqual:@"public.png"]?encodePNG(d->image,properties,d->xmp):encodeJPEG(d->image,properties,d->xmp);
+    NSNumber *maximum = properties[(id)kCGImageDestinationImageMaxPixelSize];
+    CGImageRef image = resizeDestination(d->image, [maximum isKindOfClass:NSNumber.class] ? maximum.unsignedIntegerValue : 0);
+    NSData *encoded = image ? ([d->type isEqual:@"public.png"] ? encodePNG(image,properties,d->xmp) : encodeJPEG(image,properties,d->xmp)) : nil;
+    CGImageRelease(image);
     if(!encoded) { d->failed=YES;return 0; }
     if(d->url) {
         if(![encoded writeToFile:d->url.path atomically:YES]) { d->failed=YES;return 0; }

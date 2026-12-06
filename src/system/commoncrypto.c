@@ -196,3 +196,10 @@ int CCKeyDerivationPBKDF(CCPBKDFAlgorithm algorithm, const char *password, size_
     memset(t, 0, sizeof(t));
     return kCCSuccess;
 }
+
+extern void arc4random_buf(void *, size_t);
+int CCRandomGenerateBytes(void *bytes, size_t count) {
+    if (count && !bytes) return kCCParamError;
+    if (count) arc4random_buf(bytes, count);
+    return kCCSuccess;
+}

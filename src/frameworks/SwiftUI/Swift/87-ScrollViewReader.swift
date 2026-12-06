@@ -104,6 +104,11 @@ extension LayoutNode {
     func targetFrame(_ id: AnyHashable, origin: CGPoint = .zero) -> CGRect? {
         let rect = CGRectOffset(frame, origin.x, origin.y)
         if collectionIdentity == id { return rect }
+        var hosted: CGRect?
+        identifyPlatformViews?().forEach { view in
+            if hosted == nil && view.identifier == id { hosted = view.boundingRect }
+        }
+        if let hosted { return CGRectOffset(hosted, rect.minX, rect.minY) }
         for child in children {
             if let result = child.targetFrame(id, origin: rect.origin) { return result }
         }

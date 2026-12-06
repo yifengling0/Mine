@@ -9,6 +9,7 @@
 #define HW_NCPU 3
 #define HW_CPU_FREQ 15
 #define HW_MEMSIZE 24
+#define HW_AVAILCPU 25
 #define KERN_PROC 14
 #define KERN_PROC_PID 1
 #define KERN_OSTYPE 1

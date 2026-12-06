@@ -152,6 +152,9 @@ os_log_t os_log_create(const char *subsystem, const char *category) {
     OS_os_log *log = [[OS_os_log alloc] initWith__subsystem:subsystem category:category];
     return log ? log : [OS_LOG_DEFAULT retain];
 }
+os_log_t _os_log_create(void *dso, const char *subsystem, const char *category) {
+    return os_log_create(subsystem, category);
+}
 bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
     return [log isEnabledWithType:type];
 }
@@ -195,8 +198,72 @@ static void appendText(char *out, size_t capacity, size_t *length, const char *t
     *length += count;
     out[*length] = 0;
 }
+
+static bool takePrintfArgument(va_list *args, char type, char modifier, bool longLong,
+                               unsigned privacy, uint64_t *storage, LogArgument *argument) {
+    *argument = (LogArgument){(const uint8_t *)storage, sizeof(*storage), LogScalar, privacy};
+    *storage = 0;
+    if (strchr("diouxX", type)) {
+        const bool signedValue = type == 'd' || type == 'i';
+        if (longLong || modifier == 'q') {
+            *storage = signedValue ? (uint64_t)va_arg(*args, long long) : va_arg(*args, unsigned long long);
+        } else if (modifier == 'l') {
+            *storage = signedValue ? (uint64_t)va_arg(*args, long) : va_arg(*args, unsigned long);
+        } else if (modifier == 'j') {
+            *storage = signedValue ? (uint64_t)va_arg(*args, intmax_t) : va_arg(*args, uintmax_t);
+        } else if (modifier == 'z' || modifier == 't') {
+            *storage = signedValue ? (uint64_t)va_arg(*args, ptrdiff_t) : va_arg(*args, size_t);
+        } else {
+            *storage = signedValue ? (uint64_t)va_arg(*args, int) : va_arg(*args, unsigned);
+            argument->length = sizeof(int);
+        }
+    } else if (strchr("fFeEgGaA", type)) {
+        double value = modifier == 'L' ? (double)va_arg(*args, long double) : va_arg(*args, double);
+        memcpy(storage, &value, sizeof(value));
+    } else {
+        switch (type) {
+        case 'm': argument->kind = LogErrno; break;
+        case 'c': *storage = va_arg(*args, int); break;
+        case 'C': *storage = va_arg(*args, unsigned); break;
+        case 's':
+            if (modifier == 'l') {
+                *storage = (uintptr_t)va_arg(*args, const wchar_t *);
+                argument->kind = LogWideString;
+            } else {
+                *storage = (uintptr_t)va_arg(*args, const char *);
+                argument->kind = LogString;
+            }
+            break;
+        case 'S':
+            *storage = (uintptr_t)va_arg(*args, const wchar_t *);
+            argument->kind = LogWideString;
+            break;
+        case '@': *storage = (uintptr_t)va_arg(*args, id); argument->kind = LogObject; break;
+        case 'P': *storage = (uintptr_t)va_arg(*args, void *); argument->kind = LogData; break;
+        case 'p': *storage = (uintptr_t)va_arg(*args, void *); break;
+        default: return false;
+        }
+    }
+    return true;
+}
+
+static unsigned formatPrivacy(const char *annotation, const char *end, bool *masked) {
+    unsigned privacy = 0;
+    while (annotation < end) {
+        while (annotation < end && (*annotation == ' ' || *annotation == ',')) ++annotation;
+        const char *token = annotation;
+        while (annotation < end && *annotation != ' ' && *annotation != ',') ++annotation;
+        const size_t size = annotation - token;
+        if (size == 6 && !memcmp(token, "public", 6)) privacy |= 2;
+        else if (size == 7 && !memcmp(token, "private", 7)) privacy |= 1;
+        else if (size == 9 && !memcmp(token, "sensitive", 9)) privacy |= 4;
+        else if (size >= 5 && !memcmp(token, "mask.", 5)) *masked = true;
+    }
+    return privacy;
+}
+
 static void formatPayload(char *out, size_t capacity, const char *format,
-                          const uint8_t *payload, size_t size, int savedErrno) {
+                          const uint8_t *payload, size_t size, int savedErrno, va_list *args) {
     out[0] = 0;
     if (!format) return;
     LogBuffer buffer = payload && size >= 2 ? (LogBuffer){payload + 2, size - 2, payload[1]} : (LogBuffer){0};
@@ -209,14 +276,14 @@ static void formatPayload(char *out, size_t capacity, const char *format,
         if (!*p) break;
         if (*++p == '%') { appendText(out, capacity, &length, p++, 1); continue; }
         bool masked = false;
+        unsigned privacy = 0;
         if (*p == '{') {
             const char *annotation = ++p, *end = strchr(p, '}');
             if (!end) break;
-            for (; end - annotation >= 5; ++annotation)
-                if (!memcmp(annotation, "mask.", 5)) { masked = true; break; }
+            privacy = formatPrivacy(annotation, end, &masked);
             p = end + 1;
         }
-        if (masked && !takeArgument(&buffer, &(LogArgument){0})) break;
+        if (masked && !args && !takeArgument(&buffer, &(LogArgument){0})) break;
         char conversion[20] = "%";
         size_t specLength = 1;
         while (*p && strchr("-+ #0", *p)) {
@@ -226,8 +293,12 @@ static void formatPayload(char *out, size_t capacity, const char *format,
         int width = 0, precision = -1;
         LogArgument argument;
         if (*p == '*') {
-            if (!takeArgument(&buffer, &argument) || argument.kind != LogScalar) break;
-            width = (int32_t)argumentBits(argument);
+            if (args) {
+                width = va_arg(*args, int);
+            } else {
+                if (!takeArgument(&buffer, &argument) || argument.kind != LogScalar) break;
+                width = (int32_t)argumentBits(argument);
+            }
             ++p;
         } else while (*p >= '0' && *p <= '9') { if (width < 1024) width = width * 10 + (*p - '0'); ++p; }
         bool dynamicPrecision = false;
@@ -238,19 +309,29 @@ static void formatPayload(char *out, size_t capacity, const char *format,
             else while (*p >= '0' && *p <= '9') { if (precision < 1024) precision = precision * 10 + (*p - '0'); ++p; }
         }
         unsigned integerBytes = 0;
+        char modifier = 0;
+        bool longLong = false;
         if (*p == 'h') {
             integerBytes = 2;
             if (*++p == 'h') { integerBytes = 1; ++p; }
         } else if (*p && strchr("ljztLq", *p)) {
-            if (*p++ == 'l' && *p == 'l') ++p;
+            modifier = *p++;
+            longLong = modifier == 'l' && *p == 'l';
+            if (longLong) ++p;
         }
         if (!*p) break;
         char type = *p++;
-        if (!takeArgument(&buffer, &argument)) break;
-        if (dynamicPrecision || argument.kind == LogCount) {
-            if (argument.kind != LogScalar && argument.kind != LogCount) break;
-            precision = (int32_t)argumentBits(argument);
+        uint64_t storage;
+        if (args) {
+            if (dynamicPrecision) precision = va_arg(*args, int);
+            if (!takePrintfArgument(args, type, modifier, longLong, privacy, &storage, &argument)) break;
+        } else {
             if (!takeArgument(&buffer, &argument)) break;
+            if (dynamicPrecision || argument.kind == LogCount) {
+                if (argument.kind != LogScalar && argument.kind != LogCount) break;
+                precision = (int32_t)argumentBits(argument);
+                if (!takeArgument(&buffer, &argument)) break;
+            }
         }
         if (masked || (argument.privacy & 5) ||
             ((argument.kind >= LogString && argument.kind <= LogWideString) && !(argument.privacy & 2))) {
@@ -388,7 +469,21 @@ void _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *forma
     int saved = errno;
     if (os_log_type_enabled(log, type)) {
         char message[4096];
-        formatPayload(message, sizeof(message), format, buf, size, saved);
+        formatPayload(message, sizeof(message), format, buf, size, saved, NULL);
+        mine_os_log_record_message(log, type, message);
+        if (shouldLog()) emit(log, "log", type, NULL, 0, message);
+    }
+    errno = saved;
+}
+void _os_log_internal(void *dso, os_log_t log, os_log_type_t type, const char *format, ...) {
+    (void)dso;
+    const int saved = errno;
+    if (os_log_type_enabled(log, type)) {
+        char message[4096];
+        va_list args;
+        va_start(args, format);
+        formatPayload(message, sizeof(message), format, NULL, 0, saved, &args);
+        va_end(args);
         mine_os_log_record_message(log, type, message);
         if (shouldLog()) emit(log, "log", type, NULL, 0, message);
     }
@@ -416,7 +511,7 @@ void _os_signpost_emit_with_name_impl(void *dso, os_log_t log, os_signpost_type_
     if (name && id && id != UINT64_MAX && type <= __OS_SIGNPOST_INTERVAL_END &&
         shouldLog() && os_signpost_enabled(log)) {
         char message[4096];
-        formatPayload(message, sizeof(message), format, buf, size, saved);
+        formatPayload(message, sizeof(message), format, buf, size, saved, NULL);
         emit(log, "signpost", type, name, id, message);
     }
     errno = saved;

@@ -30,6 +30,56 @@ static mine_msl_module *compile(mine_msl_library *l, const char *entry, unsigned
 }
 static const char *minimal =
     R"(struct I {float4 v [[attribute(3)]];}; struct O {float4 p [[position]];}; vertex O renamed(I x [[stage_in]]) {O y={}; y.p=x.v;return y;})";
+static void conditionalInterface() {
+    const char source[] = R"(
+        constant bool useTint [[function_constant(4)]];
+        struct Interpolants {
+            float4 position [[position]];
+            float2 uv [[function_constant(useTint)]];
+        };
+        vertex Interpolants vertexMain(const device float2 *points [[buffer(0)]],
+                                      uint index [[vertex_id]]) {
+            Interpolants result;
+            result.position = float4(points[index], 0, 1);
+            if (useTint) result.uv = points[index];
+            return result;
+        }
+        fragment float4 fragmentMain(Interpolants input [[stage_in]],
+                                     constant float &tint [[buffer(3), function_constant(useTint)]]) {
+            if (useTint) return float4(input.uv, tint, 1);
+            return float4(1);
+        }
+    )";
+    mine_msl_library *library = nullptr;
+    need(!mine_msl_parse_library(source, sizeof(source)-1, &library, diagnostic, sizeof(diagnostic)), diagnostic);
+    mine_shader_constant constant{};
+    constant.struct_size = sizeof(constant);
+    constant.abi_version = MINE_SHADER_CONSTANT_ABI;
+    constant.data_type = 53; // MTLDataTypeBool
+    constant.index = 4;
+    constant.byte_count = 1;
+    const char *entries[] = {"vertexMain", "fragmentMain"};
+    for (const unsigned stage : {MINE_MSL_VERTEX, MINE_MSL_FRAGMENT}) {
+        const bool vertex = stage == MINE_MSL_VERTEX;
+        mine_msl_options options{sizeof(options), stage, 0, 0};
+        for (const uint8_t enabled : {0, 1}) {
+            constant.value[0] = enabled;
+            mine_msl_module *module = nullptr;
+            need(!mine_msl_compile_stage_with_constants(library, entries[!vertex], &options,
+                &constant, 1, &module, diagnostic, sizeof(diagnostic)), diagnostic);
+            size_t varyingCount = 0, argumentCount = 0;
+            mine_msl_module_varyings(module, &varyingCount);
+            auto *arguments = mine_msl_module_arguments(module, &argumentCount);
+            need(varyingCount == enabled, "specialized varying reflection");
+            need(argumentCount == (vertex ? 1u : unsigned(enabled)), "specialized resource reflection");
+            if (vertex)
+                need(arguments[0].kind == MINE_MSL_DEVICE_STORAGE_BUFFER && arguments[0].active,
+                     "vertex storage reflection");
+            mine_msl_module_destroy(module);
+        }
+    }
+    mine_msl_library_destroy(library);
+}
 static void negatives() {
     std::vector<std::string> bad = {
         "/*",
@@ -184,6 +234,7 @@ int main(int argc, char **argv) {
         v = compile(l, "renamed", MINE_MSL_VERTEX);
         mine_msl_library_destroy(l);
         mine_msl_module_destroy(v);
+        conditionalInterface();
         negatives();
         std::cout << "{\"checks\":" << checks << ",\"parse_ns\":" << coldMetrics.parse_ns
                   << ",\"lower_emit_ns\":" << coldMetrics.lower_emit_ns

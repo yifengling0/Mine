@@ -153,7 +153,9 @@ NSString *mineMenuShortcutTitle(NSMenuItem *item){if(!item.keyEquivalent.length)
     else{[mark moveToPoint:NSMakePoint(8,NSMidY(row))];[mark lineToPoint:NSMakePoint(11,NSMidY(row)+3)];[mark lineToPoint:NSMakePoint(17,NSMidY(row)-4)];}[mark stroke];}
    CGFloat textX=NSMinX(row)+3+(p.trackedMenu.showsStateColumn?20:0)+MAX(0,item.indentationLevel)*10;
    if([item.image isKindOfClass:NSImage.class]){[(NSImage *)item.image drawInRect:NSMakeRect(textX,NSMidY(row)-8,16,16) fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:item.enabled?1:.4];textX+=20;}
-   NSDictionary *attributes=@{NSFontAttributeName:font,NSForegroundColorAttributeName:color};NSString *key=mineMenuShortcutTitle(item);NSSize size=[key sizeWithAttributes:attributes];CGFloat right=NSMaxX(row)-22;
+   NSFont *itemFont = item.sectionHeader ? [NSFont boldSystemFontOfSize:font.pointSize] : font;
+   if (item.sectionHeader) color = NSColor.secondaryLabelColor;
+   NSDictionary *attributes=@{NSFontAttributeName:itemFont,NSForegroundColorAttributeName:color};NSString *key=mineMenuShortcutTitle(item);NSSize size=[key sizeWithAttributes:attributes];CGFloat right=NSMaxX(row)-22;
    if(key.length){[key drawAtPoint:NSMakePoint(right-ceil(size.width),NSMidY(row)-size.height/2) withAttributes:attributes];right-=ceil(size.width)+18;}
    CGFloat width=MAX(0,right-textX);
    NSSize titleSize=[item.title sizeWithAttributes:attributes];
@@ -161,11 +163,11 @@ NSString *mineMenuShortcutTitle(NSMenuItem *item){if(!item.keyEquivalent.length)
     [item.title drawAtPoint:NSMakePoint(textX,NSMidY(row)-titleSize.height/2) withAttributes:attributes];
    } else if(width>0) {
     NSTextFieldCell *label=[[[NSTextFieldCell alloc] initTextCell:item.title] autorelease];
-    label.font=font;label.textColor=color;label.bezeled=NO;label.bordered=NO;label.drawsBackground=NO;
+    label.font=itemFont;label.textColor=color;label.bezeled=NO;label.bordered=NO;label.drawsBackground=NO;
     label.usesSingleLineMode=YES;label.lineBreakMode=NSLineBreakByTruncatingTail;
     [label drawWithFrame:NSMakeRect(textX-2,NSMinY(row),width+4,NSHeight(row)) inView:self];
    }
-   if(item.submenu){NSBezierPath *arrow=[NSBezierPath bezierPath];CGFloat x=NSMaxX(row)-10,y=NSMidY(row);[arrow moveToPoint:NSMakePoint(x-3,y-4)];[arrow lineToPoint:NSMakePoint(x+2,y)];[arrow lineToPoint:NSMakePoint(x-3,y+4)];arrow.lineWidth=1.3;[arrow stroke];}
+   if(item.submenu && !item.sectionHeader){NSBezierPath *arrow=[NSBezierPath bezierPath];CGFloat x=NSMaxX(row)-10,y=NSMidY(row);[arrow moveToPoint:NSMakePoint(x-3,y-4)];[arrow lineToPoint:NSMakePoint(x+2,y)];[arrow lineToPoint:NSMakePoint(x-3,y+4)];arrow.lineWidth=1.3;[arrow stroke];}
   }
  }@finally{[NSGraphicsContext restoreGraphicsState];}
  if([p contentHeight]>NSHeight([p rowViewport])){[NSColor.secondaryLabelColor setFill];for(int n=0;n<2;n++){if(!n&&p.scrollOffset==0)continue;if(n&&p.scrollOffset+NSHeight([p rowViewport])>=[p contentHeight])continue;CGFloat x=NSMidX(self.bounds),y=n?NSHeight(self.bounds)-8:8;NSBezierPath *a=[NSBezierPath bezierPath];[a moveToPoint:NSMakePoint(x-4,y+(n?-2:2))];[a lineToPoint:NSMakePoint(x+4,y+(n?-2:2))];[a lineToPoint:NSMakePoint(x,y+(n?2:-2))];[a closePath];[a fill];}}
@@ -323,15 +325,54 @@ BOOL mineMenuHandleEvent(NSEvent *event){MineMenuSession *s=[[currentMenuSession
 void mineMenuOwnerHidden(NSWindow *owner){if(currentMenuSession.owner==owner)[currentMenuSession cancel];}
 void mineMenuMainMenuChanged(void){if(currentMenuSession)[currentMenuSession cancel];for(NSWindow *w in NSApp.windows)w.viewsNeedDisplay=YES;}
 void mineMenuAppearanceChanged(NSMenu *menu){for(MineMenuPanel *p in currentMenuSession.panels)if(p.trackedMenu==menu)p.contentView.needsDisplay=YES;}
+void mineMenuCancelTracking(NSMenu *menu){
+ if(!currentMenuSession||!menu)return;
+ for(MineMenuPanel *p in currentMenuSession.panels)
+  if(p.trackedMenu==menu){[currentMenuSession cancel];return;}
+ for(NSMenu *m=menu;m;m=m.supermenu)
+  for(MineMenuPanel *p in currentMenuSession.panels)
+   if(p.trackedMenu==m){[currentMenuSession cancel];return;}
+}
+NSMenuItem *mineMenuHighlightedItem(NSMenu *menu){
+ if(!currentMenuSession||!menu)return nil;
+ for(MineMenuPanel *p in currentMenuSession.panels)
+  if(p.trackedMenu==menu&&p.highlightedIndex>=0&&(NSUInteger)p.highlightedIndex<p.trackedItems.count)
+   return p.trackedItems[p.highlightedIndex];
+ return nil;
+}
 void mineMenuBeginMainMenu(NSWindow *owner,NSRect anchor,NSEvent *event){if(!NSApp.mainMenu)return;MineMenuSession *s=[[[MineMenuSession alloc] initWithMenu:NSApp.mainMenu owner:owner] autorelease];[s beginAtRect:anchor event:event];}
 NSWindow *mineMenuFocusOwner(NSWindow *window){for(MineMenuPanel *p in currentMenuSession.panels)if(p==window)return currentMenuSession.owner;return window;}
 BOOL mineMenuTracksFocus(NSWindow *window){return currentMenuSession&&(window==currentMenuSession.owner||mineMenuFocusOwner(window)!=window);}
-BOOL mineMenuPopUp(NSMenu *menu,NSMenuItem *item,NSPoint location,NSView *view){
- NSWindow *owner=view.window?:NSApp.keyWindow?:NSApp.mainWindow;if(!owner)return NO;
- NSPoint p=view?[view convertPoint:location toView:nil]:[owner convertRectFromScreen:(NSRect){location,NSZeroSize}].origin;
- MineMenuSession *s=[[[MineMenuSession alloc] initWithMenu:menu owner:owner] autorelease];
- [s positionItem:item];
- if(![s beginAtRect:(NSRect){p,NSMakeSize(1,1)} event:NSApp.currentEvent])return NO;
- while(s.active){@autoreleasepool{NSEvent *e=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture inMode:NSEventTrackingRunLoopMode dequeue:YES];if(e)[NSApp sendEvent:e];else[s cancel];}}
- return s.selected;
+static BOOL trackMenu(NSMenu *menu,NSMenuItem *item,NSWindow *owner,NSPoint point,
+                      NSEvent *event,BOOL positioning) {
+    MineMenuSession *session = [[[MineMenuSession alloc] initWithMenu:menu owner:owner] autorelease];
+    if (positioning) [session positionItem:item];
+    if (![session beginAtRect:(NSRect){point,NSMakeSize(1,1)} event:event]) return NO;
+    while (session.active) {
+        @autoreleasepool {
+            NSEvent *next = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture
+                                                inMode:NSEventTrackingRunLoopMode dequeue:YES];
+            if (next) [NSApp sendEvent:next];
+            else [session cancel];
+        }
+    }
+    return session.selected;
+}
+
+void mineMenuPopUpContext(NSMenu *menu,NSEvent *event,NSView *view) {
+    NSWindow *window = event.window;
+    NSWindow *owner = view.window ?: window ?: NSApp.keyWindow ?: NSApp.mainWindow;
+    if (!menu || !event || !owner) return;
+    NSRect location = {event.locationInWindow,NSZeroSize};
+    if (window && window != owner) location = [owner convertRectFromScreen:[window convertRectToScreen:location]];
+    else if (!window) location = [owner convertRectFromScreen:location];
+    trackMenu(menu,nil,owner,location.origin,event,NO);
+}
+
+BOOL mineMenuPopUp(NSMenu *menu,NSMenuItem *item,NSPoint location,NSView *view) {
+    NSWindow *owner = view.window ?: NSApp.keyWindow ?: NSApp.mainWindow;
+    if (!owner) return NO;
+    NSPoint point = view ? [view convertPoint:location toView:nil]
+                         : [owner convertRectFromScreen:(NSRect){location,NSZeroSize}].origin;
+    return trackMenu(menu,item,owner,point,NSApp.currentEvent,YES);
 }

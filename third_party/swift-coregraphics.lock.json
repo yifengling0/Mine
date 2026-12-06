@@ -26,13 +26,13 @@
     },
     {
       "path": "src/frameworks/CoreGraphics/Swift/Geometry.swift",
-      "sha256": "c451e29abd87e361f41b6efa11119ff9f426fdd022963d9372e78c9b313f4bb5"
+      "sha256": "a7175959943f0ac3ba016e69210af8a449152f3bddd447d21740fcd388d6dbd4"
     },
     {
       "path": "src/frameworks/CoreGraphics/Swift/Path.swift",
-      "sha256": "69af0adbdc525ab90dd30bc77993891eb8c041c96f4c888b67f70859d27728e4",
+      "sha256": "5ff6ee26061546614b51c98692cac3a9ef829afb9b131c3d8e448c348cc5d95b",
       "license": "MIT",
-      "purpose": "Independently implemented Swift path/fill-rule/bitmap drawing wrappers using shared C primitives"
+      "purpose": "Independently implemented Swift path, drawing, and constant color wrappers using shared C primitives"
     },
     {
       "path": "src/frameworks/CoreGraphics/Swift/Affine.swift",

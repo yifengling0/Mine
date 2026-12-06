@@ -46,6 +46,32 @@ _Static_assert((int)kCWInterfaceModeHostAP == MINE_WIFI_MODE_AP &&
 }
 - (NSInteger)channelNumber { return _channelNumber; }
 - (CWChannelBand)channelBand { return _channelBand; }
+- (CWChannelWidth)channelWidth { return kCWChannelWidth20MHz; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return [self retain]; }
+@end
+
+@implementation CWNetwork
+- (NSString *)ssid { return nil; }
+- (NSData *)ssidData { return nil; }
+- (NSString *)bssid { return nil; }
+- (CWChannel *)wlanChannel { return nil; }
+- (NSInteger)rssiValue { return 0; }
+- (NSInteger)noiseMeasurement { return 0; }
+- (NSString *)countryCode { return nil; }
+- (NSInteger)beaconInterval { return 100; }
+- (BOOL)ibss { return NO; }
+- (BOOL)supportsSecurity:(CWSecurity)security { (void)security; return NO; }
+- (BOOL)supportsPHYMode:(CWPHYMode)phyMode { (void)phyMode; return NO; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return [self retain]; }
+@end
+
+@implementation CWConfiguration
+- (NSOrderedSet *)networkProfiles { return [NSOrderedSet orderedSet]; }
+- (BOOL)requireAdministratorForAssociation { return NO; }
+- (BOOL)requireAdministratorForPower { return NO; }
+- (BOOL)requireAdministratorForIBSSMode { return NO; }
+- (BOOL)rememberJoinedNetworks { return YES; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return [self retain]; }
 @end
 
 @interface CWInterface () {
@@ -63,6 +89,12 @@ static mine_wifi_interface currentState(NSString *interfaceName) {
 }
 
 @implementation CWInterface
++ (instancetype)interface { return [[CWWiFiClient sharedWiFiClient] interface]; }
++ (instancetype)interfaceWithName:(NSString *)name { return [[CWWiFiClient sharedWiFiClient] interfaceWithName:name]; }
++ (NSSet<NSString *> *)interfaceNames {
+    NSArray<NSString *> *names = [CWWiFiClient interfaceNames];
+    return names.count ? [NSSet setWithArray:names] : [NSSet set];
+}
 - (instancetype)mine_initWithName:(NSString *)name {
     self = [super init];
     if (self)
@@ -82,8 +114,48 @@ static mine_wifi_interface currentState(NSString *interfaceName) {
 - (NSInteger)rssiValue { return currentState(_name).signal_dbm; }
 - (NSInteger)noiseMeasurement { return currentState(_name).noise_dbm; }
 - (double)transmitRate { return currentState(_name).transmit_100kbps / 10.0; }
+- (NSInteger)transmitPower { return 0; }
 - (CWPHYMode)activePHYMode { return (CWPHYMode)currentState(_name).phy; }
 - (BOOL)powerOn { return (currentState(_name).flags & MINE_WIFI_POWERED) != 0; }
+- (BOOL)serviceActive { return [self powerOn]; }
+- (NSString *)ssid { return nil; }
+- (NSData *)ssidData { return nil; }
+- (NSString *)bssid { return nil; }
+- (NSString *)hardwareAddress { return nil; }
+- (NSString *)countryCode { return nil; }
+- (CWSecurity)security { return kCWSecurityUnknown; }
+- (CWConfiguration *)configuration { return [[[CWConfiguration alloc] init] autorelease]; }
+- (NSSet<CWNetwork *> *)cachedScanResults { return [NSSet set]; }
+- (NSSet<CWChannel *> *)supportedWLANChannels {
+    CWChannel *ch = [self wlanChannel];
+    return ch ? [NSSet setWithObject:ch] : [NSSet set];
+}
+- (NSSet<CWNetwork *> *)scanForNetworksWithName:(NSString *)networkName error:(NSError **)error {
+    (void)networkName;
+    if (error) *error = nil;
+    return [NSSet set];
+}
+- (NSSet<CWNetwork *> *)scanForNetworksWithSSID:(NSData *)ssid error:(NSError **)error {
+    (void)ssid;
+    if (error) *error = nil;
+    return [NSSet set];
+}
+- (NSSet<CWNetwork *> *)scanForNetworksWithName:(NSString *)networkName includeHidden:(BOOL)includeHidden error:(NSError **)error {
+    (void)networkName; (void)includeHidden;
+    if (error) *error = nil;
+    return [NSSet set];
+}
+- (NSSet<CWNetwork *> *)scanForNetworksWithSSID:(NSData *)ssid includeHidden:(BOOL)includeHidden error:(NSError **)error {
+    (void)ssid; (void)includeHidden;
+    if (error) *error = nil;
+    return [NSSet set];
+}
+- (BOOL)setPower:(BOOL)power error:(NSError **)error {
+    (void)power;
+    if (error) *error = [NSError errorWithDomain:@"com.apple.corewlan.error" code:-3930 userInfo:nil];
+    return NO;
+}
+- (void)disassociate {}
 @end
 
 static CWWiFiClient *sharedClient;
@@ -97,10 +169,39 @@ static CWInterface *makeInterface(const mine_wifi_interface *state) {
     return name ? [[[CWInterface alloc] mine_initWithName:name] autorelease] : nil;
 }
 
-@implementation CWWiFiClient
+@implementation CWWiFiClient {
+    id _delegate;
+}
+@synthesize delegate = _delegate;
 + (instancetype)sharedWiFiClient {
     pthread_once(&sharedClientOnce, createSharedClient);
     return sharedClient;
+}
++ (NSArray<NSString *> *)interfaceNames {
+    return [[self sharedWiFiClient] interfaceNames];
+}
+- (NSArray<NSString *> *)interfaceNames {
+    NSArray<CWInterface *> *list = [self interfaces];
+    if (!list.count) return @[];
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:list.count];
+    for (CWInterface *iface in list) {
+        if (iface.interfaceName.length) [names addObject:iface.interfaceName];
+    }
+    return [NSArray arrayWithArray:names];
+}
+- (BOOL)startMonitoringEventWithType:(NSInteger)type error:(NSError **)error {
+    (void)type;
+    if (error) *error = nil;
+    return YES;
+}
+- (BOOL)stopMonitoringEventWithType:(NSInteger)type error:(NSError **)error {
+    (void)type;
+    if (error) *error = nil;
+    return YES;
+}
+- (BOOL)stopMonitoringAllEventsAndReturnError:(NSError **)error {
+    if (error) *error = nil;
+    return YES;
 }
 - (CWInterface *)interface {
     mine_wifi_interface state;

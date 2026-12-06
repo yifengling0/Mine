@@ -2,7 +2,9 @@
 #import "../Foundation/FoundationPrivate.h"
 #import "AppKitPrivate.h"
 #import "MineMenuSession.h"
+#import <AppKit/NSStatusBar.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import <Foundation/NSUserDefaults.h>
 
 static BOOL usesUserKeyEquivalents = YES;
@@ -59,7 +61,8 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
   @package
     __weak NSMenu *_parent;
     __weak id _target;
-    BOOL _separator;
+    BOOL _separator, _sectionHeader;
+    NSAttributedString *_attributedTitle;
 }
 @end
 @interface NSMenu () {
@@ -67,6 +70,9 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
     __weak NSMenuItem *_owner;
     __weak id<NSMenuDelegate> _delegate;
     NSMutableArray *_items;
+    BOOL _allowsContextMenuPlugIns;
+    BOOL _explicitLayoutDirection;
+    NSUserInterfaceLayoutDirection _layoutDirection;
 }
 @end
 @implementation NSMenuItem
@@ -83,6 +89,7 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
 }
 - (NSString *)userKeyEquivalent { return userKey(self,NULL) ?: @""; }
 - (NSString *)keyEquivalent {
+    if (_sectionHeader) return @"";
     return [[self class] usesUserKeyEquivalents] ? (userKey(self,NULL) ?: _key) : _key;
 }
 - (NSEventModifierFlags)keyEquivalentModifierMask {
@@ -102,6 +109,7 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
     [coder encodeInteger:_mask forKey:@"NSKeyEquivModMask"];
     [coder encodeInteger:self.indentationLevel forKey:@"NSIndent"];
     [coder encodeBool:self.separatorItem forKey:@"NSIsSeparator"];
+    if (self.sectionHeader) [coder encodeBool:YES forKey:@"NSIsSectionHeader"];
     [coder encodeBool:!self.enabled forKey:@"NSIsDisabled"];
     [coder encodeBool:self.hidden forKey:@"NSIsHidden"];
     [coder encodeBool:self.alternate forKey:@"NSIsAlternate"];
@@ -117,6 +125,7 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
             alternate = _alternate, allowsKeyEquivalentWhenHidden = _hiddenKeys,
             representedObject = _represented, image = _image, view = _view, toolTip = _toolTip;
 @synthesize identifier = _identifier;
+@synthesize attributedTitle = _attributedTitle;
 - (instancetype)init {
     return [self initWithTitle:@"" action:NULL keyEquivalent:@""];
 }
@@ -139,6 +148,16 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
 - (BOOL)isSeparatorItem {
     return _separator;
 }
++ (instancetype)sectionHeaderWithTitle:(NSString *)title {
+    NSMenuItem *item = [[[self alloc] initWithTitle:title action:NULL keyEquivalent:@""] autorelease];
+    [item mineMarkAsSectionHeader];
+    return item;
+}
+- (void)mineMarkAsSectionHeader {
+    _sectionHeader = YES;
+}
+- (BOOL)isSectionHeader { return _sectionHeader; }
+- (BOOL)isEnabled { return !_sectionHeader && _enabled; }
 - (NSMenu *)menu {
     return _parent;
 }
@@ -147,6 +166,15 @@ static void postItemChange(NSMenu *menu,NSNotificationName name,NSInteger index)
 }
 - (NSMenuItem *)parentItem {
     return _parent ? _parent->_owner : nil;
+}
+- (BOOL)isHighlighted {
+    return _parent && mineMenuHighlightedItem(_parent) == self;
+}
+- (BOOL)isHiddenOrHasHiddenAncestor {
+    if (_hidden) return YES;
+    for (NSMenuItem *p = self.parentItem; p; p = p.parentItem)
+        if (p.hidden) return YES;
+    return NO;
 }
 @synthesize submenu = _submenu;
 - (id)target {
@@ -169,8 +197,25 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
 #undef MINE_MENU_ITEM_SETTER
 - (void)setTitle:(NSString *)title {
     NSString *value=title ?: @"";
-    if ([_title isEqual:value]) return;
-    value=[value copy];[_title release];_title=value;[_parent itemChanged:self];
+    if (!_attributedTitle && [_title isEqual:value]) return;
+    value = [value copy];
+    [_title release];
+    _title = value;
+    [_attributedTitle release];
+    _attributedTitle = nil;
+    [_parent itemChanged:self];
+}
+- (void)setAttributedTitle:(NSAttributedString *)title {
+    if (_attributedTitle == title || [_attributedTitle isEqualToAttributedString:title]) return;
+    NSAttributedString *value = [title copy];
+    if (value) {
+        NSString *plain = [value.string copy];
+        [_title release];
+        _title = plain;
+    }
+    [_attributedTitle release];
+    _attributedTitle = value;
+    [_parent itemChanged:self];
 }
 - (void)setKeyEquivalent:(NSString *)key {
     NSString *value=key ?: @"";
@@ -221,7 +266,9 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
     copy.toolTip = _toolTip;
     copy.representedObject = _represented;
     copy.image = _image;
+    copy.attributedTitle = _attributedTitle;
     copy->_separator = _separator;
+    copy->_sectionHeader = _sectionHeader;
     copy.allowsKeyEquivalentWhenHidden = _hiddenKeys;
     if (_submenu)
         copy.submenu = [[_submenu copy] autorelease];
@@ -232,6 +279,7 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
         _submenu->_owner = nil;
     [_submenu release];
     [_title release];
+    [_attributedTitle release];
     [_key release];
     [_toolTip release];
     [_identifier release];
@@ -260,6 +308,7 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
     [coder encodeDouble:_width forKey:@"NSMinimumWidth"];
 }
 - (id<NSMenuDelegate>)delegate { return _delegate; }
+- (CGFloat)menuBarHeight { return NSStatusBar.systemStatusBar.thickness; }
 - (void)setDelegate:(id<NSMenuDelegate>)delegate { _delegate = delegate; }
 - (instancetype)init {
     return [self initWithTitle:@""];
@@ -270,8 +319,31 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
         _items = [NSMutableArray new];
         _autoenables = YES;
         _showsStateColumn = YES;
+        _allowsContextMenuPlugIns = YES;
     }
     return self;
+}
+- (BOOL)allowsContextMenuPlugIns { return _allowsContextMenuPlugIns; }
+- (void)setAllowsContextMenuPlugIns:(BOOL)allows { _allowsContextMenuPlugIns = allows; }
+- (NSUInteger)propertiesToUpdate { return 0x3F; }
+- (NSMenuItem *)highlightedItem { return mineMenuHighlightedItem(self); }
+- (void)cancelTracking { mineMenuCancelTracking(self); }
+- (void)cancelTrackingWithoutAnimation { mineMenuCancelTracking(self); }
+- (NSUserInterfaceLayoutDirection)userInterfaceLayoutDirection {
+    return _explicitLayoutDirection ? _layoutDirection : NSApplication.sharedApplication.userInterfaceLayoutDirection;
+}
+- (void)setUserInterfaceLayoutDirection:(NSUserInterfaceLayoutDirection)direction {
+    _layoutDirection = direction;
+    _explicitLayoutDirection = YES;
+}
+- (NSSize)size {
+    CGFloat w = _width > 160 ? _width : 160;
+    CGFloat h = 6;
+    for (NSMenuItem *item in _items) {
+        if (item.hidden) continue;
+        h += item.separatorItem ? 10 : 22;
+    }
+    return NSMakeSize(w, h);
 }
 - (NSMenu *)supermenu {
     return _owner.menu;
@@ -397,6 +469,7 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
 }
 - (void)update {
     for (NSMenuItem *item in self.itemArray) {
+        if (item.sectionHeader) continue;
         if (item.submenu) {
             [item.submenu update];
             continue;
@@ -442,18 +515,33 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
         [delegate menu:self willHighlightItem:item];
 }
 - (void)mineUpdateEnabledForItem:(NSMenuItem *)item {
+    if (item.sectionHeader) return;
     id target = [NSApplication.sharedApplication targetForAction:item.action
                                                               to:item.target
                                                             from:item];
     BOOL enabled = target != nil;
-    if (enabled && [target respondsToSelector:@selector(validateMenuItem:)])
-        enabled = [target validateMenuItem:item];
+    if (enabled) {
+        SEL selector = @selector(validateMenuItem:);
+        // Command proxies can advertise arbitrary selectors and forward them
+        // to the action. Only call a validator with the Cocoa BOOL signature.
+        Method method = class_getInstanceMethod(object_getClass(target), selector);
+        NSMethodSignature *signature = method
+            ? [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(method)]
+            : ([target respondsToSelector:selector] ? [target methodSignatureForSelector:selector] : nil);
+        if (signature.numberOfArguments == 3) {
+            const char result = signature.methodReturnType[0];
+            if (result == 'B' || result == 'c') enabled = [target validateMenuItem:item];
+        }
+    }
     item.enabled = enabled;
 }
 - (void)performActionForItemAtIndex:(NSInteger)i {
     NSMenuItem *item = [self itemAtIndex:i];
     if (item.enabled && !item.separatorItem)
         [NSApplication.sharedApplication sendAction:item.action to:item.target from:item];
+}
++ (void)popUpContextMenu:(NSMenu *)menu withEvent:(NSEvent *)event forView:(NSView *)view {
+    mineMenuPopUpContext(menu,event,view);
 }
 - (BOOL)popUpMenuPositioningItem:(NSMenuItem *)item atLocation:(NSPoint)location inView:(NSView *)view {
     return mineMenuPopUp(self,item,location,view);
@@ -466,6 +554,7 @@ MINE_MENU_ITEM_SETTER(NSEventModifierFlags,setKeyEquivalentModifierMask,_mask)
     const NSUInteger relevant = NSEventModifierFlagShift | NSEventModifierFlagControl |
                                 NSEventModifierFlagOption | NSEventModifierFlagCommand;
     for (NSMenuItem *item in self.itemArray) {
+        if (item.sectionHeader) continue;
         if (item.hidden && !item.allowsKeyEquivalentWhenHidden)
             continue;
         if (item.submenu && [item.submenu performKeyEquivalent:event])

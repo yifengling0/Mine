@@ -67,7 +67,11 @@ std::shared_ptr<Locale> resolve_locked(void *token) {
 }
 std::string environment_locale(int index) {
     for (auto name : {"LC_ALL", environment_names[index], "LANG"})
+#if defined(__OHOS__)
+        if (auto value = std::getenv(name); value && *value)
+#else
         if (auto value = process_getenv(name); value && *value)
+#endif
             return value;
     return "C";
 }
@@ -279,7 +283,7 @@ struct DarwinLconv {
     char int_p_sep_by_space, int_n_sep_by_space, int_p_sign_posn, int_n_sign_posn;
 };
 static_assert(sizeof(DarwinLconv) == 96);
-void *host_localeconv(void *token) {
+DarwinLconv *host_localeconv(void *token) {
     try {
         LocaleScope selected(token);
         if (!selected)
@@ -335,6 +339,15 @@ int host_fnmatch(const char *pattern, const char *string, int flags) {
     return locale && ::fnmatch(pattern,string,native_flags)==0 ? 0 : 1;
 }
 } // namespace
+int copy_guest_locale_conventions(void *token, void *output) {
+    if (!output) { guest_errno = EINVAL; return -1; }
+    auto *conventions = host_localeconv(token);
+    if (!conventions) return -1;
+    // The native ARM64 guest supplies a Darwin lconv in its own TLS. The
+    // referenced strings live in the host thread's locale snapshot.
+    std::memcpy(output, conventions, sizeof(*conventions));
+    return 0;
+}
 void *current_locale_token() {
     return thread_token;
 }

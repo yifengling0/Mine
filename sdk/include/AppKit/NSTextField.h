@@ -39,6 +39,11 @@ MINE_TEXT_FIELD_PROPERTIES
 @end
 @interface NSTextField : NSControl
 @property(nonatomic,getter=isAutomaticTextCompletionEnabled) BOOL automaticTextCompletionEnabled;
+@property(nonatomic) BOOL allowsExpansionToolTips;
+@property(nonatomic) BOOL importsGraphics;
+@property(nonatomic) BOOL allowsDefaultTighteningForTruncation;
+@property(nonatomic) BOOL allowsCharacterPickerTouchBarItem;
+@property(nonatomic) CGFloat preferredMaxLayoutWidth;
 MINE_TEXT_FIELD_PROPERTIES
 @property(nonatomic, getter=isEditable) BOOL editable;
 @property(nonatomic, getter=isBezeled) BOOL bezeled;

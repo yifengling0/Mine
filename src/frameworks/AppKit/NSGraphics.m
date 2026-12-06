@@ -3,8 +3,10 @@
 #import "AppKitPrivate.h"
 #import "MineCanvas.h"
 #import "MineColorEffect.h"
+#import <AppKit/NSColorList.h>
 #import "../CoreGraphics/MineProjective.h"
 #import "../CoreGraphics/MineContextInternal.h"
+#import "../CoreText/MineCoreTextInternal.h"
 #import <CoreFoundation/CFNumber.h>
 #import <CoreFoundation/CFPreferences.h>
 #include <math.h>
@@ -12,6 +14,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dispatch/dispatch.h>
+
+@interface NSFont (MineQuartzDrawing)
+- (CTFontRef)mineCoreTextFont;
+@end
 
 @interface MineScreenUpdates : NSObject
 + (void)arm;
@@ -101,9 +107,43 @@ static const MineSystemColor systemColors[]={
     {@"placeholderTextColor",{0,0,0,.25},{1,1,1,.25}},
     {@"keyboardFocusIndicatorColor",{0,100./255,225./255,.9},{0,.38,.88,.9}},
     {@"selectedContentBackgroundColor",{0,100./255,225./255,1},{0,.38,.88,1}},
+    {@"selectedMenuItemColor",{0,100./255,225./255,1},{0,.38,.88,1}},
     {@"selectedMenuItemTextColor",{1,1,1,1},{1,1,1,1}},
-    {@"unemphasizedSelectedTextColor",{0,0,0,216./255},{1,1,1,.85}}
+    {@"unemphasizedSelectedTextColor",{0,0,0,216./255},{1,1,1,.85}},
+    {@"unemphasizedSelectedTextBackgroundColor",{220./255,220./255,220./255,1},{.32,.32,.32,1}},
+    {@"windowFrameColor",{170./255,170./255,170./255,1},{.24,.24,.24,1}},
+    {@"windowFrameTextColor",{0,0,0,216./255},{1,1,1,.85}},
+    {@"underPageBackgroundColor",{150./255,150./255,150./255,1},{.157,.157,.157,1}},
+    {@"findHighlightColor",{1,1,0,1},{1,1,0,1}},
+    {@"controlHighlightColor",{1,1,1,1},{.5,.5,.5,1}},
+    {@"controlLightHighlightColor",{1,1,1,1},{.6,.6,.6,1}},
+    {@"controlShadowColor",{142./255,142./255,147./255,1},{.1,.1,.1,1}},
+    {@"controlDarkShadowColor",{0,0,0,1},{0,0,0,1}},
+    {@"scrollBarColor",{170./255,170./255,170./255,1},{.25,.25,.25,1}},
+    {@"knobColor",{128./255,128./255,128./255,1},{.45,.45,.45,1}},
+    {@"selectedKnobColor",{96./255,96./255,96./255,1},{.6,.6,.6,1}},
+    {@"scrubberTexturedBackgroundColor",{1,1,1,1},{.16,.16,.16,1}},
+    {@"textInsertionPointColor",{0,100./255,225./255,1},{0,.38,.88,1}},
+    {@"systemRedColor",{1,59./255,48./255,1},{1,69./255,58./255,1}},
+    {@"systemGreenColor",{40./255,205./255,65./255,1},{50./255,215./255,75./255,1}},
+    {@"systemBlueColor",{0,122./255,1,1},{10./255,132./255,1,1}},
+    {@"systemOrangeColor",{1,149./255,0,1},{1,159./255,10./255,1}},
+    {@"systemYellowColor",{1,204./255,0,1},{1,214./255,10./255,1}},
+    {@"systemBrownColor",{162./255,132./255,94./255,1},{172./255,142./255,104./255,1}},
+    {@"systemPinkColor",{1,45./255,85./255,1},{1,55./255,95./255,1}},
+    {@"systemPurpleColor",{175./255,82./255,222./255,1},{191./255,90./255,242./255,1}},
+    {@"systemGrayColor",{142./255,142./255,147./255,1},{152./255,152./255,157./255,1}},
+    {@"systemTealColor",{89./255,173./255,196./255,1},{106./255,196./255,220./255,1}},
+    {@"systemIndigoColor",{88./255,86./255,214./255,1},{94./255,92./255,230./255,1}},
+    {@"systemMintColor",{0,199./255,190./255,1},{102./255,212./255,207./255,1}},
+    {@"systemCyanColor",{85./255,190./255,240./255,1},{90./255,200./255,245./255,1}}
 };
+__attribute__((visibility("hidden"))) NSArray *mineSystemColorNames(void) {
+    NSMutableArray *names = [NSMutableArray arrayWithCapacity:sizeof(systemColors) / sizeof(systemColors[0])];
+    for (NSUInteger index = 0; index < sizeof(systemColors) / sizeof(systemColors[0]); index++)
+        [names addObject:systemColors[index].name];
+    return names;
+}
 static NSUInteger systemColorRole(NSString *catalog,NSString *name) {
     if(![catalog isKindOfClass:NSString.class] || ![catalog isEqual:@"System"] || ![name isKindOfClass:NSString.class])return 0;
     for(NSUInteger i=0;i<sizeof(systemColors)/sizeof(systemColors[0]);++i)
@@ -142,7 +182,7 @@ static MineColorComponents controlAccentComponents(BOOL dark, MineColorComponent
     CGColorSpaceRef _space;
 }
 + (NSColorSpace *)mineSpace:(unsigned)index {
-    static NSColorSpace *spaces[11];
+    static NSColorSpace *spaces[12];
     CFStringRef names[]={kCGColorSpaceGenericRGB,kCGColorSpaceGenericGray,kCGColorSpaceGenericCMYK,
       kCGColorSpaceSRGB,kCGColorSpaceExtendedSRGB,kCGColorSpaceLinearSRGB,kCGColorSpaceExtendedLinearSRGB};
     @synchronized(NSColorSpace.class) {
@@ -152,6 +192,7 @@ static MineColorComponents controlAccentComponents(BOOL dark, MineColorComponent
             else if (index == 8) cg=CGColorSpaceCreateDeviceGray();
             else if (index == 9) cg=CGColorSpaceCreateDeviceCMYK();
             else if (index == 10) cg=CGColorSpaceCreateWithName(kCGColorSpaceGenericGrayGamma2_2);
+            else if (index == 11) cg=CGColorSpaceCreateWithName(kCGColorSpaceExtendedGray);
             else cg=CGColorSpaceCreateWithName(names[index]);
             spaces[index]=[[NSColorSpace alloc] initWithCGColorSpace:cg];CGColorSpaceRelease(cg);
         }
@@ -234,6 +275,26 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     CGFloat sign=value<0?-1:1,a=fabs(value);
     return sign*(a<=.0031308?12.92*a:1.055*pow(a,1/2.4)-.055);
 }
+static void drawColorPattern(void *info, CGContextRef context) {
+    NSImage *image = (NSImage *)info;
+    NSRect tile = {NSZeroPoint, image.size};
+    CGImageRef pixels = [image CGImageForProposedRect:&tile context:nil hints:nil];
+    if (pixels)
+        CGContextDrawImage(context, tile, pixels);
+}
+static void releaseColorPattern(void *info) {
+    [(NSImage *)info release];
+}
+@interface MineSharedGrayColor : NSColor
+@end
+
+@implementation MineSharedGrayColor
+- (instancetype)retain { return self; }
+- (oneway void)release {}
+- (instancetype)autorelease { return self; }
+- (NSUInteger)retainCount { return NSUIntegerMax; }
+@end
+
 @implementation NSColor {
     CGFloat _red, _green, _blue, _alpha;
     NSUInteger _semanticRole;
@@ -245,7 +306,21 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     CGFloat _mineValues[5];
     BOOL _mineExplicitComponents;
     NSString *_catalogName;
+    NSImage *_patternImage;
+    NSColor *(^_dynamicProvider)(NSAppearance *);
 }
++ (NSColor *)colorWithPatternImage:(NSImage *)image {
+    if (![image isKindOfClass:NSImage.class])
+        mineRaise(NSInvalidArgumentException, @"A pattern color requires an image");
+    NSColor *color = [[[self alloc] init] autorelease];
+    color->_patternImage = [image retain];
+    color->_alpha = 1;
+    CGColorSpaceRef space = CGColorSpaceCreatePattern(NULL);
+    color->_mineSpace = [[NSColorSpace alloc] initWithCGColorSpace:space];
+    CGColorSpaceRelease(space);
+    return color;
+}
+- (NSImage *)patternImage { return _patternImage; }
 + (NSColor *)colorWithCGColor:(CGColorRef)color {
     if(!color)return nil;
     NSColorSpace *space=[[[NSColorSpace alloc] initWithCGColorSpace:CGColorGetColorSpace(color)] autorelease];
@@ -280,16 +355,34 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
 + (NSColor *)colorWithDeviceCyan:(CGFloat)c magenta:(CGFloat)m yellow:(CGFloat)y black:(CGFloat)k alpha:(CGFloat)a {
     CGFloat values[]={c,m,y,k,a};return [self colorWithColorSpace:NSColorSpace.deviceCMYKColorSpace components:values count:5];
 }
-- (NSColorType)type{return (_semanticRole || _assetName)?NSColorTypeCatalog:NSColorTypeComponentBased;}
+- (NSColorType)type {
+    if (_patternImage) return NSColorTypePattern;
+    return (_semanticRole || _assetName || _dynamicProvider) ? NSColorTypeCatalog : NSColorTypeComponentBased;
+}
 - (NSColorSpace *)colorSpace{return _mineSpace?:NSColorSpace.genericRGBColorSpace;}
+- (CGColorRef)minePatternColorWithScale:(CGFloat)scale {
+    NSSize size = _patternImage.size;
+    CGPatternCallbacks callbacks = {0, drawColorPattern, releaseColorPattern};
+    CGPatternRef pattern = CGPatternCreate([_patternImage retain], (NSRect){NSZeroPoint, size},
+        CGAffineTransformMakeScale(scale, scale), size.width, size.height, kCGPatternTilingNoDistortion, true, &callbacks);
+    if (!pattern) {
+        [_patternImage release];
+        return NULL;
+    }
+    CGColorRef color = CGColorCreateWithPattern(self.colorSpace.CGColorSpace, pattern, &_alpha);
+    CGPatternRelease(pattern);
+    return (CGColorRef)[(id)color autorelease];
+}
 - (CGColorRef)CGColor {
+    if (_patternImage) return [self minePatternColorWithScale:1];
     CGFloat components[5];
     [self getComponents:components];
     return (CGColorRef)[(id)CGColorCreate(self.colorSpace.CGColorSpace,components) autorelease];
 }
 - (NSInteger)numberOfComponents{return self.colorSpace.numberOfColorComponents+1;}
 - (NSString *)colorSpaceName {
-    if (_semanticRole || _assetName) return NSNamedColorSpace;
+    if (_patternImage) return NSPatternColorSpace;
+    if (_semanticRole || _assetName || _dynamicProvider) return NSNamedColorSpace;
     NSColorSpace *space=self.colorSpace;
     if (space==NSColorSpace.genericRGBColorSpace) return NSCalibratedRGBColorSpace;
     if (space==NSColorSpace.deviceRGBColorSpace) return NSDeviceRGBColorSpace;
@@ -307,7 +400,7 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
 }
 - (NSString *)colorNameComponent {
     if (_semanticRole) return systemColors[_semanticRole-1].name;
-    if (_assetName) return _assetName;
+    if (_assetName || _dynamicProvider) return _assetName;
     mineRaise(NSInvalidArgumentException,@"The color is not in the named color space");
     return nil;
 }
@@ -331,13 +424,14 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
 }
 - (void)getComponents:(CGFloat *)out {
     if(!out)mineRaise(NSInvalidArgumentException,@"Color component destination is null");
+    if (_patternImage) mineRaise(NSInvalidArgumentException, @"Pattern colors have no color components");
     if(_mineExplicitComponents){memcpy(out,_mineValues,self.numberOfComponents*sizeof(CGFloat));return;}
     MineColorComponents value=[self mineComponents];out[0]=value.red;out[1]=value.green;out[2]=value.blue;out[3]=value.alpha;
 }
 - (NSColor *)colorUsingColorSpace:(NSColorSpace *)space {
     if(![space isKindOfClass:NSColorSpace.class])return nil;
     NSColorSpace *from=self.colorSpace;
-    if(space==from&&!_semanticRole&&!_assetName)return self;
+    if(space==from&&!_semanticRole&&!_assetName&&!_dynamicProvider)return self;
     NSColorSpaceModel source=from.colorSpaceModel,target=space.colorSpaceModel;
     // Without an actual CMYK profile an RGB conversion would invent colors.
     if(source==NSCMYKColorSpaceModel||target==NSCMYKColorSpaceModel) {
@@ -381,10 +475,14 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     if(!(self=[super init]))return nil;
     NSInteger space=[coder decodeIntegerForKey:@"NSColorSpace"];
     if(space==6) {
-        NSString *catalog=[coder decodeObjectForKey:@"NSCatalogName"],*name=[coder decodeObjectForKey:@"NSColorName"];
+        NSString *catalog=coder.requiresSecureCoding ? [coder decodeObjectOfClass:NSString.class forKey:@"NSCatalogName"] :
+            [coder decodeObjectForKey:@"NSCatalogName"];
+        NSString *name=coder.requiresSecureCoding ? [coder decodeObjectOfClass:NSString.class forKey:@"NSColorName"] :
+            [coder decodeObjectForKey:@"NSColorName"];
         _semanticRole=systemColorRole(catalog,name);
         if(_semanticRole)return self;
-        NSColor *fallback=[coder decodeObjectForKey:@"NSColor"];
+        NSColor *fallback=coder.requiresSecureCoding ? [coder decodeObjectOfClass:NSColor.class forKey:@"NSColor"] :
+            [coder decodeObjectForKey:@"NSColor"];
         if(![fallback isKindOfClass:NSColor.class])
             mineRaise(NSInvalidUnarchiveOperationException,@"Named color has no supported fallback");
         _red=fallback.redComponent;_green=fallback.greenComponent;_blue=fallback.blueComponent;_alpha=fallback.alphaComponent;
@@ -428,13 +526,45 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
         mineRaise(NSInvalidUnarchiveOperationException,@"Invalid archived color alpha");
     return self;
 }
++ (BOOL)supportsSecureCoding { return YES; }
+- (void)encodeWithCoder:(NSCoder *)coder {
+    if (_patternImage) mineRaise(NSInvalidArchiveOperationException, @"Pattern colors require an image archive");
+    if (_semanticRole || _catalogName) {
+        [coder encodeInteger:6 forKey:@"NSColorSpace"];
+        [coder encodeObject:self.catalogNameComponent forKey:@"NSCatalogName"];
+        [coder encodeObject:self.colorNameComponent forKey:@"NSColorName"];
+        if (!_semanticRole)
+            [coder encodeObject:[NSColor colorWithSRGBRed:_red green:_green blue:_blue alpha:_alpha] forKey:@"NSColor"];
+        return;
+    }
+    NSString *values;
+    NSInteger model = self.colorSpace.colorSpaceModel;
+    BOOL gray = model == NSGrayColorSpaceModel && !_assetName && !_dynamicProvider;
+    if (gray) {
+        CGFloat white, alpha;
+        [self getWhite:&white alpha:&alpha];
+        values = [NSString stringWithFormat:@"%.17g %.17g", white, alpha];
+    } else {
+        NSColor *rgb = [self colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        if (!rgb) mineRaise(NSInvalidArchiveOperationException, @"The color cannot be converted to RGB");
+        values = [NSString stringWithFormat:@"%.17g %.17g %.17g %.17g",
+                  rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent];
+    }
+    NSData *bytes = [values dataUsingEncoding:NSASCIIStringEncoding];
+    [coder encodeInteger:gray ? 3 : 1 forKey:@"NSColorSpace"];
+    [coder encodeBytes:bytes.bytes length:bytes.length forKey:gray ? @"NSWhite" : @"NSRGB"];
+}
 - (MineColorComponents)mineComponents {
     if(_mineSpace.colorSpaceModel==NSCMYKColorSpaceModel)mineRaise(NSInvalidArgumentException,@"CMYK rendering requires a color profile");
-    if(!_semanticRole&&!_assetName)return (MineColorComponents){_red,_green,_blue,_alpha};
+    if(!_semanticRole&&!_assetName&&!_dynamicProvider)return (MineColorComponents){_red,_green,_blue,_alpha};
     NSAppearance *appearance=NSAppearance.currentDrawingAppearance;
     BOOL dark=[appearance mineIsDark];
     MineColorComponents color;
-    if (_assetName) color=dark ? _assetDark : _assetLight;
+    if (_dynamicProvider) {
+        NSColor *resolved = _dynamicProvider(appearance);
+        NSColor *rgb = resolved == self ? nil : [resolved colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        color = rgb ? [rgb mineComponents] : (MineColorComponents){0,0,0,0};
+    } else if (_assetName) color=dark ? _assetDark : _assetLight;
     else {
         const MineSystemColor *role=&systemColors[_semanticRole-1];
         color=dark ? role->dark : role->light;
@@ -451,6 +581,15 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     return color;
 }
 + (NSColor *)colorNamed:(NSString *)name { return [self colorNamed:name bundle:nil]; }
++ (NSColor *)colorWithName:(NSString *)name dynamicProvider:(NSColor * (^)(NSAppearance *))provider {
+    if (!provider) mineRaise(NSInvalidArgumentException, @"A dynamic color requires a provider");
+    NSColor *color = [[[self alloc] init] autorelease];
+    color->_dynamicProvider = [provider copy];
+    color->_assetName = [name copy];
+    color->_catalogName = [@"Dynamic" retain];
+    color->_mineSpace = [NSColorSpace.sRGBColorSpace retain];
+    return color;
+}
 + (NSColor *)colorNamed:(NSString *)name bundle:(NSBundle *)bundle {
     if (!name.length) return nil;
     if (!bundle) bundle=NSBundle.mainBundle;
@@ -471,6 +610,8 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     if (![catalog isKindOfClass:NSString.class] || ![name isKindOfClass:NSString.class]) return nil;
     NSUInteger role=systemColorRole(catalog,name);
     if(!role) {
+        NSColor *listed = [[NSColorList colorListNamed:catalog] colorWithKey:name];
+        if (listed) return listed;
         NSBundle *bundle=[NSBundle bundleWithIdentifier:catalog];
         if (!bundle && [catalog hasPrefix:@"/"]) bundle=[NSBundle bundleWithPath:catalog];
         return bundle ? [self colorNamed:name bundle:bundle] : nil;
@@ -525,6 +666,12 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     CGFloat values[]={white,alpha};
     return [self colorWithColorSpace:[NSColorSpace mineSpace:10] components:values count:2];
 }
++ (NSColor *)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha {
+    BOOL extended = white < 0 || white > 1;
+    CGFloat values[] = {white, alpha < 0 ? 0 : alpha > 1 ? 1 : alpha};
+    return [self colorWithColorSpace:[NSColorSpace mineSpace:extended ? 11 : 10]
+                         components:values count:2];
+}
 + (NSColor *)blackColor {
     return [self colorWithCalibratedWhite:0 alpha:1];
 }
@@ -532,7 +679,13 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     return [self colorWithCalibratedWhite:1 alpha:1];
 }
 + (NSColor *)grayColor {
-    return [self colorWithCalibratedWhite:.5 alpha:1];
+    // Keep the immutable preset alive across nib loads and static palettes.
+    static NSColor *color;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        color = [MineSharedGrayColor colorWithCalibratedWhite:.5 alpha:1];
+    });
+    return color;
 }
 + (NSColor *)lightGrayColor {
     return [self colorWithCalibratedWhite:2.0 / 3.0 alpha:1];
@@ -607,8 +760,36 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
 + (NSColor *)linkColor { return [self colorWithCatalogName:@"System" colorName:@"linkColor"]; }
 + (NSColor *)placeholderTextColor { return [self colorWithCatalogName:@"System" colorName:@"placeholderTextColor"]; }
 + (NSColor *)selectedContentBackgroundColor { return [self colorWithCatalogName:@"System" colorName:@"selectedContentBackgroundColor"]; }
++ (NSColor *)selectedMenuItemColor { return [self colorWithCatalogName:@"System" colorName:@"selectedMenuItemColor"]; }
 + (NSColor *)selectedMenuItemTextColor { return [self colorWithCatalogName:@"System" colorName:@"selectedMenuItemTextColor"]; }
 + (NSColor *)unemphasizedSelectedTextColor { return [self colorWithCatalogName:@"System" colorName:@"unemphasizedSelectedTextColor"]; }
++ (NSColor *)unemphasizedSelectedTextBackgroundColor { return [self colorWithCatalogName:@"System" colorName:@"unemphasizedSelectedTextBackgroundColor"]; }
++ (NSColor *)windowFrameColor { return [self colorWithCatalogName:@"System" colorName:@"windowFrameColor"]; }
++ (NSColor *)windowFrameTextColor { return [self colorWithCatalogName:@"System" colorName:@"windowFrameTextColor"]; }
++ (NSColor *)underPageBackgroundColor { return [self colorWithCatalogName:@"System" colorName:@"underPageBackgroundColor"]; }
++ (NSColor *)findHighlightColor { return [self colorWithCatalogName:@"System" colorName:@"findHighlightColor"]; }
++ (NSColor *)controlHighlightColor { return [self colorWithCatalogName:@"System" colorName:@"controlHighlightColor"]; }
++ (NSColor *)controlLightHighlightColor { return [self colorWithCatalogName:@"System" colorName:@"controlLightHighlightColor"]; }
++ (NSColor *)controlShadowColor { return [self colorWithCatalogName:@"System" colorName:@"controlShadowColor"]; }
++ (NSColor *)controlDarkShadowColor { return [self colorWithCatalogName:@"System" colorName:@"controlDarkShadowColor"]; }
++ (NSColor *)scrollBarColor { return [self colorWithCatalogName:@"System" colorName:@"scrollBarColor"]; }
++ (NSColor *)knobColor { return [self colorWithCatalogName:@"System" colorName:@"knobColor"]; }
++ (NSColor *)selectedKnobColor { return [self colorWithCatalogName:@"System" colorName:@"selectedKnobColor"]; }
++ (NSColor *)scrubberTexturedBackgroundColor { return [self colorWithCatalogName:@"System" colorName:@"scrubberTexturedBackgroundColor"]; }
++ (NSColor *)textInsertionPointColor { return [self colorWithCatalogName:@"System" colorName:@"textInsertionPointColor"]; }
++ (NSColor *)systemRedColor { return [self colorWithCatalogName:@"System" colorName:@"systemRedColor"]; }
++ (NSColor *)systemGreenColor { return [self colorWithCatalogName:@"System" colorName:@"systemGreenColor"]; }
++ (NSColor *)systemBlueColor { return [self colorWithCatalogName:@"System" colorName:@"systemBlueColor"]; }
++ (NSColor *)systemOrangeColor { return [self colorWithCatalogName:@"System" colorName:@"systemOrangeColor"]; }
++ (NSColor *)systemYellowColor { return [self colorWithCatalogName:@"System" colorName:@"systemYellowColor"]; }
++ (NSColor *)systemBrownColor { return [self colorWithCatalogName:@"System" colorName:@"systemBrownColor"]; }
++ (NSColor *)systemPinkColor { return [self colorWithCatalogName:@"System" colorName:@"systemPinkColor"]; }
++ (NSColor *)systemPurpleColor { return [self colorWithCatalogName:@"System" colorName:@"systemPurpleColor"]; }
++ (NSColor *)systemGrayColor { return [self colorWithCatalogName:@"System" colorName:@"systemGrayColor"]; }
++ (NSColor *)systemTealColor { return [self colorWithCatalogName:@"System" colorName:@"systemTealColor"]; }
++ (NSColor *)systemIndigoColor { return [self colorWithCatalogName:@"System" colorName:@"systemIndigoColor"]; }
++ (NSColor *)systemMintColor { return [self colorWithCatalogName:@"System" colorName:@"systemMintColor"]; }
++ (NSColor *)systemCyanColor { return [self colorWithCatalogName:@"System" colorName:@"systemCyanColor"]; }
 - (CGFloat)redComponent { return _mineExplicitComponents&&self.colorSpace.colorSpaceModel==NSRGBColorSpaceModel?_mineValues[0]:[self mineComponents].red; }
 - (CGFloat)greenComponent { return _mineExplicitComponents&&self.colorSpace.colorSpaceModel==NSRGBColorSpaceModel?_mineValues[1]:[self mineComponents].green; }
 - (CGFloat)blueComponent { return _mineExplicitComponents&&self.colorSpace.colorSpaceModel==NSRGBColorSpaceModel?_mineValues[2]:[self mineComponents].blue; }
@@ -619,11 +800,17 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     if(r)*r=color.red;if(g)*g=color.green;if(b)*b=color.blue;if(a)*a=color.alpha;
 }
 - (NSColor *)colorWithAlphaComponent:(CGFloat)alpha {
+    if (_patternImage) {
+        NSColor *color = [NSColor colorWithPatternImage:_patternImage];
+        color->_alpha = alpha;
+        return color;
+    }
     if(_mineExplicitComponents){CGFloat values[5];[self getComponents:values];values[self.numberOfComponents-1]=alpha;return [NSColor colorWithColorSpace:self.colorSpace components:values count:self.numberOfComponents];}
-    if(_semanticRole || _assetName) {
+    if(_semanticRole || _assetName || _dynamicProvider) {
         NSColor *color=[[[NSColor alloc] init] autorelease];color->_semanticRole=_semanticRole;
         color->_assetName=[_assetName retain]; color->_assetBundle=[_assetBundle retain];
         color->_catalogName=[_catalogName retain];
+        color->_dynamicProvider=[_dynamicProvider copy];
         color->_assetLight=_assetLight; color->_assetDark=_assetDark; color->_mineSpace=[_mineSpace retain];
         color->_semanticAlphaOverride=YES;color->_alpha=alpha;return color;
     }
@@ -648,6 +835,15 @@ static CGFloat mineLinearToSRGB(CGFloat value) {
     NSColor *shadow=[NSColor.shadowColor colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
     return base && shadow ? [base blendedColorWithFraction:level ofColor:shadow] : nil;
 }
+- (NSColor *)colorWithSystemEffect:(NSInteger)systemEffect {
+    switch (systemEffect) {
+    case 1: return [self shadowWithLevel:0.15] ?: self;
+    case 2: return [self shadowWithLevel:0.30] ?: self;
+    case 3: return [self colorWithAlphaComponent:self.alphaComponent * 0.5];
+    case 4: return [self highlightWithLevel:0.12] ?: self;
+    default: return self;
+    }
+}
 static unsigned channel(double v) {
     return v > 0 ? (v < 1 ? (unsigned)(v * 255 + .5) : 255) : 0;
 }
@@ -660,8 +856,15 @@ static unsigned channel(double v) {
            ((channel(color.green)*a+127)/255)<<8 | (channel(color.blue)*a+127)/255;
 }
 - (BOOL)isEqual:(id)other {
+    if (other == self) return YES;
     if(![other isKindOfClass:NSColor.class])return NO;
     NSColor *color=other;
+    if (_dynamicProvider || color->_dynamicProvider)
+        return _dynamicProvider == color->_dynamicProvider &&
+            (_assetName == color->_assetName || [_assetName isEqual:color->_assetName]) &&
+            _semanticAlphaOverride == color->_semanticAlphaOverride && (!_semanticAlphaOverride || _alpha == color->_alpha);
+    if (_patternImage || color->_patternImage)
+        return _patternImage == color->_patternImage && _alpha == color->_alpha;
     if(self.colorSpace.colorSpaceModel==NSCMYKColorSpaceModel||color.colorSpace.colorSpaceModel==NSCMYKColorSpaceModel){if(self.colorSpace.colorSpaceModel!=color.colorSpace.colorSpaceModel)return NO;CGFloat a[5],b[5];[self getComponents:a];[color getComponents:b];return !memcmp(a,b,5*sizeof(CGFloat));}
     if (_assetName || color->_assetName)
         return [_assetName isEqual:color->_assetName] &&
@@ -675,6 +878,9 @@ static unsigned channel(double v) {
     return _red==value.red&&_green==value.green&&_blue==value.blue&&_alpha==value.alpha;
 }
 - (NSUInteger)hash {
+    if (_dynamicProvider) return (NSUInteger)(uintptr_t)_dynamicProvider ^ _assetName.hash ^
+        (_semanticAlphaOverride ? channel(_alpha) : 256);
+    if (_patternImage) return _patternImage.hash ^ channel(_alpha);
     if(self.colorSpace.colorSpaceModel==NSCMYKColorSpaceModel){NSUInteger result=0;for(unsigned n=0;n<5;n++)result=result*31+channel(_mineValues[n]);return result;}
     if (_assetName) return _assetName.hash ^ (_catalogName ?: _assetBundle.bundlePath).hash ^ (_semanticAlphaOverride ? channel(_alpha) : 256);
     return _semanticRole ? (_semanticRole<<8)^(_semanticAlphaOverride ? channel(_alpha) : 256) : self.minePixel;
@@ -682,7 +888,7 @@ static unsigned channel(double v) {
 - (id)copyWithZone:(NSZone *)zone {
     return [self retain];
 }
-- (void)dealloc {[_mineSpace release];[_assetName release];[_assetBundle release];[_catalogName release];[super dealloc];}
+- (void)dealloc {[_patternImage release];[_mineSpace release];[_assetName release];[_assetBundle release];[_catalogName release];[_dynamicProvider release];[super dealloc];}
 @end
 
 @interface MineGPUClip : NSObject {
@@ -694,17 +900,22 @@ static unsigned channel(double v) {
 @end
 typedef struct {
     __unsafe_unretained NSView *view;
+    BOOL explicitFlipped;
     NSRect clip;
     NSAffineTransformStruct matrix;
     __unsafe_unretained NSData *mask;
     __unsafe_unretained NSShadow *shadow;
     __unsafe_unretained MineGPUClip *gpuClip;
+    __unsafe_unretained NSColor *fillPattern, *strokePattern;
     uint32_t fill, stroke;
     NSUInteger focusRingPlacementPlusOne;
 } RasterState;
 typedef struct SavedState {
     RasterState saved;
+    CGContextRef graphicsPort;
+    BOOL sharedQuartzState;
     struct SavedState *prior;
+    NSUInteger compositingOperation;
 } SavedState;
 @interface NSGraphicsContext () {
   @package
@@ -719,7 +930,11 @@ typedef struct SavedState {
     NSRect _geometryClip;
     BOOL _linearPaint;
     SavedState *_stack;
-    BOOL _capturingShadow,_borrowedPixels;
+    CGContextRef _graphicsPort;
+    BOOL _capturingShadow,_borrowedPixels,_externalCGContext,_shouldAntialias;
+    NSUInteger _imageInterpolation,_compositingOperation;
+    NSPoint _patternPhase;
+    NSBitmapImageRep *_bitmapRep;
     uint64_t _gpu;
     NSString *_gpuFailure;
 }
@@ -763,6 +978,10 @@ static MineGraphicsThread *threadState(void) {
     return state;
 }
 @implementation NSGraphicsContext
+- (instancetype)init {
+    if ((self = [super init])) _compositingOperation = NSCompositeSourceOver;
+    return self;
+}
 + (instancetype)mineContextWithPixels:(uint32_t *)pixels
                                 width:(NSUInteger)width
                                height:(NSUInteger)height {
@@ -782,8 +1001,123 @@ static MineGraphicsThread *threadState(void) {
     c->_state.clip = NSMakeRect(0, 0, width, height);
     c->_state.matrix = mineIdentity();
     c->_state.fill = c->_state.stroke = 0xff000000;
+    c->_shouldAntialias = YES;
     return c;
 }
++ (NSGraphicsContext *)graphicsContextWithBitmapImageRep:(NSBitmapImageRep *)rep {
+    if (![rep isKindOfClass:NSBitmapImageRep.class]) return nil;
+    NSInteger w = rep.pixelsWide, h = rep.pixelsHigh;
+    if (w <= 0 || h <= 0) return nil;
+    unsigned char *src = rep.bitmapData;
+    uint32_t *pixels = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+    if (!pixels) return nil;
+    if (src && !rep.isPlanar && rep.bitsPerSample == 8 && (rep.samplesPerPixel == 3 || rep.samplesPerPixel == 4)) {
+        NSInteger rowBytes = rep.bytesPerRow;
+        NSInteger spp = rep.samplesPerPixel;
+        NSBitmapFormat fmt = rep.bitmapFormat;
+        BOOL hasAlpha = rep.hasAlpha && spp == 4;
+        BOOL alphaFirst = hasAlpha && (fmt & NSBitmapFormatAlphaFirst);
+        BOOL rev32 = spp == 4 && (fmt & NSBitmapFormatThirtyTwoBitLittleEndian);
+        BOOL nonPremul = hasAlpha && (fmt & NSBitmapFormatAlphaNonpremultiplied);
+        for (NSInteger y = 0; y < h; ++y) {
+            const unsigned char *row = src + y * rowBytes;
+            for (NSInteger x = 0; x < w; ++x) {
+                const unsigned char *p = row + x * spp;
+                unsigned char c[4] = {0, 0, 0, 255};
+                for (NSInteger i = 0; i < spp; ++i) c[i] = p[rev32 ? (3 - i) : i];
+                unsigned a = hasAlpha ? c[alphaFirst ? 0 : 3] : 255;
+                unsigned r = c[alphaFirst ? 1 : 0];
+                unsigned g = c[alphaFirst ? 2 : 1];
+                unsigned b = c[alphaFirst ? 3 : 2];
+                if (nonPremul && a < 255) {
+                    r = (r * a + 127) / 255;
+                    g = (g * a + 127) / 255;
+                    b = (b * a + 127) / 255;
+                }
+                pixels[(size_t)y * (size_t)w + (size_t)x] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+    CGFloat scale = (rep.size.width > 0 && isfinite(rep.size.width)) ? ((CGFloat)w / rep.size.width) : 1.0;
+    if (!isfinite(scale) || scale <= 0) scale = 1.0;
+    NSGraphicsContext *ctx = [self mineContextWithPixels:pixels width:(NSUInteger)w height:(NSUInteger)h backingScale:scale];
+    ctx->_bitmapRep = [rep retain];
+    return ctx;
+}
++ (NSGraphicsContext *)graphicsContextWithCGContext:(CGContextRef)cg flipped:(BOOL)initialFlippedState {
+    if (!cg) return nil;
+    size_t w = CGBitmapContextGetWidth(cg);
+    size_t h = CGBitmapContextGetHeight(cg);
+    NSGraphicsContext *ctx = [self mineContextWithBorrowedPixels:NULL width:w height:h backingScale:1.0];
+    ctx->_graphicsPort = CGContextRetain(cg);
+    ctx->_externalCGContext = YES;
+    ctx->_state.explicitFlipped = initialFlippedState;
+    return ctx;
+}
++ (NSGraphicsContext *)graphicsContextWithGraphicsPort:(void *)graphicsPort flipped:(BOOL)initialFlippedState {
+    return [self graphicsContextWithCGContext:(CGContextRef)graphicsPort flipped:initialFlippedState];
+}
++ (NSGraphicsContext *)graphicsContextWithWindow:(NSWindow *)window {
+    (void)window;
+    return [self currentContext];
+}
+- (BOOL)isDrawingToScreen {
+    return !_bitmapRep && !_externalCGContext;
+}
++ (BOOL)currentContextDrawingToScreen {
+    NSGraphicsContext *c = [self currentContext];
+    return c ? [c isDrawingToScreen] : YES;
+}
+- (void)mineFlushBitmapRep {
+    if (!_bitmapRep || !_pixels) return;
+    unsigned char *dst = _bitmapRep.bitmapData;
+    if (!dst || _bitmapRep.isPlanar || _bitmapRep.bitsPerSample != 8) return;
+    NSInteger w = _bitmapRep.pixelsWide, h = _bitmapRep.pixelsHigh;
+    if ((NSUInteger)w != _width || (NSUInteger)h != _height) return;
+    NSInteger spp = _bitmapRep.samplesPerPixel;
+    if (spp != 3 && spp != 4) return;
+    NSInteger rowBytes = _bitmapRep.bytesPerRow;
+    NSBitmapFormat fmt = _bitmapRep.bitmapFormat;
+    BOOL hasAlpha = _bitmapRep.hasAlpha && spp == 4;
+    BOOL alphaFirst = hasAlpha && (fmt & NSBitmapFormatAlphaFirst);
+    BOOL rev32 = spp == 4 && (fmt & NSBitmapFormatThirtyTwoBitLittleEndian);
+    BOOL nonPremul = hasAlpha && (fmt & NSBitmapFormatAlphaNonpremultiplied);
+    for (NSInteger y = 0; y < h; ++y) {
+        unsigned char *row = dst + y * rowBytes;
+        for (NSInteger x = 0; x < w; ++x) {
+            uint32_t px = _pixels[(size_t)y * (size_t)w + (size_t)x];
+            unsigned a = (px >> 24) & 255;
+            unsigned r = (px >> 16) & 255;
+            unsigned g = (px >> 8) & 255;
+            unsigned b = px & 255;
+            if (nonPremul && a > 0 && a < 255) {
+                r = (r * 255 + a / 2) / a; if (r > 255) r = 255;
+                g = (g * 255 + a / 2) / a; if (g > 255) g = 255;
+                b = (b * 255 + a / 2) / a; if (b > 255) b = 255;
+            }
+            unsigned char c[4];
+            if (hasAlpha) {
+                if (alphaFirst) { c[0] = (unsigned char)a; c[1] = (unsigned char)r; c[2] = (unsigned char)g; c[3] = (unsigned char)b; }
+                else { c[0] = (unsigned char)r; c[1] = (unsigned char)g; c[2] = (unsigned char)b; c[3] = (unsigned char)a; }
+            } else {
+                c[0] = (unsigned char)r; c[1] = (unsigned char)g; c[2] = (unsigned char)b; c[3] = 255;
+            }
+            unsigned char *p = row + x * spp;
+            for (NSInteger i = 0; i < spp; ++i) p[rev32 ? (3 - i) : i] = c[i];
+        }
+    }
+}
+- (void)flushGraphics {
+    [self mineFlushBitmapRep];
+}
+- (BOOL)shouldAntialias { return _shouldAntialias; }
+- (void)setShouldAntialias:(BOOL)flag { _shouldAntialias = !!flag; }
+- (NSUInteger)imageInterpolation { return _imageInterpolation; }
+- (void)setImageInterpolation:(NSUInteger)interp { _imageInterpolation = interp; }
+- (NSUInteger)compositingOperation { return _compositingOperation; }
+- (void)setCompositingOperation:(NSUInteger)op { _compositingOperation = op; }
+- (NSPoint)patternPhase { return _patternPhase; }
+- (void)setPatternPhase:(NSPoint)phase { _patternPhase = phase; }
 + (instancetype)mineContextWithBorrowedPixels:(uint32_t *)pixels width:(NSUInteger)width height:(NSUInteger)height backingScale:(CGFloat)scale {
     NSGraphicsContext *context=[self mineContextWithPixels:pixels width:width height:height backingScale:scale];
     context->_borrowedPixels=YES;return context;
@@ -795,12 +1129,26 @@ static MineGraphicsThread *threadState(void) {
 }
 - (NSString *)mineGPUFailure { return _gpuFailure; }
 - (void)mineRequireCPU:(NSString *)reason { if(_gpu && !_gpuFailure)_gpuFailure=[reason copy]; }
+static void quartzBitmapAccess(void *owner, const char *operation) {
+    NSGraphicsContext *context = owner;
+    if (!context.mineGPUFailure) [context mineRequireCPU:[NSString stringWithUTF8String:operation]];
+}
+static bool quartzSolidRectangle(void *owner, CGRect rect, uint32_t argb) {
+    NSGraphicsContext *context = owner;
+    if (context.mineGPUFailure) return false;
+    MineCanvas canvas = context.mineCanvas;
+    struct mine_ui_gpu_state state = {1, 0, 0, 1, 0, 0,
+        0, 0, (int32_t)canvas.width, (int32_t)canvas.height, argb, MINE_UI_SOURCE_OVER, canvas.gpuMask};
+    struct mine_ui_gpu_rect target = {rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
+    return mine_ui_gpu_rect(canvas.gpu, &state, &target) == 0;
+}
 + (NSGraphicsContext *)currentContext {
     return threadState()->current;
 }
 + (void)setCurrentContext:(NSGraphicsContext *)context {
     MineGraphicsThread *s = threadState();
     NSGraphicsContext *old = s->current;
+    if (old && old != context) [old mineFlushBitmapRep];
     s->current = [context retain];
     [old release];
 }
@@ -822,9 +1170,20 @@ static MineGraphicsThread *threadState(void) {
 - (void)saveGraphicsState {
     SavedState *entry = mineAlloc(1, sizeof(*entry));
     entry->saved = _state;
+    entry->compositingOperation = _compositingOperation;
+    entry->sharedQuartzState = [self mineActiveQuartzTarget] != NULL;
+    if (entry->sharedQuartzState) {
+        CGContextSaveGState(_graphicsPort);
+        entry->graphicsPort = NULL;
+    } else {
+        entry->graphicsPort = _graphicsPort;
+        _graphicsPort = NULL;
+    }
     [_state.mask retain];
     [_state.shadow retain];
     [_state.gpuClip retain];
+    [_state.fillPattern retain];
+    [_state.strokePattern retain];
     entry->prior = _stack;
     _stack = entry;
 }
@@ -833,10 +1192,20 @@ static MineGraphicsThread *threadState(void) {
         mineRaise(NSInternalInconsistencyException, @"No saved drawing state");
     SavedState *entry = _stack;
     _stack = entry->prior;
+    if (entry->sharedQuartzState) {
+        CGContextRestoreGState(_graphicsPort);
+    } else {
+        if (_gpu) mine_cgcontext_set_drawing_callbacks(_graphicsPort, NULL, NULL, NULL);
+        CGContextRelease(_graphicsPort);
+        _graphicsPort = entry->graphicsPort;
+    }
     [_state.mask release];
     [_state.shadow release];
     [_state.gpuClip release];
+    [_state.fillPattern release];
+    [_state.strokePattern release];
     _state = entry->saved;
+    _compositingOperation = entry->compositingOperation;
     free(entry);
 }
 - (void)mineSetShadow:(NSShadow *)shadow {
@@ -1037,7 +1406,7 @@ static uint32_t mineEffectOver(uint32_t below, uint32_t above) {
         @try {
             // Parent coverage is applied once during composition. Clips made
             // by the recorded content still operate on the transparent layer.
-            [self mineInstallGPUClipRect:extent replacing:YES];
+            [self mineInstallClipRect:extent replacing:YES];
             if (mine_ui_gpu_effect_begin(target.gpu)) {
                 [self mineRequireCPU:@"GPU effect allocation failed"];
                 return;
@@ -1163,7 +1532,10 @@ static uint32_t mineEffectOver(uint32_t below, uint32_t above) {
     return _state.view.effectiveAppearance ?: NSApp.effectiveAppearance;
 }
 - (BOOL)isFlipped {
-    return _state.view.isFlipped;
+    return _state.view ? _state.view.isFlipped : _state.explicitFlipped;
+}
+- (void)mineSetFlipped:(BOOL)flipped {
+    _state.explicitFlipped = flipped;
 }
 - (void)mineSetWindowOffset:(NSPoint)offset {
     _mineWindowOffset = offset;
@@ -1175,6 +1547,7 @@ static uint32_t mineEffectOver(uint32_t below, uint32_t above) {
     // whose flipped/visible geometry depends on their own drawing state.
     _geometryGeneration = 0;
 }
+- (NSView *)mineDrawingView { return _state.view; }
 - (NSRect)mineWindowRectToDevice:(NSRect)rect {
     return NSMakeRect((rect.origin.x+_mineWindowOffset.x) * _backingScale,
                       (rect.origin.y+_mineWindowOffset.y) * _backingScale,
@@ -1205,7 +1578,62 @@ static uint32_t mineEffectOver(uint32_t below, uint32_t above) {
                         _state.clip, baseClip,      _state.mask.bytes,
                         _state.fill, _state.stroke, mineCompose(base, _state.matrix),_gpu,_state.gpuClip ? _state.gpuClip->handle : 0};
 }
+- (CGContextRef)CGContext {
+    if (_graphicsPort) return _graphicsPort;
+    MineCanvas canvas = self.mineCanvas;
+    if (!canvas.width || !canvas.height) return NULL;
+    // Keep a real port for state queries. Bitmap operations mark the GPU pass
+    // for replay so Quartz and AppKit draws still share the same pixels.
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    _graphicsPort = CGBitmapContextCreate(canvas.pixels, canvas.width, canvas.height, 8, 0, space,
+                                          kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(space);
+    if (!_graphicsPort) return NULL;
+    uint32_t colors[] = { _state.fill, _state.stroke };
+    for (unsigned i = 0; i < 2; ++i) {
+        NSColor *pattern = i ? _state.strokePattern : _state.fillPattern;
+        if (pattern) {
+            CGColorRef color = [pattern minePatternColorWithScale:_backingScale];
+            if (i) CGContextSetStrokeColorWithColor(_graphicsPort, color);
+            else CGContextSetFillColorWithColor(_graphicsPort, color);
+        } else {
+            uint32_t pixel = colors[i];
+            CGFloat alpha = pixel >> 24;
+            CGFloat inv = alpha ? 1 / alpha : 0;
+            CGFloat red = ((pixel >> 16) & 255) * inv, green = ((pixel >> 8) & 255) * inv, blue = (pixel & 255) * inv;
+            if (i) CGContextSetRGBStrokeColor(_graphicsPort, red, green, blue, alpha / 255);
+            else CGContextSetRGBFillColor(_graphicsPort, red, green, blue, alpha / 255);
+        }
+    }
+    if (canvas.gpu) mine_cgcontext_set_drawing_callbacks(_graphicsPort, quartzBitmapAccess, quartzSolidRectangle, self);
+    CGContextClipToRect(_graphicsPort, NSIntersectionRect(canvas.clip, canvas.baseClip));
+    NSAffineTransformStruct transform = canvas.transform;
+    CGContextConcatCTM(_graphicsPort, CGAffineTransformMake(transform.m11, transform.m12,
+                                                            transform.m21, transform.m22,
+                                                            transform.tX, transform.tY));
+    return _graphicsPort;
+}
+- (void *)graphicsPort { return self.CGContext; }
+- (CGContextRef)mineActiveQuartzTarget {
+    return _graphicsPort && (_externalCGContext || mine_cgcontext_has_layer(_graphicsPort)) ? _graphicsPort : NULL;
+}
+- (BOOL)mineHasPatternForStroke:(BOOL)stroke {
+    return (stroke ? _state.strokePattern : _state.fillPattern) != nil;
+}
+- (CGColorRef)minePatternForStroke:(BOOL)stroke {
+    NSColor *pattern = stroke ? _state.strokePattern : _state.fillPattern;
+    return [pattern minePatternColorWithScale:_backingScale];
+}
 - (void)mineSetTransform:(NSAffineTransformStruct)t append:(BOOL)append {
+    CGContextRef target = [self mineActiveQuartzTarget];
+    if (target) {
+        if (!append) {
+            NSAffineTransformStruct old = _state.matrix;
+            CGContextConcatCTM(target, CGAffineTransformInvert(CGAffineTransformMake(
+                old.m11, old.m12, old.m21, old.m22, old.tX, old.tY)));
+        }
+        CGContextConcatCTM(target, CGAffineTransformMake(t.m11,t.m12,t.m21,t.m22,t.tX,t.tY));
+    }
     _state.matrix = append ? mineCompose(_state.matrix, t) : t;
 }
 - (void)mineInstallClip:(NSData *)mask bounds:(NSRect)bounds {
@@ -1221,21 +1649,71 @@ static uint32_t mineEffectOver(uint32_t below, uint32_t above) {
     if(clip){value=[MineGPUClip new];value->renderer=_gpu;value->handle=clip;}
     [_state.gpuClip release];_state.gpuClip=value;_state.clip=bounds;
 }
-- (void)mineInstallGPUClipRect:(NSRect)bounds replacing:(BOOL)replace {
-    if(!_gpu)return;
-    if(replace){[_state.gpuClip release];_state.gpuClip=nil;}
-    _state.clip=bounds;
+- (void)mineInstallClipRect:(NSRect)bounds replacing:(BOOL)replace {
+    if (replace) {
+        [_state.gpuClip release];
+        [_state.mask release];
+        _state.gpuClip = nil;
+        _state.mask = nil;
+    }
+    _state.clip = bounds;
 }
 - (void)mineDrawGlyphs:(const struct mine_glyph *)glyphs
                  count:(uint32_t)count
                   font:(NSFont *)font
                     at:(NSPoint)point
                  color:(NSColor *)color {
+    if ([self mineActiveQuartzTarget]) {
+        if (!count) return;
+        CTFontRef baseFont = [font mineCoreTextFont];
+        if (!baseFont) return;
+        CGGlyph *ids = mineAlloc(count, sizeof(*ids));
+        CGPoint *positions = NULL;
+        CGContextRef context = _graphicsPort;
+        CGContextSaveGState(context);
+        @try {
+            positions = mineAlloc(count, sizeof(*positions));
+            const BOOL flipped = self.isFlipped;
+            point.y += flipped ? font.ascender : -font.descender;
+            CGContextTranslateCTM(context, point.x, point.y);
+            if (flipped) CGContextScaleCTM(context, 1, -1);
+            CGContextSetTextMatrix(context, CGAffineTransformIdentity);
+            CGContextSetTextDrawingMode(context, kCGTextFill);
+            CGContextSetFillColorWithColor(context, color.CGColor);
+            CGAffineTransform fontMatrix = mine_ctfont_matrix(baseFont);
+            fontMatrix.tx = fontMatrix.ty = 0;
+            CGPoint pen = CGPointZero;
+            uint32_t start = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                const struct mine_glyph *glyph = &glyphs[i];
+                ids[i] = (CGGlyph)glyph->glyph;
+                positions[i] = CGPointApplyAffineTransform(
+                    CGPointMake(pen.x + glyph->xOffset, pen.y + glyph->yOffset), fontMatrix);
+                pen.x += glyph->xAdvance;
+                pen.y += glyph->yAdvance;
+                if (i + 1 == count || glyph->font_slot != glyphs[i + 1].font_slot) {
+                    CTFontRef face = mine_ctfont_copy_slot(baseFont, glyph->font_slot);
+                    @try {
+                        CTFontDrawGlyphs(face, ids + start, positions + start, i + 1 - start, context);
+                    } @finally {
+                        CFRelease(face);
+                    }
+                    start = i + 1;
+                }
+            }
+        } @finally {
+            CGContextRestoreGState(context);
+            free(positions);
+            free(ids);
+        }
+        return;
+    }
     [self mineShadowForDrawing:^{ [self mineDrawGlyphs:glyphs count:count font:font at:point color:color]; }];
-    point.y += _state.view.isFlipped ? font.ascender : -font.descender;
+    BOOL flipped = self.isFlipped;
+    point.y += flipped ? font.ascender : -font.descender;
     MineCanvas drawing = [self mineCanvas];
     NSAffineTransformStruct t = drawing.transform;
-    double up = _state.view.isFlipped ? -1 : 1;
+    double up = flipped ? -1 : 1;
     NSAffineTransformStruct fontMatrix = font.mineTextTransform;
     point.x += fontMatrix.tX;
     point.y += up * fontMatrix.tY;
@@ -1267,14 +1745,24 @@ static uint32_t mineEffectOver(uint32_t below, uint32_t above) {
     while (_stack) {
         SavedState *p = _stack;
         _stack = p->prior;
+        if (_gpu) mine_cgcontext_set_drawing_callbacks(p->graphicsPort, NULL, NULL, NULL);
+        CGContextRelease(p->graphicsPort);
         [p->saved.mask release];
         [p->saved.shadow release];
         [p->saved.gpuClip release];
+        [p->saved.fillPattern release];
+        [p->saved.strokePattern release];
         free(p);
     }
     [_state.mask release];
     [_state.shadow release];
     [_state.gpuClip release];[_gpuFailure release];
+    [_state.fillPattern release];
+    [_state.strokePattern release];
+    [self mineFlushBitmapRep];
+    [_bitmapRep release];
+    if (_gpu) mine_cgcontext_set_drawing_callbacks(_graphicsPort, NULL, NULL, NULL);
+    CGContextRelease(_graphicsPort);
     if(!_borrowedPixels)free(_pixels);
     [super dealloc];
 }
@@ -1285,13 +1773,23 @@ void NSSetFocusRingStyle(NSFocusRingPlacement placement) {
 @implementation NSColor (MineSetColor)
 - (void)setFill {
     NSGraphicsContext *c = NSGraphicsContext.currentContext;
-    if (c)
-        c->_state.fill = self.minePixel;
+    if (c) {
+        NSColor *old = c->_state.fillPattern;
+        c->_state.fillPattern = self.type == NSColorTypePattern ? [self retain] : nil;
+        [old release];
+        c->_state.fill = c->_state.fillPattern ? 0 : self.minePixel;
+        if (c->_graphicsPort) CGContextSetFillColorWithColor(c->_graphicsPort, self.CGColor);
+    }
 }
 - (void)setStroke {
     NSGraphicsContext *c = NSGraphicsContext.currentContext;
-    if (c)
-        c->_state.stroke = self.minePixel;
+    if (c) {
+        NSColor *old = c->_state.strokePattern;
+        c->_state.strokePattern = self.type == NSColorTypePattern ? [self retain] : nil;
+        [old release];
+        c->_state.stroke = c->_state.strokePattern ? 0 : self.minePixel;
+        if (c->_graphicsPort) CGContextSetStrokeColorWithColor(c->_graphicsPort, self.CGColor);
+    }
 }
 - (void)set {
     [self setFill];
@@ -1310,6 +1808,8 @@ static NSRect windowRect(NSGraphicsContext *context, NSRect rect) {
 }
 void NSRectClip(NSRect rect) {
     NSGraphicsContext *c = NSGraphicsContext.currentContext;
+    CGContextRef target = [c mineActiveQuartzTarget];
+    if (target) CGContextClipToRect(target, rect);
     if (c && NSIsEmptyRect(rect)) {
         c->_state.clip = NSZeroRect;
         return;
@@ -1319,10 +1819,36 @@ void NSRectClip(NSRect rect) {
     else if (c)
         c->_state.clip = NSIntersectionRect(c->_state.clip, windowRect(c, rect));
 }
+static void quartzFill(NSGraphicsContext *context, CGContextRef target, NSRect rect, CGBlendMode blend) {
+    CGContextSaveGState(target);
+    @try {
+        CGContextSetBlendMode(target, blend);
+        if (context->_state.fillPattern) {
+            CGContextSetFillColorWithColor(target, [context minePatternForStroke:NO]);
+        } else {
+            uint32_t pixel = context->_state.fill;
+            CGFloat alpha = pixel >> 24;
+            CGFloat scale = alpha ? 1 / alpha : 0;
+            CGContextSetRGBFillColor(target, ((pixel >> 16) & 255) * scale,
+                ((pixel >> 8) & 255) * scale, (pixel & 255) * scale, alpha / 255);
+        }
+        CGContextFillRect(target, rect);
+    } @finally {
+        CGContextRestoreGState(target);
+    }
+}
 void NSRectFill(NSRect rect) {
     NSGraphicsContext *c = NSGraphicsContext.currentContext;
     if (NSIsEmptyRect(rect))
         return;
+    if (c && c.isDrawingToScreen && (c->_state.fill >> 24) < 255 && !c->_state.fillPattern)
+        [c->_state.view mineDidCopyTranslucentPixels];
+    CGContextRef target = [c mineActiveQuartzTarget];
+    if (target) { quartzFill(c, target, rect, kCGBlendModeCopy); return; }
+    if ([c mineHasPatternForStroke:NO]) {
+        mineRasterRect(c, rect, MineCopyPath);
+        return;
+    }
     if (c && c->_state.focusRingPlacementPlusOne && [c mineDrawWithFocusRing:^{ NSRectFill(rect); } outline:^{
         [c saveGraphicsState];
         @try {
@@ -1370,18 +1896,139 @@ void NSRectFillListUsingOperation(const NSRect *rects, NSInteger count, NSCompos
     if (!rects) return;
     for (NSInteger i=0;i<count;i++) NSRectFillUsingOperation(rects[i],operation);
 }
+static uint32_t minePorterDuff(uint32_t dst, uint32_t src, NSCompositingOperation op) {
+    unsigned da = (dst >> 24) & 255, dr = (dst >> 16) & 255, dg = (dst >> 8) & 255, db = dst & 255;
+    unsigned sa = (src >> 24) & 255, sr = (src >> 16) & 255, sg = (src >> 8) & 255, sb = src & 255;
+    unsigned oa = da, or_ = dr, og = dg, ob = db;
+    unsigned invSa = 255 - sa, invDa = 255 - da;
+    switch (op) {
+    case NSCompositeClear: return 0;
+    case NSCompositeCopy: return src;
+    case NSCompositeSourceIn:
+        oa = (sa * da + 127) / 255; or_ = (sr * da + 127) / 255;
+        og = (sg * da + 127) / 255; ob = (sb * da + 127) / 255;
+        break;
+    case NSCompositeSourceOut:
+        oa = (sa * invDa + 127) / 255; or_ = (sr * invDa + 127) / 255;
+        og = (sg * invDa + 127) / 255; ob = (sb * invDa + 127) / 255;
+        break;
+    case NSCompositeSourceAtop:
+        oa = da;
+        or_ = (sr * da + dr * invSa + 127) / 255;
+        og = (sg * da + dg * invSa + 127) / 255;
+        ob = (sb * da + db * invSa + 127) / 255;
+        break;
+    case NSCompositeDestinationOver:
+        oa = da + (sa * invDa + 127) / 255;
+        or_ = dr + (sr * invDa + 127) / 255;
+        og = dg + (sg * invDa + 127) / 255;
+        ob = db + (sb * invDa + 127) / 255;
+        break;
+    case NSCompositeDestinationIn:
+        oa = (da * sa + 127) / 255; or_ = (dr * sa + 127) / 255;
+        og = (dg * sa + 127) / 255; ob = (db * sa + 127) / 255;
+        break;
+    case NSCompositeDestinationOut:
+        oa = (da * invSa + 127) / 255; or_ = (dr * invSa + 127) / 255;
+        og = (dg * invSa + 127) / 255; ob = (db * invSa + 127) / 255;
+        break;
+    case NSCompositeDestinationAtop:
+        oa = sa;
+        or_ = (dr * sa + sr * invDa + 127) / 255;
+        og = (dg * sa + sg * invDa + 127) / 255;
+        ob = (db * sa + sb * invDa + 127) / 255;
+        break;
+    case NSCompositeXOR:
+        oa = (sa * invDa + da * invSa + 127) / 255;
+        or_ = (sr * invDa + dr * invSa + 127) / 255;
+        og = (sg * invDa + dg * invSa + 127) / 255;
+        ob = (sb * invDa + db * invSa + 127) / 255;
+        break;
+    case NSCompositePlusLighter:
+        oa = sa + da > 255 ? 255 : sa + da;
+        or_ = sr + dr > 255 ? 255 : sr + dr;
+        og = sg + dg > 255 ? 255 : sg + dg;
+        ob = sb + db > 255 ? 255 : sb + db;
+        break;
+    case NSCompositePlusDarker:
+        oa = sa + da > 255 ? 255 : sa + da;
+        or_ = sr + dr > 255 ? sr + dr - 255 : 0;
+        og = sg + dg > 255 ? sg + dg - 255 : 0;
+        ob = sb + db > 255 ? sb + db - 255 : 0;
+        break;
+    default: // SourceOver / Highlight / blend modes
+        oa = sa + (da * invSa + 127) / 255;
+        or_ = sr + (dr * invSa + 127) / 255;
+        og = sg + (dg * invSa + 127) / 255;
+        ob = sb + (db * invSa + 127) / 255;
+        break;
+    }
+    if (oa > 255) oa = 255; if (or_ > 255) or_ = 255;
+    if (og > 255) og = 255; if (ob > 255) ob = 255;
+    return (oa << 24) | (or_ << 16) | (og << 8) | ob;
+}
 void NSRectFillUsingOperation(NSRect rect, NSCompositingOperation operation) {
     NSGraphicsContext *context=NSGraphicsContext.currentContext;
     if (!context || NSIsEmptyRect(rect)) return;
+    CGContextRef target = [context mineActiveQuartzTarget];
+    if (target && operation <= 27) {
+        static const CGBlendMode modes[] = {
+            kCGBlendModeClear, kCGBlendModeCopy, kCGBlendModeNormal, kCGBlendModeSourceIn,
+            kCGBlendModeSourceOut, kCGBlendModeSourceAtop, kCGBlendModeDestinationOver,
+            kCGBlendModeDestinationIn, kCGBlendModeDestinationOut, kCGBlendModeDestinationAtop,
+            kCGBlendModeXOR, kCGBlendModePlusDarker, kCGBlendModeNormal, kCGBlendModePlusLighter
+        };
+        CGBlendMode mode = operation <= NSCompositePlusLighter ? modes[operation]
+                            : (CGBlendMode)(operation - NSCompositePlusLighter);
+        quartzFill(context, target, rect, mode);
+        return;
+    }
     if (operation==NSCompositeCopy) { NSRectFill(rect); return; }
-    if (operation==NSCompositeSourceOver) { [[NSBezierPath bezierPathWithRect:rect] fill]; return; }
+    if (operation==NSCompositeSourceOver || operation==NSCompositeHighlight) {
+        [[NSBezierPath bezierPathWithRect:rect] fill];
+        return;
+    }
     if (operation==NSCompositeClear) {
         [context saveGraphicsState];
-        @try { context->_state.fill=0; NSRectFill(rect); }
+        @try { [NSColor.clearColor setFill]; NSRectFill(rect); }
         @finally { [context restoreGraphicsState]; }
         return;
     }
-    mineRaise(NSInvalidArgumentException,@"The requested rectangle compositing operation is not implemented");
+    if (operation > 27)
+        mineRaise(NSInvalidArgumentException,@"The requested rectangle compositing operation is not implemented");
+    if (context->_gpu) {
+        [context mineRequireCPU:@"Porter-Duff rectangle compositing on GPU target"];
+        return;
+    }
+    if (!context->_pixels) return;
+    NSRect visible = NSIntersectionRect(windowRect(context, rect), context->_state.clip);
+    if (NSIsEmptyRect(visible)) return;
+    NSUInteger left = (NSUInteger)floor(NSMinX(visible)), right = (NSUInteger)ceil(NSMaxX(visible));
+    NSUInteger bottom = (NSUInteger)floor(NSMinY(visible)), top = (NSUInteger)ceil(NSMaxY(visible));
+    if (right > context->_width) right = context->_width;
+    if (top > context->_height) top = context->_height;
+    uint32_t src = context->_state.fill;
+    const uint8_t *mask = context->_state.mask.bytes;
+    for (NSUInteger y = bottom; y < top; ++y) {
+        NSUInteger rowIdx = context->_height - 1 - y;
+        uint32_t *row = context->_pixels + rowIdx * context->_width;
+        const uint8_t *mrow = mask ? mask + rowIdx * context->_width : NULL;
+        for (NSUInteger x = left; x < right; ++x) {
+            uint32_t s = src;
+            if (mrow) {
+                unsigned cov = mrow[x];
+                if (!cov) continue;
+                if (cov < 255) {
+                    unsigned sa = (((s >> 24) & 255) * cov + 127) / 255;
+                    unsigned sr = (((s >> 16) & 255) * cov + 127) / 255;
+                    unsigned sg = (((s >> 8) & 255) * cov + 127) / 255;
+                    unsigned sb = ((s & 255) * cov + 127) / 255;
+                    s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+                }
+            }
+            row[x] = minePorterDuff(row[x], s, operation);
+        }
+    }
 }
 void NSFrameRectWithWidth(NSRect r, CGFloat width) {
     NSFrameRectWithWidthUsingOperation(r,width,NSCompositeCopy);

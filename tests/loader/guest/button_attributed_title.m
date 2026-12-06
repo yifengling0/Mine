@@ -10,9 +10,9 @@ static unsigned checks;
 + (instancetype)mineContextWithPixels:(uint32_t*)p width:(NSUInteger)w height:(NSUInteger)h backingScale:(CGFloat)scale;
 - (void)mineSetView:(NSView*)view;
 @end
-@interface FlippedRichButton:NSButton @end
-@implementation FlippedRichButton
-- (BOOL)isFlipped{return YES;}
+@interface UnFlippedRichButton:NSButton @end
+@implementation UnFlippedRichButton
+- (BOOL)isFlipped{return NO;}
 @end
 @interface ProbeToken:NSObject @end
 static int tokenCount;
@@ -29,7 +29,7 @@ static NSAttributedString *rich(void){
 static NSData *draw(NSButtonCell *cell,BOOL flip,NSUInteger scale,BOOL direct,NSAttributedString *title){
  NSUInteger w=240*scale,h=90*scale;uint32_t *pixels=calloc(w*h,4);CHECK(pixels);
  NSGraphicsContext *ctx=[NSGraphicsContext mineContextWithPixels:pixels width:w height:h backingScale:scale];
- NSButton *view=[[[(flip?FlippedRichButton.class:NSButton.class)alloc]initWithFrame:NSMakeRect(0,0,240,90)]autorelease];
+ NSButton *view=[[[(flip?NSButton.class:UnFlippedRichButton.class)alloc]initWithFrame:NSMakeRect(0,0,240,90)]autorelease];
  [NSGraphicsContext saveGraphicsState];[NSGraphicsContext setCurrentContext:ctx];[ctx mineSetView:view];
  NSRect frame=NSMakeRect(10,10,220,70);
  if(direct){NSSize size=title.size;[title drawAtPoint:NSMakePoint(NSMidX(frame)-size.width/2,NSMidY(frame)-size.height/2)];}

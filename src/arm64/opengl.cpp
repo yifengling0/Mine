@@ -372,9 +372,28 @@ template <Entry id> Cpu::HostCall entry() {
     else if constexpr (id == glShaderSource || id == glShaderSourceARB)
         return [](Cpu &cpu, State &s) { shaderSource(cpu, s, native<id>()); };
     else if constexpr (id == glGetUniformLocation || id == glGetUniformLocationARB ||
-                       id == glGetAttribLocation)
+                       id == glGetAttribLocation || id == glGetUniformBlockIndex)
         return
             [](Cpu &cpu, State &s) { s.x[0] = native<id>()(s.x[0], cpu.cString(s.x[1]).data()); };
+    else if constexpr (id == glGetUniformIndices || id == glTransformFeedbackVaryings)
+        return [](Cpu &cpu, State &s) {
+            const GLsizei count = s.x[1];
+            const auto pointers = array<const uint64_t>(cpu, s.x[2], std::max(0, count));
+            std::vector<const GLchar *> names;
+            if (pointers) {
+                names.reserve(count);
+                for (GLsizei index = 0; index < count; ++index) {
+                    if (!pointers[index]) return;
+                    names.push_back(cpu.cString(pointers[index]).data());
+                }
+            } else if (count > 0) {
+                return;
+            }
+            if constexpr (id == glGetUniformIndices)
+                native<id>()(s.x[0], count, names.data(), array<GLuint>(cpu, s.x[3], std::max(0, count)));
+            else
+                native<id>()(s.x[0], count, names.data(), s.x[3]);
+        };
     else if constexpr (id == glBindAttribLocation || id == glBindAttribLocationARB)
         return [](Cpu &cpu, State &s) { native<id>()(s.x[0], s.x[1], cpu.cString(s.x[2]).data()); };
     else if constexpr (id == glGetProgramInfoLog || id == glGetShaderInfoLog ||

@@ -129,7 +129,7 @@ static NSData *remote(NSString *mime, int64_t *revision) {
         if (!b) {
             b = [[[self alloc] init] autorelease];
             b->_name = [name copy];
-            b->_desktop = [name isEqual:NSPasteboardNameGeneral];
+            b->_desktop = [name isEqual:NSPasteboardNameGeneral] && !getenv("MINE_PASTEBOARD_LOCAL");
             b->_revision = -1;
             b->_items = [@[] retain];
             boards[name] = b;
@@ -142,7 +142,7 @@ static NSData *remote(NSString *mime, int64_t *revision) {
 }
 - (void)releaseGlobally {
     @synchronized(NSPasteboard.class) {
-        if (!_desktop && boards[_name] == self)
+        if (![_name isEqual:NSPasteboardNameGeneral] && boards[_name] == self)
             [boards removeObjectForKey:_name];
     }
 }

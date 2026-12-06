@@ -33,6 +33,10 @@ extern "C" {
 #pragma clang arc_cf_code_audited begin
 #endif
 void CGPathApply(CGPathRef,void *,CGPathApplierFunction);
+#if defined(__BLOCKS__)
+typedef void (^CGPathApplyBlock)(const CGPathElement *element);
+void CGPathApplyWithBlock(CGPathRef path, CGPathApplyBlock __attribute__((noescape)) block);
+#endif
 CGMutablePathRef CGPathCreateMutable(void);
 CFTypeID CGPathGetTypeID(void);
 CGPathRef CGPathCreateCopy(CGPathRef);

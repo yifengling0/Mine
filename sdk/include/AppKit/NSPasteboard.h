@@ -9,6 +9,10 @@ FOUNDATION_EXPORT NSPasteboardName const NSPasteboardNameGeneral, NSPasteboardNa
 FOUNDATION_EXPORT NSPasteboardType const NSPasteboardTypePNG;
 FOUNDATION_EXPORT NSPasteboardName const NSPasteboardNameDrag;
 FOUNDATION_EXPORT NSPasteboardType const NSFilesPromisePboardType;
+FOUNDATION_EXPORT NSPasteboardType const NSHTMLPboardType, NSTIFFPboardType, NSURLPboardType;
+FOUNDATION_EXPORT NSPasteboardType const NSFontPboardType, NSInkTextPboardType,
+    NSMultipleTextSelectionPboardType, NSPDFPboardType, NSPostScriptPboardType, NSRTFDPboardType,
+    NSRTFPboardType, NSRulerPboardType, NSTabularTextPboardType, NSVCardPboardType;
 typedef NSUInteger NSPasteboardReadingOptions;
 enum {
     NSPasteboardReadingAsData = 0,

@@ -157,6 +157,35 @@ static bool fallback(CTFontRef font,const std::vector<uint16_t> &text,uint32_t s
 @implementation MineCTRun
 - (void)dealloc{[attributes release];[super dealloc];}
 @end
+const CFStringRef kCTRunDelegateAttributeName = (CFStringRef)@"CTRunDelegate";
+
+@interface MineCTRunDelegate : NSObject {
+@public
+    CTRunDelegateCallbacks callbacks;
+    void *context;
+}
+@end
+@implementation MineCTRunDelegate
+- (void)dealloc {
+    if (callbacks.dealloc) callbacks.dealloc(context);
+    [super dealloc];
+}
+@end
+
+CFTypeID CTRunGetTypeID(void) { return (CFTypeID)MineCTRun.class; }
+CFTypeID CTRunDelegateGetTypeID(void) { return (CFTypeID)MineCTRunDelegate.class; }
+CTRunDelegateRef CTRunDelegateCreate(const CTRunDelegateCallbacks *callbacks, void *context) {
+    if (!callbacks || callbacks->version != kCTRunDelegateVersion1) return nullptr;
+    MineCTRunDelegate *delegate = [MineCTRunDelegate new];
+    if (!delegate) return nullptr;
+    delegate->context = context;
+    delegate->callbacks = *callbacks;
+    return (CTRunDelegateRef)delegate;
+}
+void *CTRunDelegateGetRefCon(CTRunDelegateRef ref) {
+    MineCTRunDelegate *delegate = (MineCTRunDelegate *)ref;
+    return [delegate isKindOfClass:MineCTRunDelegate.class] ? delegate->context : nullptr;
+}
 @interface MineCTLine : NSObject {
 @public
     NSArray *runs;
@@ -204,6 +233,28 @@ static bool spans(MineCTTypesetter *setter,NSRange range,std::vector<Span> &resu
     return true;
 }
 struct Item {uint32_t start,end,script;NSDictionary *attributes;bool backward;};
+static bool appendAttachment(NSMutableArray *runs, const Item &item, MineCTRunDelegate *delegate, CGPoint &pen) {
+    if (![delegate isKindOfClass:MineCTRunDelegate.class]) return false;
+    const auto &metrics = delegate->callbacks;
+    const CGFloat width = metrics.getWidth ? metrics.getWidth(delegate->context) : 0;
+    const CGFloat ascent = metrics.getAscent ? metrics.getAscent(delegate->context) : 0;
+    const CGFloat descent = metrics.getDescent ? metrics.getDescent(delegate->context) : 0;
+    if (!std::isfinite(width) || !std::isfinite(ascent) || !std::isfinite(descent)) return false;
+    MineCTRun *run = [[[MineCTRun alloc] init] autorelease];
+    run->attributes = [item.attributes copy];
+    run->stringRange = CFRangeMake(item.start, item.end - item.start);
+    run->positions.push_back(pen);
+    run->glyphs.push_back(0);
+    run->widths.push_back(width);
+    run->advances.push_back(CGSizeMake(width, 0));
+    run->indices.push_back(item.start);
+    run->ascent = ascent;
+    run->descent = descent;
+    if (item.backward) run->status = kCTRunStatusRightToLeft;
+    [runs addObject:run];
+    pen.x += width;
+    return true;
+}
 static bool items(MineCTTypesetter *setter,Span span,std::vector<Item> &out) {
     // Attribute boundaries are semantic shaping boundaries. Within one style,
     // script itemization preserves complete graphemes and inherited marks.
@@ -285,6 +336,11 @@ static MineCTLine *makeLine(MineCTTypesetter *setter,NSRange range) {
         for(const auto &span:visual) {
             std::vector<Item> logical;if(!items(setter,span,logical))return nil;
             for(const auto &item:logical) {
+                MineCTRunDelegate *attachment = item.attributes[(id)kCTRunDelegateAttributeName];
+                if (attachment) {
+                    if (!appendAttachment(runs, item, attachment, pen)) return nil;
+                    continue;
+                }
                 id fontValue=[item.attributes objectForKey:(id)kCTFontAttributeName];
                 Font font(fontValue?(CTFontRef)CFRetain(fontValue):CTFontCreateUIFontForLanguage(kCTFontUIFontSystem,12,nullptr));
                 if(!font.value||!mine_ctfont_native(font.value))return nil;
@@ -526,6 +582,7 @@ static CGFloat runStrokeWidth(MineCTRun *run) {
     return std::isfinite(width) ? width : 0;
 }
 static CGRect runImageBounds(MineCTRun *run, CGContextRef context, NSRange range) {
+    if (run->attributes[(id)kCTRunDelegateAttributeName]) return CGRectZero;
     CGPathRef path = runInk(run, range);
     if (!path) return CGRectNull;
     @try {
@@ -554,6 +611,7 @@ void CTRunDraw(CTRunRef ref, CGContextRef context, CFRange requested) {
     NSRange range;
     if (!context || ![(id)ref isKindOfClass:MineCTRun.class] || !resolved(requested, CTRunGetGlyphCount(ref), range)) return;
     MineCTRun *run = (MineCTRun *)ref;
+    if (run->attributes[(id)kCTRunDelegateAttributeName]) return;
     CGPathRef path = runInk(run, range);
     if (!path) [[NSException exceptionWithName:NSInternalInconsistencyException reason:@"CoreText could not obtain real glyph outlines" userInfo:nil] raise];
     @try {
@@ -569,3 +627,48 @@ void CTRunDraw(CTRunRef ref, CGContextRef context, CFRange requested) {
     } @finally { CGPathRelease(path); }
 }
 void CTLineDraw(CTLineRef ref,CGContextRef context){if(!context||![(id)ref isKindOfClass:MineCTLine.class])return;MineCTLine*line=(MineCTLine*)ref;for(MineCTRun*run in line->runs)CTRunDraw((CTRunRef)run,context,CFRangeMake(0,0));CGAffineTransform m=CGContextGetTextMatrix(context);CGPoint p=CGContextGetTextPosition(context);CGContextSetTextPosition(context,p.x+m.a*line->advance.x+m.c*line->advance.y,p.y+m.b*line->advance.x+m.d*line->advance.y);}
+extern "C" CGFloat CTLineGetOffsetForStringIndex(CTLineRef ref, CFIndex charIndex, CGFloat *secondaryOffset) {
+    CGFloat offset = 0;
+    if ([(id)ref isKindOfClass:MineCTLine.class]) {
+        MineCTLine *line = (MineCTLine *)ref;
+        if (charIndex >= line->stringRange.location + line->stringRange.length) {
+            offset = line->advance.x;
+        } else {
+            bool found = false;
+            for (MineCTRun *run in line->runs) {
+                for (size_t i = 0; i < run->indices.size(); ++i) {
+                    if (run->indices[i] >= charIndex) {
+                        offset = run->positions[i].x;
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+            if (!found) offset = line->advance.x;
+        }
+    }
+    if (secondaryOffset) *secondaryOffset = offset;
+    return offset;
+}
+extern "C" CFIndex CTLineGetStringIndexForPosition(CTLineRef ref, CGPoint position) {
+    if (![(id)ref isKindOfClass:MineCTLine.class]) return kCFNotFound;
+    MineCTLine *line = (MineCTLine *)ref;
+    if (position.x <= 0) return line->stringRange.location;
+    if (position.x >= line->advance.x) return line->stringRange.location + line->stringRange.length;
+    CFIndex best = line->stringRange.location;
+    double bestDist = 1e30;
+    for (MineCTRun *run in line->runs) {
+        for (size_t i = 0; i < run->positions.size(); ++i) {
+            double left = run->positions[i].x;
+            double width = i < run->widths.size() ? run->widths[i] : 0;
+            double mid = left + width * 0.5;
+            double d = std::fabs(position.x - left);
+            if (d < bestDist) {
+                bestDist = d;
+                best = run->indices[i] + (position.x > mid ? 1 : 0);
+            }
+        }
+    }
+    return best;
+}

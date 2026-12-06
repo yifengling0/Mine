@@ -5,7 +5,9 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import plistlib
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -56,6 +58,24 @@ def malformed_packet(namespace, service):
         connection.sendall(struct.pack(">I", len(payload)) + payload)
         if connection.recv(1):
             raise RuntimeError("malformed XPC payload was not rejected")
+
+def bundled_fixture(area, image, identifier):
+    app = area / f"Bundled-{image.name}.app"
+    contents = app / "Contents"
+    helper = contents / "XPCServices" / f"{identifier}.xpc" / "Contents"
+    for root, executable, bundle_id, package in (
+        (contents, image.name, f"org.mine.tests.client.{image.name}", "APPL"),
+        (helper, "Service", identifier, "XPC!"),
+    ):
+        program = root / "MacOS" / executable
+        program.parent.mkdir(parents=True)
+        shutil.copy2(image, program)
+        metadata = {"CFBundleExecutable": executable, "CFBundleIdentifier": bundle_id,
+                    "CFBundlePackageType": package}
+        if package == "XPC!":
+            metadata["XPCService"] = {"ServiceType": "Application"}
+        (root / "Info.plist").write_bytes(plistlib.dumps(metadata))
+    return contents / "MacOS" / image.name
 
 
 def run():
@@ -122,6 +142,11 @@ def run():
                 replacement_pid = int(read_ready(replacement, "READY ").split()[-1])
                 wait(crash, input=f"{replacement_pid}\n")
                 wait(replacement, input="q\n")
+
+            for image in (x86, arm):
+                client = bundled_fixture(area, image, service)
+                guest(client, "absent")
+                guest(client, "bundle-client")
         except Exception:
             for process in processes:
                 if process.poll() is None:

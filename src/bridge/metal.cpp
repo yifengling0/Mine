@@ -10,7 +10,7 @@
 #include <map>
 #include <mine_gfx.h>
 #include <mine_tensor.h>
-#include <openssl/sha.h>
+#include "../../experimental/metal/src/sha256.hpp"
 #include "../platform/ui_gpu.hpp"
 #ifdef MINE_HAVE_CGL_VIDEO
 #include "../platform/video_present.hpp"
@@ -157,7 +157,7 @@ struct Entry {
     std::string name;uint32_t type;mine_msl_module *module=nullptr;
     size_t binaryIndex=0;
     std::shared_ptr<mine_air_library> linkedKernelLibrary;
-    std::optional<std::array<uint8_t,SHA256_DIGEST_LENGTH>> linkedKernelIdentity;
+    std::optional<std::array<uint8_t,mine::sha256Size>> linkedKernelIdentity;
     // Share AIR modules between devices that use the same shader options.
     std::mutex argumentLayoutMutex;
     std::map<uint32_t,ArgumentBufferLayout> argumentLayouts;
@@ -1240,7 +1240,11 @@ int mipTextureCreate(uint64_t dh,const mine_metal_mip_texture *info,uint64_t *ou
             require(info->usage==(MINE_METAL_TEXTURE_RENDER_TARGET|MINE_METAL_TEXTURE_IOSURFACE)&&
                     info->levels==1&&info->layers==1&&info->array_texture==MINE_METAL_VIEW_2D,
                     MINE_METAL_INVALID,"invalid IOSurface target descriptor");
+#ifdef __OHOS__
+            const UIDisplayModifiers *display = nullptr;
+#else
             auto display=ui_gpu_display_modifiers(info->format);
+#endif
             status=mine_gfx_target_create_for_display(device->graphics,info->width,info->height,info->format,
                 display?display->renderMajor:0,display?display->renderMinor:0,
                 display?display->modifiers.data():nullptr,display?display->modifiers.size():0,&raw,diag,cap);
@@ -1892,6 +1896,14 @@ uint64_t surfaceVersion(uint64_t handle) {
     auto command=metal_surface_command(handle);
     return command ? mine_gfx_command_external_version(command.get()) : 0;
 }
+#ifdef __OHOS__
+int drawSurfaceColorspace(uint64_t, uint64_t, const mine_ui_gpu_state *,
+                const struct mine_ui_gpu_rect *, const struct mine_ui_gpu_rect *,
+                float, int, int, uint32_t, char *diagnosticText, size_t capacity) {
+    diagnostic(diagnosticText, capacity, "OHOS Metal texture composition requires a NativeBuffer");
+    return MINE_METAL_UNSUPPORTED;
+}
+#else
 int drawSurfaceColorspace(uint64_t command,uint64_t renderer,const mine_ui_gpu_state*state,
                 const struct mine_ui_gpu_rect*source,const struct mine_ui_gpu_rect*destination,
                 float alpha,int flip,int linear,uint32_t transfer,char*d,size_t cap){
@@ -1932,11 +1944,20 @@ int drawSurfaceColorspace(uint64_t command,uint64_t renderer,const mine_ui_gpu_s
         if (peer && c->device->peerWake) ui_gpu_remember_peer(renderer,c->device->peerWake);
     });
 }
+#endif
 int drawSurface(uint64_t command,uint64_t renderer,const mine_ui_gpu_state*state,
                 const struct mine_ui_gpu_rect*source,const struct mine_ui_gpu_rect*destination,
                 float alpha,int flip,int linear,char*d,size_t cap){
     return drawSurfaceColorspace(command,renderer,state,source,destination,alpha,flip,linear,MINE_UI_IMAGE_DISPLAY_ENCODED,d,cap);
 }
+#ifdef __OHOS__
+int textureFromVideo(uint64_t, uintptr_t, uint32_t, uint32_t, uint32_t,
+                     uint64_t *out, char *diagnosticText, size_t capacity) {
+    if (out) *out = 0;
+    diagnostic(diagnosticText, capacity, "OHOS Metal video texture import requires a NativeBuffer");
+    return MINE_METAL_UNSUPPORTED;
+}
+#else
 int textureFromVideo(uint64_t dh,uintptr_t frame,uint32_t plane,uint32_t width,uint32_t height,
                      uint64_t *out,char *diag,size_t cap) {
     if(out)*out=0;
@@ -1952,6 +1973,7 @@ int textureFromVideo(uint64_t dh,uintptr_t frame,uint32_t plane,uint32_t width,u
         *out=save(texture);
     });
 }
+#endif
 int commandState(uint64_t h,char *d,size_t cap){return guarded(d,cap,[&]{auto c=lookup<Command>(h,Kind::Command);if(d&&cap)std::snprintf(d,cap,"%d",mine_gfx_command_state(c->value));});}
 
 int liveGet(uint64_t *out,size_t count,char *d,size_t cap){return guarded(d,cap,[&]{require(out&&count==6,MINE_METAL_INVALID,"Mine Metal: live-object ABI requires 6 counters");mine_gfx_live_objects(out);});}
@@ -2126,3 +2148,9 @@ uintptr_t metal_symbol(const std::string &name) {
     return 0;
 }
 } // namespace mine
+
+#ifdef __OHOS__
+extern "C" __attribute__((visibility("default"))) uintptr_t mine_ohos_metal_symbol(const char *name) {
+    return mine::metal_symbol(name);
+}
+#endif

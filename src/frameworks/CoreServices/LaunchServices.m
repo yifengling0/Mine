@@ -2,12 +2,27 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/NSWorkspace.h>
 #include <CoreServices/LaunchServices.h>
+#include <CoreServices/LSQuarantine.h>
 #include <CoreServices/UTType.h>
+#include <CoreFoundation/CFPreferences.h>
 #include <mine/file_abi.h>
 #include <mine/workspace_abi.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <sys/stat.h>
+
+const CFStringRef kLSQuarantineAgentNameKey = CFSTR("LSQuarantineAgentName");
+const CFStringRef kLSQuarantineAgentBundleIdentifierKey = CFSTR("LSQuarantineAgentBundleIdentifier");
+const CFStringRef kLSQuarantineTimeStampKey = CFSTR("LSQuarantineTimeStamp");
+const CFStringRef kLSQuarantineTypeKey = CFSTR("LSQuarantineType");
+const CFStringRef kLSQuarantineDataURLKey = CFSTR("LSQuarantineDataURL");
+const CFStringRef kLSQuarantineOriginURLKey = CFSTR("LSQuarantineOriginURL");
+const CFStringRef kLSQuarantineTypeWebDownload = CFSTR("LSQuarantineTypeWebDownload");
+const CFStringRef kLSQuarantineTypeOtherDownload = CFSTR("LSQuarantineTypeOtherDownload");
+const CFStringRef kLSQuarantineTypeEmailAttachment = CFSTR("LSQuarantineTypeEmailAttachment");
+const CFStringRef kLSQuarantineTypeInstantMessageAttachment = CFSTR("LSQuarantineTypeInstantMessageAttachment");
+const CFStringRef kLSQuarantineTypeCalendarEventAttachment = CFSTR("LSQuarantineTypeCalendarEventAttachment");
+const CFStringRef kLSQuarantineTypeOtherAttachment = CFSTR("LSQuarantineTypeOtherAttachment");
 
 #if __LP64__
 _Static_assert(sizeof(LSItemInfoRecord) == 20 && offsetof(LSItemInfoRecord, extension) == 12,
@@ -81,6 +96,233 @@ static BOOL isApplicationBundle(NSURL *url, NSBundle **outBundle) {
     NSBundle *bundle = [NSBundle bundleWithURL:url];
     if (outBundle) *outBundle = bundle;
     return bundle && [[bundle objectForInfoDictionaryKey:@"CFBundlePackageType"] isEqual:@"APPL"];
+}
+
+static const CFStringRef registeredApps = CFSTR("org.mine.launchservices.applications");
+static const CFStringRef defaultHandlers = CFSTR("org.mine.launchservices.handlers");
+static const LSRolesMask documentRoles = kLSRolesViewer | kLSRolesEditor | kLSRolesShell;
+
+static NSString *nonemptyString(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] ? value : nil;
+}
+
+static NSArray *declarationArray(id value) {
+    return [value isKindOfClass:NSArray.class] ? value : @[];
+}
+
+static NSBundle *handlerBundle(NSString *path) {
+    if (!path.isAbsolutePath || ![path.pathExtension.lowercaseString isEqual:@"app"]) return nil;
+    NSBundle *bundle = [NSBundle bundleWithPath:path];
+    if (!bundle.bundleIdentifier.length || !bundle.executablePath ||
+        ![NSFileManager.defaultManager isExecutableFileAtPath:bundle.executablePath]) return nil;
+    return bundle;
+}
+
+OSStatus LSRegisterURL(CFURLRef reference, Boolean update) {
+    @autoreleasepool {
+        NSURL *url = (NSURL *)reference;
+        if (![url isKindOfClass:NSURL.class] || !url.isFileURL) return -50;
+        NSBundle *bundle = handlerBundle(url.path.stringByStandardizingPath);
+        if (!bundle) return kLSNotAnApplicationErr;
+        CFStringRef identifier = (CFStringRef)bundle.bundleIdentifier;
+        NSString *previous = [(id)CFPreferencesCopyAppValue(identifier, registeredApps) autorelease];
+        if (update || !handlerBundle(nonemptyString(previous))) {
+            CFPreferencesSetAppValue(identifier, (CFStringRef)bundle.bundlePath, registeredApps);
+            if (!CFPreferencesAppSynchronize(registeredApps)) return kLSDataUnavailableErr;
+        }
+        return 0;
+    }
+}
+
+static NSDictionary<NSString *, NSBundle *> *availableHandlers(void) {
+    NSMutableDictionary *bundles = [NSMutableDictionary dictionary];
+    NSArray *keys = [(id)CFPreferencesCopyKeyList(registeredApps, kCFPreferencesCurrentUser,
+                                                  kCFPreferencesAnyHost) autorelease];
+    for (NSString *identifier in keys) {
+        NSString *path = [(id)CFPreferencesCopyAppValue((CFStringRef)identifier, registeredApps) autorelease];
+        NSBundle *bundle = handlerBundle(nonemptyString(path));
+        if ([bundle.bundleIdentifier isEqual:identifier]) bundles[identifier] = bundle;
+    }
+    NSMutableOrderedSet *directories = [NSMutableOrderedSet orderedSetWithArray:
+        NSSearchPathForDirectoriesInDomains(NSApplicationDirectory, NSAllDomainsMask, YES)];
+    NSString *current = NSBundle.mainBundle.bundlePath;
+    if ([current.pathExtension.lowercaseString isEqual:@"app"])
+        [directories addObject:current.stringByDeletingLastPathComponent];
+    for (NSString *directory in directories) {
+        NSArray *entries = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:NULL]
+            sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *entry in entries) {
+            NSBundle *bundle = handlerBundle([directory stringByAppendingPathComponent:entry]);
+            if (bundle && !bundles[bundle.bundleIdentifier]) bundles[bundle.bundleIdentifier] = bundle;
+        }
+    }
+    return bundles;
+}
+
+static LSRolesMask roleMask(NSString *role) {
+    if ([role isEqual:@"Viewer"]) return kLSRolesViewer;
+    if ([role isEqual:@"Editor"]) return kLSRolesEditor;
+    if ([role isEqual:@"Shell"]) return kLSRolesShell;
+    return role ? 0 : documentRoles;
+}
+
+static NSUInteger handlerScore(NSBundle *bundle, NSString *name, LSRolesMask roles,
+                               NSString *extension, BOOL scheme) {
+    NSArray *records = declarationArray(bundle.infoDictionary[scheme ? @"CFBundleURLTypes" : @"CFBundleDocumentTypes"]);
+    NSUInteger best = 0;
+    for (id item in records) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *record = item;
+        if (!scheme && !(roles & roleMask(record[@"CFBundleTypeRole"]))) continue;
+        NSString *rank = record[@"LSHandlerRank"];
+        if ([rank isEqual:@"None"]) continue;
+        NSUInteger match = 0;
+        NSArray *names = declarationArray(record[scheme ? @"CFBundleURLSchemes" : @"LSItemContentTypes"]);
+        for (id candidate in names) {
+            NSString *value = nonemptyString(candidate).lowercaseString;
+            if (!value) continue;
+            if ([name isEqual:value]) {
+                match = 3;
+                break;
+            }
+            if (match < 2 && !scheme && name && UTTypeConformsTo((CFStringRef)name, (CFStringRef)value))
+                match = 2;
+        }
+        if (!scheme && match < 3 && extension.length) {
+            for (id candidate in declarationArray(record[@"CFBundleTypeExtensions"])) {
+                NSString *value = nonemptyString(candidate).lowercaseString;
+                if ([extension isEqual:value]) {
+                    match = 3;
+                    break;
+                }
+                if (!match && [value isEqual:@"*"]) match = 1;
+            }
+        }
+        if (match) {
+            NSUInteger rankScore = [rank isEqual:@"Owner"] ? 3 : [rank isEqual:@"Alternate"] ? 1 : 2;
+            NSUInteger score = 4 * match + rankScore;
+            if (score > best) best = score;
+        }
+    }
+    return best;
+}
+
+static NSString *handlerKey(NSString *name, LSRolesMask role, BOOL scheme) {
+    return scheme ? [@"scheme." stringByAppendingString:name] :
+        [NSString stringWithFormat:@"content.%u.%@", (unsigned)role, name];
+}
+
+static NSArray *handlerIDs(NSDictionary *bundles, NSString *name, LSRolesMask roles,
+                           NSString *extension, BOOL scheme) {
+    NSMutableDictionary *scores = [NSMutableDictionary dictionary];
+    for (NSString *identifier in bundles) {
+        NSUInteger score = handlerScore(bundles[identifier], name, roles, extension, scheme);
+        if (score) scores[identifier] = @(score);
+    }
+    NSArray *ranked = [scores.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *left, NSString *right) {
+        NSComparisonResult byScore = [scores[right] compare:scores[left]];
+        return byScore == NSOrderedSame ? [left compare:right] : byScore;
+    }];
+    NSMutableOrderedSet *ordered = [NSMutableOrderedSet orderedSet];
+    if (name) {
+        const LSRolesMask candidates[] = {kLSRolesViewer, kLSRolesEditor, kLSRolesShell};
+        for (NSUInteger i = 0; i < (scheme ? 1 : 3); ++i) {
+            if (!scheme && !(roles & candidates[i])) continue;
+            NSString *key = handlerKey(name, candidates[i], scheme);
+            NSString *saved = [(id)CFPreferencesCopyAppValue((CFStringRef)key, defaultHandlers) autorelease];
+            if (nonemptyString(saved) && bundles[saved]) [ordered addObject:saved];
+        }
+    }
+    [ordered addObjectsFromArray:ranked];
+    return ordered.array;
+}
+
+static OSStatus setHandler(NSString *name, LSRolesMask roles, NSString *identifier, BOOL scheme) {
+    if (!name.length || !identifier.length || (!scheme && !(roles & documentRoles))) return -50;
+    if (!availableHandlers()[identifier]) return kLSApplicationNotFoundErr;
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    const LSRolesMask candidates[] = {kLSRolesViewer, kLSRolesEditor, kLSRolesShell};
+    for (NSUInteger i = 0; i < (scheme ? 1 : 3); ++i)
+        if (scheme || (roles & candidates[i])) changes[handlerKey(name, candidates[i], scheme)] = identifier;
+    CFPreferencesSetMultiple((CFDictionaryRef)changes, NULL, defaultHandlers,
+                             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    return CFPreferencesAppSynchronize(defaultHandlers) ? 0 : kLSDataUnavailableErr;
+}
+
+CFArrayRef LSCopyAllRoleHandlersForContentType(CFStringRef reference, LSRolesMask roles) {
+    @autoreleasepool {
+        NSString *type = nonemptyString((id)reference).lowercaseString;
+        if (!type || !(roles & documentRoles)) return NULL;
+        NSArray *matches = handlerIDs(availableHandlers(), type, roles, nil, NO);
+        return (CFArrayRef)[matches copy];
+    }
+}
+
+CFStringRef LSCopyDefaultRoleHandlerForContentType(CFStringRef type, LSRolesMask roles) {
+    @autoreleasepool {
+        NSArray *matches = [(id)LSCopyAllRoleHandlersForContentType(type, roles) autorelease];
+        return (CFStringRef)[matches.firstObject copy];
+    }
+}
+
+OSStatus LSSetDefaultRoleHandlerForContentType(CFStringRef type, LSRolesMask roles, CFStringRef identifier) {
+    @autoreleasepool {
+        return setHandler(nonemptyString((id)type).lowercaseString, roles, nonemptyString((id)identifier), NO);
+    }
+}
+
+CFArrayRef LSCopyAllHandlersForURLScheme(CFStringRef reference) {
+    @autoreleasepool {
+        NSString *scheme = nonemptyString((id)reference).lowercaseString;
+        if (!scheme) return NULL;
+        NSArray *matches = handlerIDs(availableHandlers(), scheme, 0, nil, YES);
+        return (CFArrayRef)[matches copy];
+    }
+}
+
+CFStringRef LSCopyDefaultHandlerForURLScheme(CFStringRef scheme) {
+    @autoreleasepool {
+        NSArray *matches = [(id)LSCopyAllHandlersForURLScheme(scheme) autorelease];
+        return (CFStringRef)[matches.firstObject copy];
+    }
+}
+
+OSStatus LSSetDefaultHandlerForURLScheme(CFStringRef scheme, CFStringRef identifier) {
+    @autoreleasepool {
+        return setHandler(nonemptyString((id)scheme).lowercaseString, 0, nonemptyString((id)identifier), YES);
+    }
+}
+
+CFArrayRef LSCopyApplicationURLsForURL(CFURLRef reference, LSRolesMask roles) {
+    @autoreleasepool {
+        NSURL *url = (NSURL *)reference;
+        if (![url isKindOfClass:NSURL.class] || !url.scheme.length) return NULL;
+        if (url.isFileURL && !(roles & documentRoles)) return NULL;
+        NSString *extension = url.isFileURL ? url.pathExtension.lowercaseString : nil;
+        NSString *type = url.scheme.lowercaseString;
+        if (url.isFileURL) {
+            type = extension.length ? [(id)UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
+                                                    (CFStringRef)extension, NULL) autorelease] : nil;
+        }
+        NSDictionary *bundles = availableHandlers();
+        NSArray *ids = handlerIDs(bundles, type, roles, extension, !url.isFileURL);
+        NSMutableArray *urls = [NSMutableArray arrayWithCapacity:ids.count];
+        for (NSString *identifier in ids) [urls addObject:[bundles[identifier] bundleURL]];
+        return (CFArrayRef)[urls copy];
+    }
+}
+
+CFURLRef LSCopyDefaultApplicationURLForURL(CFURLRef reference, LSRolesMask roles, CFErrorRef *error) {
+    @autoreleasepool {
+        NSArray *urls = [(id)LSCopyApplicationURLsForURL(reference, roles) autorelease];
+        NSURL *first = urls.firstObject;
+        if (error) {
+            NSInteger code = urls ? kLSApplicationNotFoundErr : -50;
+            *error = first ? NULL : (CFErrorRef)[[NSError alloc] initWithDomain:NSOSStatusErrorDomain
+                                                                        code:code userInfo:nil];
+        }
+        return (CFURLRef)[first copy];
+    }
 }
 
 OSStatus LSCopyItemInfoForURL(CFURLRef reference, LSRequestedInfo requested, LSItemInfoRecord *result) {

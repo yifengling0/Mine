@@ -7,7 +7,7 @@ enum { NSChangeDone=0,NSChangeUndone=1,NSChangeCleared=2,NSChangeReadOtherConten
 typedef NSUInteger NSSaveOperationType;
 enum { NSSaveOperation=0,NSSaveAsOperation=1,NSSaveToOperation=2,NSAutosaveOperation=3,
        NSAutosaveInPlaceOperation=4,NSAutosaveElsewhereOperation=5 };
-@class NSUndoManager;
+@class NSUndoManager, NSPrintInfo;
 @interface NSDocument : NSObject
 - (instancetype)initWithType:(NSString *)type error:(NSError **)error;
 - (instancetype)initWithContentsOfURL:(NSURL *)url ofType:(NSString *)type error:(NSError **)error;
@@ -18,6 +18,7 @@ enum { NSSaveOperation=0,NSSaveAsOperation=1,NSSaveToOperation=2,NSAutosaveOpera
 @property(copy, nullable) NSURL *autosavedContentsFileURL;
 @property(copy) NSString *fileType,*displayName;
 @property(retain) NSUndoManager *undoManager;
+@property(copy) NSPrintInfo *printInfo;
 @property BOOL hasUndoManager;
 @property(readonly,getter=isDocumentEdited) BOOL documentEdited;
 @property(readonly,copy) NSArray<NSWindowController *> *windowControllers;

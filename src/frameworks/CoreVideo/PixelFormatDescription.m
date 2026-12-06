@@ -12,6 +12,7 @@ CFStringRef const kCVPixelFormatPlanes=CFSTR("Planes");
 CFStringRef const kCVPixelFormatContainsAlpha=CFSTR("ContainsAlpha");
 CFStringRef const kCVPixelFormatContainsRGB=CFSTR("ContainsRGB");
 CFStringRef const kCVPixelFormatContainsYCbCr=CFSTR("ContainsYCbCr");
+CFStringRef const kCVPixelFormatOpenGLCompatibility=CFSTR("OpenGLCompatibility");
 CFStringRef const kCVPixelFormatComponentRange=CFSTR("ComponentRange");
 CFStringRef const kCVPixelFormatComponentRange_VideoRange=CFSTR("VideoRange");
 CFStringRef const kCVPixelFormatComponentRange_FullRange=CFSTR("FullRange");
@@ -58,6 +59,7 @@ static NSDictionary *describe(const PixelFormat *format) {
         (id)kCVPixelFormatName:format->name, (id)kCVPixelFormatConstant:@(format->code),
         (id)kCVPixelFormatContainsAlpha:@(format->rgb || ayuv16), (id)kCVPixelFormatContainsRGB:@(format->rgb),
         (id)kCVPixelFormatContainsYCbCr:@(planar || ayuv16 || v216),
+        (id)kCVPixelFormatOpenGLCompatibility:@(format->code == kCVPixelFormatType_32BGRA),
         (id)kCVPixelFormatComponentRange:(id)(format->videoRange?kCVPixelFormatComponentRange_VideoRange:
                                                                kCVPixelFormatComponentRange_FullRange)
     }];

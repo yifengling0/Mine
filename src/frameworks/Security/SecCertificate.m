@@ -11,6 +11,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
+
+const CFStringRef kSecPropertyKeyValue = (CFStringRef)@"value";
+const CFStringRef kSecPropertyKeyLabel = (CFStringRef)@"label";
+const CFStringRef kSecPropertyKeyType = (CFStringRef)@"type";
+const CFStringRef kSecPropertyTypeDate = (CFStringRef)@"date";
+const CFStringRef kSecOIDX509V1ValidityNotBefore = (CFStringRef)@"2.16.840.1.113741.2.1.1.1.6";
+const CFStringRef kSecOIDX509V1ValidityNotAfter = (CFStringRef)@"2.16.840.1.113741.2.1.1.1.7";
 
 @interface MineSecCertificate : NSObject {
 @public
@@ -41,6 +49,30 @@
 static MineSecCertificate *certificate_object(SecCertificateRef reference) {
     id value=(id)reference;
     return value && [value isKindOfClass:MineSecCertificate.class] ? value : nil;
+}
+
+static NSDictionary *dateProperty(const mbedtls_x509_time *validity, NSString *label) {
+    struct tm date = {.tm_year = validity->year - 1900, .tm_mon = validity->mon - 1, .tm_mday = validity->day,
+        .tm_hour = validity->hour, .tm_min = validity->min, .tm_sec = validity->sec};
+    return @{(id)kSecPropertyKeyType:(id)kSecPropertyTypeDate, (id)kSecPropertyKeyLabel:label,
+        (id)kSecPropertyKeyValue:[NSDate dateWithTimeIntervalSince1970:timegm(&date)]};
+}
+
+CFDictionaryRef SecCertificateCopyValues(SecCertificateRef reference, CFArrayRef requested, CFErrorRef *error) {
+    if (error) *error = NULL;
+    MineSecCertificate *certificate = certificate_object(reference);
+    NSArray *keys = (NSArray *)requested;
+    if (!certificate || (keys && ![keys isKindOfClass:NSArray.class])) {
+        if (error) *error = (CFErrorRef)[[NSError alloc] initWithDomain:NSOSStatusErrorDomain
+            code:certificate ? errSecParam : errSecInvalidCertificateRef userInfo:nil];
+        return NULL;
+    }
+    NSMutableDictionary *values = [NSMutableDictionary dictionary];
+    if (!keys || [keys containsObject:(id)kSecOIDX509V1ValidityNotBefore])
+        values[(id)kSecOIDX509V1ValidityNotBefore] = dateProperty(&certificate->parsed->valid_from, @"Not Valid Before");
+    if (!keys || [keys containsObject:(id)kSecOIDX509V1ValidityNotAfter])
+        values[(id)kSecOIDX509V1ValidityNotAfter] = dateProperty(&certificate->parsed->valid_to, @"Not Valid After");
+    return (CFDictionaryRef)[values copy];
 }
 static BOOL build_subject(MineSecCertificate *certificate) {
     mbedtls_x509_name *first=&certificate->parsed->subject;
@@ -94,6 +126,41 @@ CFDataRef SecCertificateCopyData(SecCertificateRef reference) {
     MineSecCertificate *value=certificate_object(reference);
     if (!value) return NULL;
     return (CFDataRef)[[NSData alloc]initWithBytes:value->parsed->raw.p length:value->parsed->raw.len];
+}
+extern OSStatus mineCertificatePublicKey(const unsigned char *, size_t, SecKeyRef *);
+OSStatus SecCertificateCopyPublicKey(SecCertificateRef certificate, SecKeyRef *key) {
+    if (!key) return errSecParam;
+    *key = NULL;
+    MineSecCertificate *value = certificate_object(certificate);
+    if (!value) return errSecInvalidCertificateRef;
+    return mineCertificatePublicKey(value->parsed->pk_raw.p, value->parsed->pk_raw.len, key);
+}
+SecKeyRef SecCertificateCopyKey(SecCertificateRef certificate) {
+    SecKeyRef key = NULL;
+    SecCertificateCopyPublicKey(certificate, &key);
+    return key;
+}
+CFDataRef SecCertificateCopySerialNumberData(SecCertificateRef certificate, CFErrorRef *error) {
+    if (error) *error = NULL;
+    MineSecCertificate *value = certificate_object(certificate);
+    if (value) {
+        const mbedtls_x509_buf *serial = &value->parsed->serial;
+        return CFDataCreate(NULL, serial->p, serial->len);
+    }
+    if (error) *error = (CFErrorRef)[[NSError alloc] initWithDomain:@"NSOSStatusErrorDomain"
+                                                               code:errSecInvalidCertificateRef userInfo:nil];
+    return NULL;
+}
+CFDataRef SecCertificateCopySerialNumber(SecCertificateRef certificate, CFErrorRef *error) {
+    return SecCertificateCopySerialNumberData(certificate, error);
+}
+OSStatus mineLegacyCertificateKey(SecCertificateRef, SecKeyRef *) __asm("_SecCertificateCopyPublicKey$LEGACYMAC");
+OSStatus mineLegacyCertificateKey(SecCertificateRef certificate, SecKeyRef *key) {
+    return SecCertificateCopyPublicKey(certificate, key);
+}
+CFDataRef mineLegacySerialNumber(SecCertificateRef, CFErrorRef *) __asm("_SecCertificateCopySerialNumber$LEGACYMAC");
+CFDataRef mineLegacySerialNumber(SecCertificateRef certificate, CFErrorRef *error) {
+    return SecCertificateCopySerialNumberData(certificate, error);
 }
 static NSString *subjectField(SecCertificateRef reference,const char *oid,size_t size) {
     MineSecCertificate *cert=certificate_object(reference);if(!cert) return nil;

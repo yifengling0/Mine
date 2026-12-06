@@ -43,3 +43,43 @@
         s.x[0] = uint64_t(int64_t(call(s.x[0], uint32_t(s.x[1]), valueSize, value, retSize)));
     });
 }},
+{"_mine_host_opencl_clCreateContext", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { if (auto *err = outputPointer<int32_t>(cpu, s.x[5])) *err = -32; s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clCreateCommandQueue", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { if (auto *err = outputPointer<int32_t>(cpu, s.x[3])) *err = -34; s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clCreateBuffer", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { if (auto *err = outputPointer<int32_t>(cpu, s.x[4])) *err = -34; s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clCreateProgramWithSource", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { if (auto *err = outputPointer<int32_t>(cpu, s.x[4])) *err = -34; s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clCreateKernel", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { if (auto *err = outputPointer<int32_t>(cpu, s.x[2])) *err = -44; s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clEnqueueMapBuffer", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clEnqueueMapImage", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { s.x[0] = 0; });
+}},
+{"_mine_host_opencl_clBuildProgram", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-44)); }},
+{"_mine_host_opencl_clEnqueueNDRangeKernel", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clEnqueueReadBuffer", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clEnqueueReadImage", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clEnqueueUnmapMemObject", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clEnqueueWriteBuffer", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clEnqueueWriteImage", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clFinish", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clGetKernelWorkGroupInfo", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-48)); }},
+{"_mine_host_opencl_clGetProgramBuildInfo", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-44)); }},
+{"_mine_host_opencl_clGetSupportedImageFormats", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-34)); }},
+{"_mine_host_opencl_clReleaseCommandQueue", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-36)); }},
+{"_mine_host_opencl_clReleaseContext", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-34)); }},
+{"_mine_host_opencl_clReleaseEvent", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-58)); }},
+{"_mine_host_opencl_clReleaseKernel", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-48)); }},
+{"_mine_host_opencl_clReleaseMemObject", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-38)); }},
+{"_mine_host_opencl_clReleaseProgram", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-44)); }},
+{"_mine_host_opencl_clSetKernelArg", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-48)); }},
+{"_mine_host_opencl_clWaitForEvents", [](Cpu &, State &s) { s.x[0] = uint64_t(int64_t(-58)); }},

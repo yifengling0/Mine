@@ -24,11 +24,11 @@ public struct ShadowStyle: Equatable {
     }
 }
 
-package protocol ShadowedShapeStyle: ShapeStyle {
+package protocol PaintProvidingShapeStyle: ShapeStyle {
     func paint(in environment: EnvironmentValues) -> ShapePaint
 }
 
-@frozen public struct _ShadowShapeStyle<Style: ShapeStyle>: ShadowedShapeStyle {
+@frozen public struct _ShadowShapeStyle<Style: ShapeStyle>: PaintProvidingShapeStyle {
     @usableFromInline var style: Style
     @usableFromInline var shadowStyle: ShadowStyle
 
@@ -46,20 +46,77 @@ package protocol ShadowedShapeStyle: ShapeStyle {
 
 extension ShapeStyle {
     @inlinable public func shadow(_ style: ShadowStyle) -> some ShapeStyle { _ShadowShapeStyle(style: self, shadowStyle: style) }
+
+    @inlinable public func opacity(_ opacity: Double) -> some ShapeStyle {
+        _OpacityShapeStyle(style: self, opacity: Float(opacity))
+    }
+}
+
+@frozen public struct _OpacityShapeStyle<Style: ShapeStyle>: PaintProvidingShapeStyle {
+    public var style: Style
+    public var opacity: Float
+
+    @inlinable public init(style: Style, opacity: Float) {
+        self.style = style
+        self.opacity = opacity
+    }
+
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        shapePaint(style, in: environment).applyingOpacity(Double(opacity))
+    }
+}
+
+@usableFromInline
+final class AnyShapeStyleBox {
+    let paint: (EnvironmentValues) -> ShapePaint
+
+    init<S: ShapeStyle>(_ style: S) {
+        paint = { shapePaint(style, in: $0) }
+    }
+}
+
+@frozen public struct AnyShapeStyle: PaintProvidingShapeStyle {
+    @usableFromInline let box: AnyShapeStyleBox
+
+    public init<S: ShapeStyle>(_ style: S) {
+        box = (style as? AnyShapeStyle)?.box ?? AnyShapeStyleBox(style)
+    }
+
+    package func paint(in environment: EnvironmentValues) -> ShapePaint { box.paint(environment) }
+}
+
+extension ShapeStyle where Self == AnyShapeStyle {
+    @_alwaysEmitIntoClient public static func opacity(_ opacity: Double) -> some ShapeStyle {
+        _OpacityShapeStyle(style: _ImplicitShapeStyle(), opacity: Float(opacity))
+    }
 }
 
 package struct ShapePaint {
     var color: Color? = nil
     var gradient: GradientPaint? = nil
     var shadows: [ShadowStyle] = []
+
+    func applyingOpacity(_ opacity: Double) -> Self {
+        let factor = opacity.isNaN ? 0 : min(1, max(0, opacity))
+        guard factor != 1 else { return self }
+        var paint = self
+        paint.color = color?.opacity(factor)
+        if var gradient = gradient {
+            for index in gradient.gradient.stops.indices {
+                let color = gradient.gradient.stops[index].color
+                gradient.gradient.stops[index].color = color.opacity(factor)
+            }
+            paint.gradient = gradient
+        }
+        return paint
+    }
 }
 
 package func shapePaint<Style: ShapeStyle>(_ style: Style, in environment: EnvironmentValues) -> ShapePaint {
     if let color = style as? Color { return ShapePaint(color: color) }
     if let resolved = style as? Color.Resolved { return ShapePaint(color: resolved.displayColor) }
-    if style is ForegroundStyle { return ShapePaint(color: environment.foregroundColor) }
     if let gradient = style as? any GradientShapeStyle { return ShapePaint(gradient: gradient.paint) }
-    if let style = style as? any ShadowedShapeStyle { return style.paint(in: environment) }
+    if let style = style as? any PaintProvidingShapeStyle { return style.paint(in: environment) }
     if Style.Resolved.self == Never.self { return ShapePaint() }
     return shapePaint(style.resolve(in: environment), in: environment)
 }

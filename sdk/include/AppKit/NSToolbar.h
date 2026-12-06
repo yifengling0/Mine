@@ -25,7 +25,9 @@ enum { NSToolbarSizeModeDefault=0, NSToolbarSizeModeRegular=1, NSToolbarSizeMode
 @property(readonly,copy) NSDictionary *configurationDictionary;
 - (void)setConfigurationFromDictionary:(NSDictionary *)configuration;
 @property(copy) NSToolbarItemIdentifier selectedItemIdentifier;
+@property(nonatomic, copy, nullable) NSToolbarItemIdentifier centeredItemIdentifier;
 @property BOOL allowsUserCustomization, autosavesConfiguration;
+@property BOOL showsBaselineSeparator;
 @property(nonatomic) NSToolbarDisplayMode displayMode;
 @property(nonatomic) NSToolbarSizeMode sizeMode;
 @property(getter=isVisible) BOOL visible;

@@ -34,12 +34,18 @@
 #define F_GETLK 7
 #define F_SETLK 8
 #define F_SETLKW 9
+#define F_RDADVISE 44
+#define F_RDAHEAD 45
+#define F_NOCACHE 48
 #define F_GETPATH 50
+#define F_FULLFSYNC 51
 #define F_DUPFD_CLOEXEC 67
+#define F_BARRIERFSYNC 85
 #define F_RDLCK 1
 #define F_UNLCK 2
 #define F_WRLCK 3
 struct flock { off_t l_start, l_len; pid_t l_pid; short l_type, l_whence; };
+struct radvisory { off_t ra_offset; int ra_count; };
 #define FD_CLOEXEC 1
 #ifdef __cplusplus
 extern "C" {

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import Foundation
+public import ObjectiveC
 public struct KeyEquivalent: Hashable, Sendable, ExpressibleByExtendedGraphemeClusterLiteral {
     public var character: Character
     public init(_ character: Character) { self.character = character }
@@ -73,5 +75,60 @@ extension LayoutNode {
             return true
         }
         return children.contains { $0.activateShortcut(key, flags: flags) }
+    }
+
+    func action(forCommand selector: String) -> (() -> Void)? {
+        guard enabled else { return nil }
+        if case .hidden = kind { return nil }
+        for child in children {
+            if let action = child.action(forCommand: selector) { return action }
+        }
+        return commands[selector]
+    }
+}
+
+private struct CommandModifier: ViewModifier {
+    let selector: String
+    let action: (() -> Void)?
+
+    func body(content: Content) -> Never { preconditionFailure("Commands are graph modifiers") }
+
+    nonisolated static func _makeView(modifier: _GraphValue<Self>, inputs: _ViewInputs,
+        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs) -> _ViewOutputs {
+        let output = body(_Graph(), inputs)
+        if inputs.context.environment.isEnabled {
+            let command = modifier.value.value
+            if let action = command.action { output.node.commands[command.selector] = action }
+        }
+        return output
+    }
+
+    nonisolated static func _makeViewList(modifier: _GraphValue<Self>, inputs: _ViewListInputs,
+        body: @escaping (_Graph, _ViewListInputs) -> _ViewListOutputs) -> _ViewListOutputs {
+        let output = body(_Graph(), inputs)
+        if inputs.base.context.environment.isEnabled {
+            let command = modifier.value.value
+            if let action = command.action { for node in output.nodes { node.commands[command.selector] = action } }
+        }
+        return output
+    }
+
+    nonisolated static func _viewListCount(inputs: _ViewListCountInputs,
+        body: (_ViewListCountInputs) -> Int?) -> Int? { body(inputs) }
+}
+
+extension View {
+    nonisolated public func onCommand(_ selector: Selector, perform action: (() -> Void)?) -> some View {
+        let name = NSStringFromSelector(selector) ?? ""
+        let valid = name.filter { $0 == ":" }.count <= 1
+        return modifier(CommandModifier(selector: name, action: valid ? action : nil))
+    }
+
+    nonisolated public func onExitCommand(perform action: (() -> Void)?) -> some View {
+        modifier(CommandModifier(selector: "cancelOperation:", action: action))
+    }
+
+    nonisolated public func onDeleteCommand(perform action: (() -> Void)?) -> some View {
+        modifier(CommandModifier(selector: "delete:", action: action))
     }
 }

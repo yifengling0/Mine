@@ -19,6 +19,9 @@ extern CFStringRef const kCFURLIsDirectoryKey;
 extern CFStringRef const kCFURLFileSizeKey;
 extern CFStringRef const kCFURLIsRegularFileKey;
 extern CFStringRef const kCFURLIsSymbolicLinkKey;
+extern CFStringRef const kCFURLCreationDateKey;
+extern CFStringRef const kCFURLIsUserImmutableKey;
+extern CFStringRef const kCFURLVolumeNameKey;
 
 CFTypeID CFURLGetTypeID(void);
 typedef const struct __CFURL *CFURLRef;
@@ -46,6 +49,7 @@ CFURLRef CFURLCreateFromFSRef(CFAllocatorRef,const struct FSRef *);
 void CFURLClearResourcePropertyCache(CFURLRef);
 void CFURLClearResourcePropertyCacheForKey(CFURLRef,CFStringRef);
 Boolean CFURLCopyResourcePropertyForKey(CFURLRef, CFStringRef, void *, CFErrorRef *);
+Boolean CFURLSetResourcePropertyForKey(CFURLRef, CFStringRef, CFTypeRef, CFErrorRef *);
 CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef, CFArrayRef, CFErrorRef *);
 typedef CFOptionFlags CFURLBookmarkResolutionOptions;
 typedef CFOptionFlags CFURLBookmarkCreationOptions;

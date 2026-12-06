@@ -134,9 +134,15 @@ static OSStatus registerFile(int fd,const struct stat *st,FSRef *out) {
     }
 }
 OSStatus FSPathMakeRef(const UInt8 *path,FSRef *out,Boolean *directory) {
+    return FSPathMakeRefWithOptions(path,kFSPathMakeRefDefaultOptions,out,directory);
+}
+OSStatus FSPathMakeRefWithOptions(const UInt8 *path,uint32_t options,FSRef *out,Boolean *directory) {
+    if(options & ~kFSPathMakeRefDoNotFollowLeafSymlink)return paramErr;
     if(!path||!out)return paramErr;
     if(![NSString stringWithUTF8String:(const char *)path])return bdNamErr;
-    int fd=open((const char *)path,O_RDONLY|O_EVTONLY|O_CLOEXEC);
+    int flags=O_RDONLY|O_EVTONLY|O_CLOEXEC;
+    if(options & kFSPathMakeRefDoNotFollowLeafSymlink)flags |= O_SYMLINK;
+    int fd=open((const char *)path,flags);
     if(fd<0)return fileError(errno);
     struct stat info;
     if(fstat(fd,&info)){OSStatus status=fileError(errno);close(fd);return status;}
@@ -144,6 +150,30 @@ OSStatus FSPathMakeRef(const UInt8 *path,FSRef *out,Boolean *directory) {
     if(!status&&directory)*directory=S_ISDIR(info.st_mode);
     return status;
 }
+OSStatus FSCopyObjectSync(const FSRef *source, const FSRef *destination, CFStringRef name,
+                          FSRef *target, uint32_t options) {
+    if (options & ~8u) return unimpErr;
+    UInt8 sourcePath[PATH_MAX], directory[PATH_MAX];
+    OSStatus status = FSRefMakePath(source, sourcePath, sizeof(sourcePath));
+    if (status) return status;
+    status = FSRefMakePath(destination, directory, sizeof(directory));
+    if (status) return status;
+    NSString *from = [NSString stringWithUTF8String:(const char *)sourcePath];
+    NSString *folder = [NSString stringWithUTF8String:(const char *)directory];
+    NSString *leaf = name ? (NSString *)name : from.lastPathComponent;
+    if (!from || !folder || ![leaf isKindOfClass:NSString.class] || !leaf.length ||
+        [leaf isEqualToString:@"."] || [leaf isEqualToString:@".."] ||
+        [leaf rangeOfString:@"/"].location != NSNotFound) return bdNamErr;
+    NSString *to = [folder stringByAppendingPathComponent:leaf];
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager copyItemAtPath:from toPath:to error:&error]) {
+        if ([error.domain isEqualToString:NSPOSIXErrorDomain]) return fileError((int)error.code);
+        return ioErr;
+    }
+    return target ? FSPathMakeRefWithOptions((const UInt8 *)to.fileSystemRepresentation,
+                    kFSPathMakeRefDoNotFollowLeafSymlink, target, NULL) : noErr;
+}
+
 OSStatus FSRefMakePath(const FSRef *ref,UInt8 *path,uint32_t maxPathSize) {
     if (!ref || !path || !maxPathSize)return paramErr;
     MineFSBits bits;

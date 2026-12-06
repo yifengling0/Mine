@@ -58,6 +58,8 @@ public struct VStack<Content:View>:PrimitiveView {
     @usableFromInline package enum Modifier: Equatable {
         case pointSize(CGFloat), font(Font?), weight(Font.Weight?), foregroundColor(Color?)
         case foregroundStyle(AnyTextShapeStyle), monospacedDigit, accessibilityLabel(String)
+        case underline(LineStyle?), strikethrough(LineStyle?)
+        case formatting(TextFormatting)
     }
     @usableFromInline package var storage:Storage
     @usableFromInline package var modifiers:[Modifier]=[]
@@ -78,6 +80,7 @@ public struct VStack<Content:View>:PrimitiveView {
         var color = environment.foregroundColor
         var tabularDigits = environment.monospacedDigits
         var accessibilityLabel: String?
+        var formatting: [Modifier] = []
         for modifier in value.modifiers {
             switch modifier {
             case let .pointSize(size): font.size = Double(size)
@@ -86,11 +89,13 @@ public struct VStack<Content:View>:PrimitiveView {
             case let .foregroundColor(next): color = next ?? environment.foregroundColor
             case let .foregroundStyle(style): color = style.color(environment) ?? color
             case .monospacedDigit: tabularDigits = true
+            case .underline, .strikethrough, .formatting: formatting.append(modifier)
             case let .accessibilityLabel(label): accessibilityLabel = label
             }
         }
         if tabularDigits { font = font.monospacedDigit() }
-        let node = LayoutNode(.text(TextPresentation(runs: runs, font: font, color: color, environment: environment)))
+        let node = LayoutNode(.text(TextPresentation(runs: runs, font: font, color: color, environment: environment,
+                                                    formatting: formatting)))
         node.accessibility.label = accessibilityLabel
         return .init(node)
     }
@@ -117,7 +122,8 @@ public struct Button<Label:View>:PrimitiveView {
             let source = style(config)
             let child = AnyView._makeView(view: inputs.context.source(source, path: path), inputs: inputs).node
             let node = LayoutNode(.button(ButtonPresentation(path: inputs.path, action: button.action,
-                inset: .zero, bezel: false, border: environment._buttonBorderShape, repeats: environment.buttonRepeatBehavior == .enabled)), children: [child])
+                inset: .zero, bezel: false, border: environment._buttonBorderShape,
+                repeats: environment.buttonRepeatBehavior == .enabled, role: button.role)), children: [child])
             node.enabled = environment.isEnabled
             if let shortcut = environment.keyboardShortcut { node.keyboardShortcut = (shortcut, environment.layoutDirection) }
             node.focusTarget = FocusTarget(path: inputs.path, enabled: node.enabled, activate: button.action)
@@ -258,7 +264,7 @@ package final class LayoutNode {
         case hidden, position(CGPoint)
         case slider(SliderPresentation)
         case textField(NSTextField)
-        case progress(Double)
+        case progress(Double, LayoutDirection)
         case vectorShape(ShapePresentation)
         case canvas((CGRect, Double) -> Void)
         case gesture(MountedGesture), coordinateSpace(AnyHashable)
@@ -274,13 +280,20 @@ package final class LayoutNode {
     var preferenceObservers: [(LayoutNode) -> Void] = []
     var drawsSwitch = false
     var controlTint: Color?
+    var controlScale: CGFloat = 1
+    var minimumTextFieldHeight: CGFloat = 0
     var keyboardShortcut: (key: KeyboardShortcut, direction: LayoutDirection)?
+    var commands: [String: () -> Void] = [:]
     var collectionIdentity: AnyHashable?
+    var identifyPlatformViews: (() -> _IdentifiedViewTree)?
     var lazyScrollTarget: ((AnyHashable) -> CGRect?)?
     var dropTarget: DropTarget?
     var sectionStart: Visibility?, sectionEnd: Visibility?
     var dragSource: (() -> NSItemProvider)?
     var contextMenuItems: [LayoutNode]?
+    var contextMenuProvider: (() -> NSMenu?)?
+    var contextMenuOutsideContent: (() -> NSMenu?)?
+    var collectionPrimaryAction: (() -> Void)?
     var placeInDocument: ((CGPoint) -> Void)?
     var layoutPriority = 0.0
     var layoutSpacing = ViewSpacing.uniform(8)
@@ -349,9 +362,9 @@ package final class LayoutNode {
                 : CGSize(width: max(1, width ?? 0), height: 1)
         case .toggle:
             let label = children[0]
-            let inset: CGFloat = drawsSwitch ? 38 : 20
+            let inset = (drawsSwitch ? 38 : 20) * controlScale
             let content = label.measure(width: width.map { max(0, $0 - inset) }, height: height, direction: direction)
-            let box: CGFloat = drawsSwitch ? 18 : 14
+            let box = (drawsSwitch ? 18 : 14) * controlScale
             size = CGSize(width: content.width + inset, height: max(box, content.height))
             label.frame.origin = CGPoint(x: inset, y: (size.height - content.height) / 2)
         case let .image(_, resizable, intrinsic, _, _):
@@ -418,17 +431,32 @@ package final class LayoutNode {
         case .slider:
             let label = children[0]
             let content = label.measure(width: width, height: height, direction: direction)
-            let track: CGFloat = 22
+            let track = 22 * controlScale
             size = CGSize(width: max(content.width, width ?? 120), height: content.height + track)
             label.frame.origin = .zero
         case let .textField(field):
             let natural = field.fittingSize
-            size = CGSize(width: width ?? max(natural.width, 80), height: max(20, natural.height))
-        case .progress:
-            let label = children[0]
-            let content = label.measure(width: width, height: height, direction: direction)
-            size = CGSize(width: max(content.width, width ?? 120), height: content.height + 10)
-            label.frame.origin = .zero
+            let fieldWidth = width ?? max(natural.width, 80)
+            let cellSize = _cocoaBoolValue(field.wraps)
+                ? field.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 10_000))
+                : nil
+            size = CGSize(width: fieldWidth,
+                          height: max(20 * controlScale, minimumTextFieldHeight, cellSize?.height ?? natural.height))
+        case let .progress(_, progressDirection):
+            let label = children[0], currentValue = children[1]
+            let valueSize = currentValue.measure(width: width, height: height, direction: progressDirection)
+            let gap = valueSize.width > 0 ? 6 * controlScale : 0
+            let labelWidth = width.map { max(0, $0 - valueSize.width - gap) }
+            let labelSize = label.measure(width: labelWidth, height: height, direction: progressDirection)
+            let usedGap = labelSize.width > 0 ? gap : 0
+            let progressWidth = max(labelSize.width + usedGap + valueSize.width, width ?? 120 * controlScale)
+            let labelHeight = max(labelSize.height, valueSize.height)
+            size = CGSize(width: progressWidth, height: labelHeight + 10 * controlScale)
+            let rightToLeft = progressDirection == .rightToLeft
+            label.frame.origin = CGPoint(x: rightToLeft ? progressWidth - labelSize.width : 0,
+                                         y: (labelHeight - labelSize.height) / 2)
+            currentValue.frame.origin = CGPoint(x: rightToLeft ? 0 : progressWidth - valueSize.width,
+                                                y: (labelHeight - valueSize.height) / 2)
         case let .vectorShape(shape):
             size = shape.measure(ProposedViewSize(width: width, height: height))
         case .canvas:
@@ -507,15 +535,19 @@ package final class LayoutNode {
             mine_hosting_fill_rect(Double(p.x), Double(p.y), Double(frame.width), Double(frame.height), 0.5, 0.5, 0.5, 0.45 * opacity)
         case let .toggle(get, _):
             let tint = controlTint ?? .accentColor
+            let scale = Double(controlScale)
             if drawsSwitch {
-                mine_hosting_draw_switch(p.x, p.y + (frame.height - 18) / 2, get() ? 1 : 0,
+                mine_hosting_draw_switch(p.x, p.y + (frame.height - 18 * controlScale) / 2, scale, get() ? 1 : 0,
                                          tint.red, tint.green, tint.blue, tint.opacity * opacity)
                 break
             }
-            let boxY = Double(p.y) + Double((frame.height - 14) / 2)
-            mine_hosting_fill_rect(Double(p.x), boxY, 14, 14, 0.55, 0.55, 0.55, opacity)
-            mine_hosting_fill_rect(Double(p.x) + 1, boxY + 1, 12, 12, 1, 1, 1, opacity)
-            if get() { mine_hosting_fill_rect(Double(p.x) + 3, boxY + 3, 8, 8, tint.red, tint.green, tint.blue, tint.opacity * opacity) }
+            let boxY = Double(p.y) + Double((frame.height - 14 * controlScale) / 2)
+            mine_hosting_fill_rect(Double(p.x), boxY, 14 * scale, 14 * scale, 0.55, 0.55, 0.55, opacity)
+            mine_hosting_fill_rect(Double(p.x) + scale, boxY + scale, 12 * scale, 12 * scale, 1, 1, 1, opacity)
+            if get() {
+                mine_hosting_fill_rect(Double(p.x) + 3 * scale, boxY + 3 * scale, 8 * scale, 8 * scale,
+                                       tint.red, tint.green, tint.blue, tint.opacity * opacity)
+            }
         case let .image(image, _, _, template, tint):
             let bounds = CGRect(origin: p, size: frame.size)
             let source = Unmanaged.passUnretained(image).toOpaque()
@@ -609,17 +641,22 @@ package final class LayoutNode {
         case .hidden:
             return
         case let .slider(slider):
-            let trackY = Double(p.y + frame.height) - 10
-            mine_hosting_fill_rect(Double(p.x), trackY, Double(frame.width), 4, 0.7, 0.7, 0.7, opacity)
+            let scale = Double(controlScale)
+            let trackY = Double(p.y + frame.height) - 10 * scale
+            mine_hosting_fill_rect(Double(p.x), trackY, Double(frame.width), 4 * scale, 0.7, 0.7, 0.7, opacity)
             let lo = slider.range.lowerBound, hi = slider.range.upperBound
             let span = max(hi - lo, 0.0001)
             let fraction = min(1, max(0, (slider.value.wrappedValue - lo) / span))
-            mine_hosting_fill_rect(Double(p.x) + Double(frame.width) * fraction - 5, trackY - 4, 10, 12, 0.2, 0.47, 0.95, opacity)
-        case let .progress(fraction):
-            let barY = Double(p.y + frame.height) - 8
-            mine_hosting_fill_rect(Double(p.x), barY, Double(frame.width), 6, 0.8, 0.8, 0.8, opacity)
+            mine_hosting_fill_rect(Double(p.x) + Double(frame.width) * fraction - 5 * scale, trackY - 4 * scale,
+                                   10 * scale, 12 * scale, 0.2, 0.47, 0.95, opacity)
+        case let .progress(fraction, progressDirection):
+            let scale = Double(controlScale)
+            let barY = Double(p.y + frame.height) - 8 * scale
+            mine_hosting_fill_rect(Double(p.x), barY, Double(frame.width), 6 * scale, 0.8, 0.8, 0.8, opacity)
             let filled = fraction < 0 ? 0.35 : min(1, max(0, fraction))
-            mine_hosting_fill_rect(Double(p.x), barY, Double(frame.width) * filled, 6, 0.2, 0.47, 0.95, opacity)
+            let fillWidth = Double(frame.width) * filled
+            let fillX = Double(p.x) + (progressDirection == .rightToLeft ? Double(frame.width) - fillWidth : 0)
+            mine_hosting_fill_rect(fillX, barY, fillWidth, 6 * scale, 0.2, 0.47, 0.95, opacity)
         case let .vectorShape(shape):
             shape.draw(in: CGRect(origin: p, size: frame.size), foreground: foreground, opacity: opacity)
         case let .canvas(draw):
@@ -711,15 +748,16 @@ package final class LayoutNode {
         if let hostedSubhost { result += hostedSubhost.frames(rect.origin) }
         for child in children{result+=child.frames(origin:p)};return result
     }
-    func hostedMouse(_ point: CGPoint, origin: CGPoint = .zero, phase: UInt32) -> Bool {
+    func hostedMouse(_ point: CGPoint, origin: CGPoint = .zero, phase: UInt32, modifiers: UInt, clickCount: UInt32) -> Bool {
         let position = CGPoint(x: origin.x + frame.minX, y: origin.y + frame.minY)
         let rect = CGRect(origin: position, size: frame.size)
         guard rect.contains(point) else { return false }
         if let hostedSubhost {
-            hostedSubhost.mouse(point, phase)
+            hostedSubhost.mouse(point, phase, modifiers, clickCount)
             return true
         }
-        for child in children.reversed() where child.hostedMouse(point, origin: position, phase: phase) {
+        for child in children.reversed() where child.hostedMouse(point, origin: position, phase: phase,
+                                                                modifiers: modifiers, clickCount: clickCount) {
             return true
         }
         return false
@@ -755,6 +793,7 @@ package protocol HostingOwner: AnyObject {
     func draw(width: Double, height: Double)
     func mouse(x: Double, y: Double, phase: UInt32, modifiers: UInt, clickCount: UInt32)
     func key(_ code: UInt16, modifiers: UInt, characters: String?, handlesFocus: Bool) -> Bool
+    func command(_ selector: String, execute: Bool) -> Bool
     func focusChanged(_ focused: Bool)
     func provider(at point: CGPoint) -> NSItemProvider?
     func contextMenu(at point: CGPoint) -> NSMenu?
@@ -765,10 +804,13 @@ package final class HostingWeakBox {weak var owner:(any HostingOwner)?;init(_ ow
 
 package final class HostedSubhost {
     let frames: (CGPoint) -> [MineHostingFrame]
-    let mouse: (CGPoint, UInt32) -> Void
-    init(frames: @escaping (CGPoint) -> [MineHostingFrame], mouse: @escaping (CGPoint, UInt32) -> Void) {
+    let mouse: (CGPoint, UInt32, UInt, UInt32) -> Void
+    let menu: (CGPoint, CGRect) -> NSMenu?
+    init(frames: @escaping (CGPoint) -> [MineHostingFrame], mouse: @escaping (CGPoint, UInt32, UInt, UInt32) -> Void,
+         menu: @escaping (CGPoint, CGRect) -> NSMenu?) {
         self.frames = frames
         self.mouse = mouse
+        self.menu = menu
     }
 }
 
@@ -797,8 +839,11 @@ public final class MineViewHost<Content:View>:HostingOwner {
     private var preferredColorScheme: ColorScheme?
     private weak var currentWindow: NSWindow?
     private var windowIsSheet = false
+    private var activeState: ControlActiveState?
+    private weak var undoManager: NSUndoManager?
     private var accessibilityLayout: AccessibilityLayout?
     private let toolbar = HostingToolbar()!
+    var onLayoutInvalidated: (() -> Void)?
     public private(set) var updateCount=0
     public var bodyEvaluationCount:Int{context.bodyEvaluations}
     public var nsView:NSView{Unmanaged<NSView>.fromOpaque(surface).takeUnretainedValue()}
@@ -817,6 +862,11 @@ public final class MineViewHost<Content:View>:HostingOwner {
             Unmanaged<HostingWeakBox>.fromOpaque(p!).takeUnretainedValue().owner?.focusChanged(focused != 0)
         })
         surface = mine_hosting_surface_create(box, callbacks)
+        mine_hosting_surface_command_handler(surface) { context, command, execute in
+            guard let context, let command,
+                  let owner = Unmanaged<HostingWeakBox>.fromOpaque(context).takeUnretainedValue().owner else { return 0 }
+            return owner.command(String(cString: command), execute: execute != 0) ? 1 : 0
+        }
         mine_hosting_surface_drop_handler(surface) { context, phase, x, y, array in
             let owner = Unmanaged<HostingWeakBox>.fromOpaque(context!).takeUnretainedValue().owner
             let providers = array.map { Unmanaged<NSArray>.fromOpaque($0).takeUnretainedValue() }
@@ -837,7 +887,11 @@ public final class MineViewHost<Content:View>:HostingOwner {
     private func invalidate(){
         precondition(mine_hosting_is_main_thread() != 0);dirty=true
         guard !scheduled else{return};scheduled=true
-        let request=HostingScheduledWork {self.scheduled=false;mine_hosting_surface_invalidate(self.surface)}
+        let request=HostingScheduledWork {
+            self.scheduled = false
+            self.onLayoutInvalidated?()
+            mine_hosting_surface_invalidate(self.surface)
+        }
         mine_hosting_enqueue(Unmanaged.passRetained(request).toOpaque(),{p in
             Unmanaged<HostingScheduledWork>.fromOpaque(p!).takeUnretainedValue().work()
         },{p in Unmanaged<HostingScheduledWork>.fromOpaque(p!).release()})
@@ -846,17 +900,34 @@ public final class MineViewHost<Content:View>:HostingOwner {
         layout(width: width, height: nil)
     }
     @discardableResult public func layout(width: CGFloat?, height: CGFloat?) -> CGSize {
+        layout(width: width, height: height, placeSubviews: true)
+    }
+
+    func measure(_ proposal: ProposedViewSize) -> CGSize {
+        layout(width: proposal.width, height: proposal.height, placeSubviews: false)
+    }
+
+    private func layout(width: CGFloat?, height: CGFloat?, placeSubviews: Bool) -> CGSize {
         precondition(mine_hosting_is_main_thread() != 0)
         let proposal = ProposedViewSize(width: width, height: height)
         let window = nsView.window
         let sheet = window?.sheetParent != nil
-        if window !== currentWindow || sheet != windowIsSheet {
+        let state = window.map { window -> ControlActiveState in
+            if _cocoaBoolValue(window.isKeyWindow) { return .key }
+            return _cocoaBoolValue(NSApplication.shared().isActive) ? .active : .inactive
+        }
+        let manager = (window?.firstResponder as? NSTextView)?.undoManager
+            ?? (window?.windowController?.document as? NSDocument)?.undoManager
+        if window !== currentWindow || sheet != windowIsSheet || state != activeState || manager !== undoManager {
             currentWindow = window
             windowIsSheet = sheet
+            activeState = state
+            undoManager = manager
             dirty = true
         }
         if dirty || node==nil || proposal != context.proposal {
             context.environment=environment
+            if let state { context.environment.updateWindowEnvironment(activeState: state, undoManager: manager) }
             context.environment.isPresented = sheet || environment.isPresented
             if sheet, let window {
                 context.environment.dismiss = DismissAction { [weak window] in
@@ -882,6 +953,7 @@ public final class MineViewHost<Content:View>:HostingOwner {
             }
         }
         let size=node!.measure(width: width, height: height, direction: environment.layoutDirection)
+        guard placeSubviews else { return size }
         if context.hasMatchedGeometry { node?.resolveMatchedGeometry() }
         node?.layoutPlatformViews(in: nsView)
         let needsHover = node?.hasHoverRegions() == true
@@ -934,7 +1006,7 @@ public final class MineViewHost<Content:View>:HostingOwner {
             reconcileHover()
             return
         }
-        if let node, node.hostedMouse(point, phase: phase) { return }
+        if let node, node.hostedMouse(point, phase: phase, modifiers: modifiers, clickCount: clickCount) { return }
         pointerPosition = point
         let event = GestureEvent(phase: phase == 0 ? .down : phase == 1 ? .up : .moved, point: point,
                                  time: Date.timeIntervalSinceReferenceDate,
@@ -993,6 +1065,11 @@ public final class MineViewHost<Content:View>:HostingOwner {
                 dirty = true
             }
             mine_hosting_surface_invalidate(surface)
+            if !gestureConsumed, clickCount == 2, target != nil,
+               let action = node?.collectionPrimaryAction(at: point) {
+                action()
+                return
+            }
             if !gestureConsumed, let target, let (current, _) = node?.hit(point) {
                 switch target.kind {
                 case .button:
@@ -1092,6 +1169,15 @@ public final class MineViewHost<Content:View>:HostingOwner {
         }
         if let shortcut, node?.activateShortcut(shortcut, flags: modifiers) == true { return true }
         guard handlesFocus else { return false }
+        let commandModifiers = EventModifiers.shift.rawValue | EventModifiers.command.rawValue
+            | EventModifiers.option.rawValue | EventModifiers.control.rawValue
+        if Int(modifiers) & commandModifiers == 0 {
+            switch code {
+            case 53: if command("cancelOperation:", execute: true) { return true }
+            case 51, 117: if command("delete:", execute: true) { return true }
+            default: break
+            }
+        }
         let targets = node?.focusTargets() ?? []
         guard !targets.isEmpty else { return false }
         let index = targets.firstIndex { $0.path == focusedPath }
@@ -1107,6 +1193,11 @@ public final class MineViewHost<Content:View>:HostingOwner {
             return true
         }
         return false
+    }
+    package func command(_ selector: String, execute: Bool) -> Bool {
+        guard let action = node?.action(forCommand: selector) else { return false }
+        if execute { action() }
+        return true
     }
     package func focusChanged(_ focused: Bool) {
         if !focused && !restoringFocus {

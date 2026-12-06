@@ -58,11 +58,19 @@ NSString *mineUserXDGBase(BOOL cache, BOOL expand, BOOL *usesXDG) {
     *usesXDG=[base hasPrefix:@"/"];
     return *usesXDG ? base : (expand ? NSHomeDirectory() : @"~");
 }
-NSArray<NSString *> *NSSearchPathForDirectoriesInDomains(NSUInteger dir, NSUInteger domains,
+NSArray<NSString *> *NSSearchPathForDirectoriesInDomains(NSSearchPathDirectory dir, NSSearchPathDomainMask domains,
                                                          BOOL expand) {
     NSMutableArray *paths = [NSMutableArray array];
     NSString *leaf = nil;
     switch (dir) {
+    case NSUserDirectory:
+        if (domains & NSLocalDomainMask) {
+            NSString *users = NSHomeDirectory().stringByDeletingLastPathComponent;
+            [paths addObject:users.length ? users : @"/Users"];
+        }
+        if (domains & NSNetworkDomainMask)
+            [paths addObject:@"/Network/Users"];
+        return [[paths copy] autorelease];
     case NSApplicationDirectory:
         leaf = @"Applications";
         break;

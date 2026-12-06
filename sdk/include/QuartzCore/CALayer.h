@@ -7,6 +7,14 @@
 #include <CoreGraphics/CoreGraphics.h>
 FOUNDATION_EXPORT NSString *const kCAGravityCenter,*const kCAGravityTop,*const kCAGravityBottom,*const kCAGravityLeft,*const kCAGravityRight,*const kCAGravityTopLeft,*const kCAGravityTopRight,*const kCAGravityBottomLeft,*const kCAGravityBottomRight,*const kCAGravityResize,*const kCAGravityResizeAspect,*const kCAGravityResizeAspectFill;
 FOUNDATION_EXPORT NSString *const kCAFilterNearest,*const kCAFilterLinear,*const kCAFilterTrilinear;
+FOUNDATION_EXPORT NSString *const kCACornerCurveCircular,*const kCACornerCurveContinuous;
+typedef NSUInteger CACornerMask;
+enum {
+    kCALayerMinXMinYCorner = 1U << 0,
+    kCALayerMaxXMinYCorner = 1U << 1,
+    kCALayerMinXMaxYCorner = 1U << 2,
+    kCALayerMaxXMaxYCorner = 1U << 3,
+};
 typedef unsigned int CAAutoresizingMask;
 enum {
     kCALayerNotSizable = 0,
@@ -28,16 +36,28 @@ enum {
 @property(nonatomic) BOOL shouldRasterize;
 @property(nonatomic) float opacity;
 @property(nonatomic) BOOL masksToBounds,geometryFlipped,doubleSided,allowsGroupOpacity,needsDisplayOnBoundsChange;
+@property(nonatomic) BOOL drawsAsynchronously;
 @property(nonatomic) CGPoint position,anchorPoint;
 @property(nonatomic,getter=isHidden) BOOL hidden;
 @property(nonatomic,getter=isOpaque) BOOL opaque;
 @property(nonatomic,assign) id delegate;
 @property(nonatomic,copy) NSString *name,*contentsGravity,*minificationFilter,*magnificationFilter;
 @property(nonatomic) CGFloat cornerRadius,borderWidth;
+@property(nonatomic,copy) NSString *cornerCurve;
+@property(nonatomic) CACornerMask maskedCorners;
 @property(nonatomic) CGColorRef backgroundColor,borderColor,shadowColor;
 @property(nonatomic) float shadowOpacity;
 @property(nonatomic) CGSize shadowOffset;
 @property(nonatomic) CGFloat shadowRadius;
+@property(nonatomic) CGPathRef shadowPath;
+@property(nonatomic) unsigned int edgeAntialiasingMask;
+@property(nonatomic) BOOL allowsEdgeAntialiasing, allowsDisplayCompositing;
+@property(nonatomic) float minificationFilterBias;
+@property(nonatomic,retain) id compositingFilter;
+@property(nonatomic,copy) NSString *contentsFormat;
+- (BOOL)contentsAreFlipped;
+- (void)scrollPoint:(CGPoint)p;
+- (void)scrollRectToVisible:(CGRect)r;
 @property(nonatomic) CATransform3D transform,sublayerTransform;
 @property(nonatomic,retain) CALayer *mask;
 @property(nonatomic,copy) NSDictionary *actions,*style;

@@ -28,7 +28,11 @@ static CGFloat min2(CGFloat a, CGFloat b) {
 @implementation NSScroller {
     NSScrollerPart _hitPart;
     CGFloat _offset;
+    NSInteger _knobStyle;
 }
++ (BOOL)isCompatibleWithOverlayScrollers { return YES; }
+- (NSInteger)knobStyle { return _knobStyle; }
+- (void)setKnobStyle:(NSInteger)style { _knobStyle = style; [self setNeedsDisplay:YES]; }
 + (CGFloat)scrollerWidth {
     return 15;
 }
@@ -45,11 +49,15 @@ static CGFloat min2(CGFloat a, CGFloat b) {
     return _hitPart;
 }
 - (void)setKnobProportion:(CGFloat)v {
-    _knobProportion = cap(v, 0, 1);
+    CGFloat proportion = cap(v, 0, 1);
+    if (_knobProportion == proportion) return;
+    _knobProportion = proportion;
     [self setNeedsDisplay:YES];
 }
 - (void)setObjectValue:(id)v {
-    [super setObjectValue:@(cap([v doubleValue], 0, 1))];
+    NSNumber *value = @(cap([v doubleValue], 0, 1));
+    if (![self.objectValue isEqual:value])
+        [super setObjectValue:value];
 }
 - (void)setDoubleValue:(double)value {
     [super setDoubleValue:cap(value, 0, 1)];
@@ -133,7 +141,14 @@ static CGFloat min2(CGFloat a, CGFloat b) {
 @end
 static char docFrame;
 static Class rulerViewClass;
-@implementation NSClipView
+@implementation NSClipView {
+    NSEdgeInsets _contentInsets;
+    BOOL _automaticallyAdjustsContentInsets;
+}
+- (NSEdgeInsets)contentInsets { return _contentInsets; }
+- (void)setContentInsets:(NSEdgeInsets)insets { _contentInsets = insets; [self setNeedsDisplay:YES]; }
+- (BOOL)automaticallyAdjustsContentInsets { return _automaticallyAdjustsContentInsets; }
+- (void)setAutomaticallyAdjustsContentInsets:(BOOL)flag { _automaticallyAdjustsContentInsets = !!flag; }
 - (instancetype)initWithCoder:(NSCoder *)coder {
     if ((self = [super initWithCoder:coder])) {
         if ([coder containsValueForKey:@"NScvFlags"])
@@ -202,11 +217,15 @@ static Class rulerViewClass;
     return _documentView ? [_documentView convertRect:self.bounds fromView:self] : NSZeroRect;
 }
 - (void)setBounds:(NSRect)bounds {
+    NSRect previous = self.bounds;
     [super setBounds:[self constrainBoundsRect:bounds]];
-    // Explicit clip coordinate changes affect scrollability immediately, but
-    // changing the coordinate system itself does not resize the document.
+    NSRect current = self.bounds;
+    if (NSEqualRects(previous, current)) return;
+    _documentView.needsLayout = YES;
+    if (!_copiesOnScroll) [_documentView setNeedsDisplayInRect:self.documentVisibleRect];
     NSScrollView *scroll = self.enclosingScrollView;
-    [scroll tile];
+    // Only a change to the visible size can change the tiler's decision.
+    if (!NSEqualSizes(previous.size, current.size)) [scroll tile];
     [scroll reflectScrolledClipView:self];
 }
 - (NSRect)constrainBoundsRect:(NSRect)r {
@@ -221,12 +240,10 @@ static Class rulerViewClass;
     NSRect r = self.bounds;
     r.origin = p;
     r = [self constrainBoundsRect:r];
-    if (!NSEqualPoints(self.bounds.origin, r.origin)) {
+    if (!NSEqualPoints(self.bounds.origin, r.origin))
         self.bounds = r;
-        _documentView.needsLayout = YES;
-        if (!_copiesOnScroll) [_documentView setNeedsDisplayInRect:self.documentVisibleRect];
-    }
-    [self.enclosingScrollView reflectScrolledClipView:self];
+    else
+        [self.enclosingScrollView reflectScrolledClipView:self];
 }
 - (void)mineScrollToElasticPoint:(NSPoint)point {
     NSRect bounds = self.bounds;
@@ -240,9 +257,10 @@ static Class rulerViewClass;
     [self.enclosingScrollView reflectScrolledClipView:self];
 }
 - (void)drawRect:(NSRect)r {
-    if (_drawsBackground) {
+    if (_drawsBackground && _backgroundColor && _backgroundColor.alphaComponent > 0) {
         [_backgroundColor setFill];
-        NSRectFill(r);
+        if (_backgroundColor.alphaComponent >= 1) NSRectFill(r);
+        else NSRectFillUsingOperation(r, NSCompositeSourceOver);
     }
 }
 - (void)dealloc {
@@ -254,6 +272,10 @@ static Class rulerViewClass;
 @end
 @implementation NSScrollView {
     BOOL _tiling,_liveScrolling;
+    BOOL _usesPredominantAxisScrolling, _scrollsDynamically, _allowsMagnification, _automaticallyAdjustsContentInsets, _findBarVisible;
+    NSInteger _scrollerKnobStyle, _findBarPosition;
+    CGFloat _magnification, _minMagnification, _maxMagnification;
+    NSEdgeInsets _contentInsets, _scrollerInsets;
     NSScroller *_trackingScroller;
     NSTimer *_wheelEndTimer;
     NSTimer *_elasticReturnTimer;
@@ -305,12 +327,64 @@ static Class rulerViewClass;
 - (instancetype)initWithFrame:(NSRect)f {
     if ((self = [super initWithFrame:f])) {
         _hasHorizontalRuler = YES;
+        _scrollsDynamically = YES;
+        _automaticallyAdjustsContentInsets = YES;
+        _magnification = 1.0;
+        _minMagnification = 0.25;
+        _maxMagnification = 4.0;
         _verticalLineScroll = _horizontalLineScroll = 10;
         _verticalPageScroll = _horizontalPageScroll = 10;
         self.contentView = [[[NSClipView alloc] initWithFrame:self.bounds] autorelease];
     }
     return self;
 }
+- (BOOL)usesPredominantAxisScrolling { return _usesPredominantAxisScrolling; }
+- (void)setUsesPredominantAxisScrolling:(BOOL)flag { _usesPredominantAxisScrolling = !!flag; }
+- (BOOL)scrollsDynamically { return _scrollsDynamically; }
+- (void)setScrollsDynamically:(BOOL)flag { _scrollsDynamically = !!flag; }
+- (NSInteger)scrollerKnobStyle { return _scrollerKnobStyle; }
+- (void)setScrollerKnobStyle:(NSInteger)style {
+    _scrollerKnobStyle = style;
+    [_verticalScroller setKnobStyle:style];
+    [_horizontalScroller setKnobStyle:style];
+}
+- (BOOL)allowsMagnification { return _allowsMagnification; }
+- (void)setAllowsMagnification:(BOOL)flag { _allowsMagnification = !!flag; }
+- (CGFloat)magnification { return _magnification > 0 ? _magnification : 1.0; }
+- (void)setMagnification:(CGFloat)value {
+    if (!isfinite(value) || value <= 0) return;
+    _magnification = cap(value, _minMagnification > 0 ? _minMagnification : 0.01, _maxMagnification > 0 ? _maxMagnification : 100.0);
+    [self setNeedsDisplay:YES];
+}
+- (void)setMagnification:(CGFloat)magnification centeredAtPoint:(NSPoint)point {
+    (void)point;
+    self.magnification = magnification;
+}
+- (void)magnifyToFitRect:(NSRect)rect {
+    if (rect.size.width > 0 && rect.size.height > 0 && _contentView.bounds.size.width > 0 && _contentView.bounds.size.height > 0) {
+        CGFloat sx = _contentView.bounds.size.width / rect.size.width;
+        CGFloat sy = _contentView.bounds.size.height / rect.size.height;
+        self.magnification = min2(sx, sy);
+    }
+}
+- (CGFloat)minMagnification { return _minMagnification; }
+- (void)setMinMagnification:(CGFloat)v { _minMagnification = v; }
+- (CGFloat)maxMagnification { return _maxMagnification; }
+- (void)setMaxMagnification:(CGFloat)v { _maxMagnification = v; }
+- (CGFloat)lineScroll { return _verticalLineScroll; }
+- (void)setLineScroll:(CGFloat)v { _verticalLineScroll = _horizontalLineScroll = v; }
+- (CGFloat)pageScroll { return _verticalPageScroll; }
+- (void)setPageScroll:(CGFloat)v { _verticalPageScroll = _horizontalPageScroll = v; }
+- (NSEdgeInsets)contentInsets { return _contentInsets; }
+- (void)setContentInsets:(NSEdgeInsets)insets { _contentInsets = insets; [_contentView setContentInsets:insets]; [self tile]; }
+- (BOOL)automaticallyAdjustsContentInsets { return _automaticallyAdjustsContentInsets; }
+- (void)setAutomaticallyAdjustsContentInsets:(BOOL)flag { _automaticallyAdjustsContentInsets = !!flag; [_contentView setAutomaticallyAdjustsContentInsets:flag]; }
+- (NSEdgeInsets)scrollerInsets { return _scrollerInsets; }
+- (void)setScrollerInsets:(NSEdgeInsets)insets { _scrollerInsets = insets; [self tile]; }
+- (NSInteger)findBarPosition { return _findBarPosition; }
+- (void)setFindBarPosition:(NSInteger)pos { _findBarPosition = pos; }
+- (BOOL)isFindBarVisible { return _findBarVisible; }
+- (void)setFindBarVisible:(BOOL)flag { _findBarVisible = !!flag; }
 - (void)setContentView:(NSClipView *)v {
     if (_contentView == v)
         return;
@@ -446,12 +520,15 @@ static Class rulerViewClass;
     self.needsLayout = YES;
 }
 - (void)setBorderType:(NSBorderType)t {
+    if (_borderType == t) return;
     _borderType = t;
+    [self setNeedsDisplay:YES];
     [self tile];
 }
-- (void)setFrame:(NSRect)f {
-    [super setFrame:f];
-    [self tile];
+- (void)setFrameSize:(NSSize)size {
+    BOOL resized = !NSEqualSizes(self.frame.size, size);
+    [super setFrameSize:size];
+    if (resized) [self tile];
 }
 - (void)layout {
     [super layout];
@@ -549,6 +626,13 @@ static Class rulerViewClass;
         if (!NSEqualSizes(_contentView.frame.size, frame.size))
             documentView.needsLayout = YES;
         _contentView.frame = frame;
+        if ([documentView isKindOfClass:NSTableView.class] &&
+            [(NSTableView *)documentView columnAutoresizingStyle] != NSTableViewNoColumnAutoresizing &&
+            NSWidth(_contentView.bounds) > NSWidth(documentView.frame)) {
+            // A table initially built at its default column width still fills
+            // a larger viewport when installed as the scroll document.
+            [documentView setFrameSize:NSMakeSize(NSWidth(_contentView.bounds), NSHeight(documentView.frame))];
+        }
         if (horizontal)
             horizontal.frame = NSMakeRect(frame.origin.x,rulerArea.origin.y,frame.size.width,horizontalThickness);
         if (vertical)
@@ -561,7 +645,6 @@ static Class rulerViewClass;
                 NSMakeRect(frame.origin.x, self.isFlipped ? NSMaxY(b) - thick : NSMinY(b),
                            frame.size.width, thick);
         [_contentView scrollToPoint:_contentView.bounds.origin];
-        [self setNeedsDisplay:YES];
     } @finally {
         _tiling = NO;
     }

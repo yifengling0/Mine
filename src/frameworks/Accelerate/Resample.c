@@ -210,40 +210,59 @@ vImage_Error vImageScale_PlanarF(const vImage_Buffer *s,const vImage_Buffer *d,v
 vImage_Error vImageScale_Planar16U(const vImage_Buffer *s,const vImage_Buffer *d,void *temp,vImage_Flags flags)
 { return scale(s,d,temp,flags,1,2); }
 
-vImage_Error vImageConvert_ChunkyToPlanar8(const void *channels[],const vImage_Buffer *planes[],
-    unsigned count,size_t stride,vImagePixelCount width,vImagePixelCount height,size_t rowBytes,vImage_Flags flags)
+static vImage_Error convertChannels(const void *const *inputs, void *const *outputs,
+    const vImage_Buffer *planes[], unsigned count, size_t stride, vImagePixelCount width,
+    vImagePixelCount height, size_t rowBytes, size_t element, vImage_Flags flags)
 {
     if (flags & ~kvImageDoNotTile) return kvImageUnknownFlagsBit;
-    if (!channels || !planes) return kvImageNullPointerArgument;
-    if (!width || !height || !count || !stride) return kvImageInvalidParameter;
-    if (width-1>(SIZE_MAX-1)/stride) return kvImageInvalidRowBytes;
-    size_t activeBytes=(width-1)*stride+1;
+    if ((!inputs && !outputs) || !planes) return kvImageNullPointerArgument;
+    if (!width || !height || !count || stride < element) return kvImageInvalidParameter;
+    if (width-1>(SIZE_MAX-element)/stride) return kvImageInvalidRowBytes;
+    size_t activeBytes=(width-1)*stride+element;
     if (rowBytes<activeBytes || height-1>(SIZE_MAX-activeBytes)/rowBytes) return kvImageInvalidRowBytes;
-    size_t sourceBytes=(height-1)*rowBytes+activeBytes;
+    size_t packedBytes=(height-1)*rowBytes+activeBytes;
     for (unsigned channel=0;channel<count;++channel) {
-        if (!channels[channel] || !planes[channel] || !planes[channel]->data) return kvImageNullPointerArgument;
+        if (!(inputs ? inputs[channel] : outputs[channel]) || !planes[channel] || !planes[channel]->data)
+            return kvImageNullPointerArgument;
         if (planes[channel]->width!=width || planes[channel]->height!=height) return kvImageBufferSizeMismatch;
     }
     for (unsigned channel=0;channel<count;++channel) {
-        size_t destinationBytes;
-        vImage_Error status=bufferExtent(planes[channel],1,&destinationBytes);
+        size_t planeBytes;
+        vImage_Error status=bufferExtent(planes[channel],element,&planeBytes);
         if (status) return status;
-        for (unsigned sourceChannel=0;sourceChannel<count;++sourceChannel) {
-            vImage_Buffer source={(void *)channels[sourceChannel],height,width,rowBytes};
-            if (overlap(&source,sourceBytes,planes[channel],destinationBytes))
+        for (unsigned other=0;other<count;++other) {
+            vImage_Buffer packed={inputs ? (void *)inputs[other] : outputs[other],height,width,rowBytes};
+            if (overlap(&packed,packedBytes,planes[channel],planeBytes))
                 return kvImageOutOfPlaceOperationRequired;
         }
     }
     for (unsigned channel=0;channel<count;++channel) {
         for (size_t y=0;y<height;++y) {
-            const Pixel_8 *source=(const Pixel_8 *)channels[channel]+y*rowBytes;
-            Pixel_8 *dest=(Pixel_8 *)planes[channel]->data+y*planes[channel]->rowBytes;
-            if (stride==1) memcpy(dest,source,width);
-            else for (size_t x=0;x<width;++x) dest[x]=source[x*stride];
+            Pixel_8 *plane=(Pixel_8 *)planes[channel]->data+y*planes[channel]->rowBytes;
+            const Pixel_8 *src=inputs ? (const Pixel_8 *)inputs[channel]+y*rowBytes : plane;
+            Pixel_8 *dst=inputs ? plane : (Pixel_8 *)outputs[channel]+y*rowBytes;
+            if (stride==element) memcpy(dst,src,width*element);
+            else {
+                const size_t srcStep=inputs ? stride : element, dstStep=inputs ? element : stride;
+                for (size_t x=0;x<width;++x) memcpy(dst+x*dstStep,src+x*srcStep,element);
+            }
         }
     }
     return kvImageNoError;
 }
+
+vImage_Error vImageConvert_ChunkyToPlanar8(const void *channels[],const vImage_Buffer *planes[],
+    unsigned count,size_t stride,vImagePixelCount width,vImagePixelCount height,size_t rowBytes,vImage_Flags flags)
+{ return convertChannels(channels,NULL,planes,count,stride,width,height,rowBytes,1,flags); }
+vImage_Error vImageConvert_PlanarToChunky8(const vImage_Buffer *planes[],void *channels[],
+    unsigned count,size_t stride,vImagePixelCount width,vImagePixelCount height,size_t rowBytes,vImage_Flags flags)
+{ return convertChannels(NULL,channels,planes,count,stride,width,height,rowBytes,1,flags); }
+vImage_Error vImageConvert_ChunkyToPlanarF(const void *channels[],const vImage_Buffer *planes[],
+    unsigned count,size_t stride,vImagePixelCount width,vImagePixelCount height,size_t rowBytes,vImage_Flags flags)
+{ return convertChannels(channels,NULL,planes,count,stride,width,height,rowBytes,sizeof(Pixel_F),flags); }
+vImage_Error vImageConvert_PlanarToChunkyF(const vImage_Buffer *planes[],void *channels[],
+    unsigned count,size_t stride,vImagePixelCount width,vImagePixelCount height,size_t rowBytes,vImage_Flags flags)
+{ return convertChannels(NULL,channels,planes,count,stride,width,height,rowBytes,sizeof(Pixel_F),flags); }
 
 static const vImage_Flags convolutionEdges=kvImageCopyInPlace|kvImageBackgroundColorFill|
     kvImageEdgeExtend|kvImageTruncateKernel;

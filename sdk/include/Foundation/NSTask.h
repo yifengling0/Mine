@@ -17,6 +17,7 @@ FOUNDATION_EXPORT NSNotificationName const NSTaskDidTerminateNotification;
 @property(copy) NSDictionary<NSString *, NSString *> *environment;
 @property(retain) id standardInput, standardOutput, standardError;
 @property(copy) void (^terminationHandler)(NSTask *);
+@property NSQualityOfService qualityOfService;
 @property(readonly, getter=isRunning) BOOL running;
 @property(readonly) int processIdentifier, terminationStatus;
 @property(readonly) NSTaskTerminationReason terminationReason;
@@ -25,4 +26,6 @@ FOUNDATION_EXPORT NSNotificationName const NSTaskDidTerminateNotification;
 - (void)waitUntilExit;
 - (void)terminate;
 - (void)interrupt;
+- (BOOL)suspend;
+- (BOOL)resume;
 @end

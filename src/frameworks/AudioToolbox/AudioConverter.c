@@ -37,6 +37,17 @@ OSStatus AudioConverterNew(const AudioStreamBasicDescription *input,
     *out = c;
     return 0;
 }
+OSStatus AudioConverterNewSpecific(const AudioStreamBasicDescription *input,
+                                   const AudioStreamBasicDescription *output,
+                                   UInt32 count, const AudioClassDescription *codecs,
+                                   AudioConverterRef *out) {
+    if (count && !codecs) {
+        if (out) *out = NULL;
+        return -50;
+    }
+    // The linear PCM path uses the built-in converter and has no codec component to select.
+    return AudioConverterNew(input, output, out);
+}
 OSStatus AudioConverterDispose(AudioConverterRef c) {
     if (!c)
         return -50;
@@ -192,4 +203,20 @@ OSStatus AudioConverterConvertComplexBuffer(AudioConverterRef c, UInt32 frames,
                         readSample(src + i * (c->input.mBitsPerChannel / 8), &c->input));
     out->mBuffers[0].mDataByteSize = frames * outStride;
     return 0;
+}
+
+OSStatus AudioConverterConvertBuffer(AudioConverterRef converter, UInt32 inputSize,
+                                     const void *input, UInt32 *outputSize, void *output) {
+    if (!converter || !outputSize) return -50;
+    UInt32 stride = converter->input.mBytesPerFrame;
+    if (inputSize % stride) return kAudioConverterErr_InvalidInputSize;
+    if (!inputSize) {
+        *outputSize = 0;
+        return 0;
+    }
+    AudioBufferList in = {1, {{converter->input.mChannelsPerFrame, inputSize, (void *)input}}};
+    AudioBufferList out = {1, {{converter->output.mChannelsPerFrame, *outputSize, output}}};
+    OSStatus result = AudioConverterConvertComplexBuffer(converter, inputSize / stride, &in, &out);
+    if (!result) *outputSize = out.mBuffers[0].mDataByteSize;
+    return result;
 }

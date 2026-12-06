@@ -39,11 +39,12 @@
     MineCFMachContext *context;
     __weak MineCFMachPortSource *current;
     dispatch_source_t receive, death;
+    dispatch_queue_t callbackQueue;
 }
 - (void)invalidate;
 - (void)startReceive;
 - (void)stopReceive;
-- (void)deliver:(MineCFMachPortSource *)registration;
+- (void)deliver:(MineCFMachPortSource *)registration generation:(NSUInteger)generation;
 @end
 
 static NSMapTable *ports;
@@ -78,6 +79,7 @@ static void releaseRights(mach_port_t port) {
 - (void)dealloc {
     releaseWatch(receive, receiveSuspended);
     releaseWatch(death, NO);
+    if (callbackQueue) dispatch_release(callbackQueue);
     if (ownsRights) releaseRights(name);
     [context release];
     [super dealloc];
@@ -102,6 +104,8 @@ static void releaseRights(mach_port_t port) {
                 releaseWatch(receive, receiveSuspended);
                 releaseWatch(death, NO);
                 receive = death = NULL;
+                if (callbackQueue) dispatch_release(callbackQueue);
+                callbackQueue = NULL;
                 receiveSuspended = NO;
                 dropRights = ownsRights;
                 ownsRights = NO;
@@ -124,14 +128,18 @@ static void releaseRights(mach_port_t port) {
 }
 - (void)startReceive {
     if (!active || receive || !callback) return;
-    receive = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, name, 0, portWatchQueue());
+    dispatch_queue_t queue = callbackQueue ?: portWatchQueue();
+    receive = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, name, 0, queue);
     if (!receive) return;
     const NSUInteger generation = ++sourceGeneration;
+    const BOOL direct = callbackQueue != NULL;
     __weak MineCFMachPort *weakPort = self;
     dispatch_source_set_event_handler(receive, ^{
         MineCFMachPort *port = [weakPort retain];
         if (!port) return;
-        @synchronized (port) {
+        if (direct) {
+            @autoreleasepool { [port deliver:nil generation:generation]; }
+        } else @synchronized (port) {
             MineCFMachPortSource *registration = port->current;
             if (port->active && port->receive && port->sourceGeneration == generation &&
                 !port->receiveSuspended && registration) {
@@ -150,11 +158,12 @@ static void releaseRights(mach_port_t port) {
     receive = NULL;
     receiveSuspended = NO;
 }
-- (void)deliver:(MineCFMachPortSource *)registration {
+- (void)deliver:(MineCFMachPortSource *)registration generation:(NSUInteger)generation {
     MineCFMachContext *saved = nil;
     CFMachPortCallBack call = NULL;
     @synchronized (self) {
-        if (active && current == registration) {
+        if (active && (registration ? current == registration :
+                       callbackQueue && sourceGeneration == generation)) {
             saved = [context retain];
             call = callback;
         }
@@ -190,7 +199,7 @@ static void releaseRights(mach_port_t port) {
         if (message != &initial.align) free(message);
         [saved release];
         @synchronized (self) {
-            if (active && current == registration && receiveSuspended) {
+            if (registration && active && current == registration && receiveSuspended) {
                 receiveSuspended = NO;
                 dispatch_resume(receive);
             }
@@ -251,7 +260,7 @@ static void cancelled(void *info, CFRunLoopRef runLoop, CFStringRef mode) {
 }
 static void perform(void *info) {
     MineCFMachPortSource *registration = info;
-    [registration->owner deliver:registration];
+    [registration->owner deliver:registration generation:0];
 }
 
 static CFMachPortRef createPort(CFAllocatorRef allocator, mach_port_t name, BOOL owns,
@@ -392,7 +401,7 @@ CFRunLoopSourceRef CFMachPortCreateRunLoopSource(CFAllocatorRef allocator, CFMac
     if (!port || !mineCFSystemAllocator(allocator)) return NULL;
     @synchronized (port) {
         mach_port_type_t rights;
-        if (!port->active || !checkPort(port->name, &rights) || !(rights & MACH_PORT_TYPE_RECEIVE))
+        if (!port->active || port->callbackQueue || !checkPort(port->name, &rights) || !(rights & MACH_PORT_TYPE_RECEIVE))
             return NULL;
         MineCFMachPortSource *old = port->current;
         CFRunLoopSourceRef source = old ? (CFRunLoopSourceRef)[old->source retain] : NULL;
@@ -412,5 +421,26 @@ CFRunLoopSourceRef CFMachPortCreateRunLoopSource(CFAllocatorRef allocator, CFMac
         }
         [registration release];
         return source;
+    }
+}
+
+__attribute__((visibility("hidden"))) void mineCFMachPortSetDispatchQueue(CFMachPortRef value, dispatch_queue_t queue) {
+    MineCFMachPort *port = checked(value);
+    if (!port) return;
+    CFRunLoopSourceRef source = NULL;
+    @synchronized (port) {
+        if (!port->active || port->callbackQueue == queue) return;
+        [port stopReceive];
+        MineCFMachPortSource *registration = port->current;
+        if (registration) source = (CFRunLoopSourceRef)[registration->source retain];
+        port->current = nil;
+        if (queue) dispatch_retain(queue);
+        if (port->callbackQueue) dispatch_release(port->callbackQueue);
+        port->callbackQueue = queue;
+        if (queue) [port startReceive];
+    }
+    if (source) {
+        CFRunLoopSourceInvalidate(source);
+        CFRelease(source);
     }
 }

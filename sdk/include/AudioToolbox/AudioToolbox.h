@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <AudioUnit/AudioUnit.h>
 #include <AudioToolbox/AudioFile.h>
+#include <AudioToolbox/AudioHardwareService.h>
 #include <AudioToolbox/MusicPlayer.h>
 #include <AudioToolbox/AudioUnitUtilities.h>
 #include <CoreAudio/CoreAudioTypes.h>
@@ -13,6 +14,11 @@
 typedef struct MineAUGraph *AUGraph;
 typedef SInt32 AUNode;
 typedef struct MineAudioConverter *AudioConverterRef;
+typedef struct AudioClassDescription {
+    UInt32 mType;
+    UInt32 mSubType;
+    UInt32 mManufacturer;
+} AudioClassDescription;
 typedef struct MineExtAudioFile *ExtAudioFileRef;
 typedef struct MineAudioQueue *AudioQueueRef;
 typedef struct AudioQueueBuffer {
@@ -67,6 +73,8 @@ extern "C" {
 OSStatus AudioFormatGetPropertyInfo(AudioFormatPropertyID,UInt32,const void *,UInt32 *);
 OSStatus AudioFormatGetProperty(AudioFormatPropertyID,UInt32,const void *,UInt32 *,void *);
 OSStatus AudioConverterNew(const AudioStreamBasicDescription *,const AudioStreamBasicDescription *,AudioConverterRef *);
+OSStatus AudioConverterNewSpecific(const AudioStreamBasicDescription *, const AudioStreamBasicDescription *,
+                                   UInt32, const AudioClassDescription *, AudioConverterRef *);
 OSStatus AudioConverterDispose(AudioConverterRef);
 OSStatus AudioConverterReset(AudioConverterRef);
 OSStatus AudioConverterGetPropertyInfo(AudioConverterRef,AudioConverterPropertyID,UInt32 *,Boolean *);
@@ -74,6 +82,8 @@ OSStatus AudioConverterGetProperty(AudioConverterRef,AudioConverterPropertyID,UI
 OSStatus AudioConverterSetProperty(AudioConverterRef,AudioConverterPropertyID,UInt32,const void *);
 OSStatus AudioConverterFillComplexBuffer(AudioConverterRef,AudioConverterComplexInputDataProc,void *,UInt32 *,AudioBufferList *,AudioStreamPacketDescription *);
 OSStatus AudioConverterConvertComplexBuffer(AudioConverterRef,UInt32,const AudioBufferList *,AudioBufferList *);
+OSStatus AudioConverterConvertBuffer(AudioConverterRef, UInt32 inputSize, const void *input,
+                                    UInt32 *outputSize, void *output);
 OSStatus ExtAudioFileOpenURL(CFURLRef,ExtAudioFileRef *);
 OSStatus ExtAudioFileCreateWithURL(CFURLRef,AudioFileTypeID,const AudioStreamBasicDescription *,const AudioChannelLayout *,UInt32,ExtAudioFileRef *);
 OSStatus ExtAudioFileDispose(ExtAudioFileRef);
@@ -82,6 +92,7 @@ OSStatus ExtAudioFileSetProperty(ExtAudioFileRef,ExtAudioFilePropertyID,UInt32,c
 OSStatus ExtAudioFileRead(ExtAudioFileRef,UInt32 *,AudioBufferList *);
 OSStatus ExtAudioFileWrite(ExtAudioFileRef,UInt32,const AudioBufferList *);
 OSStatus ExtAudioFileSeek(ExtAudioFileRef,int64_t);
+OSStatus ExtAudioFileTell(ExtAudioFileRef,int64_t *);
 OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *, AudioQueueOutputCallback, void *, CFRunLoopRef,
                              CFStringRef, UInt32, AudioQueueRef *);
 OSStatus AudioQueueDispose(AudioQueueRef, Boolean);

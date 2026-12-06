@@ -8,6 +8,8 @@
 + (NSScreen *)deepestScreen;
 @property(readonly) NSRect frame, visibleFrame;
 @property(readonly) CGFloat backingScaleFactor;
+- (NSRect)convertRectToBacking:(NSRect)rect;
+- (NSRect)convertRectFromBacking:(NSRect)rect;
 @property(readonly) NSInteger maximumFramesPerSecond;
 @property(readonly) NSWindowDepth depth;
 @property(readonly) const NSWindowDepth *supportedWindowDepths;

@@ -134,3 +134,31 @@ extension NSDictionary {
     self.init(objects: objects, forKeys: keys, count: objects.count)
   }
 }
+
+@available(macOS 10.10, iOS 8.0, watchOS 2.0, tvOS 9.0, *)
+extension NSDictionary: Sequence {
+  public typealias Element = (key: Any, value: Any)
+
+  @_objcRuntimeName(_TtCE10FoundationCSo12NSDictionary9_Iterator)
+  public final class Iterator: IteratorProtocol {
+    public typealias Element = NSDictionary.Element
+
+    private let dictionary: NSDictionary
+    private let keys: NSEnumerator?
+
+    fileprivate init(_ source: NSDictionary) {
+      dictionary = source.copy() as! NSDictionary
+      keys = dictionary.keyEnumerator()
+    }
+
+    public func next() -> Element? {
+      guard let key = keys?.nextObject() else { return nil }
+      guard let value = dictionary.object(forKey: key) else { return nil }
+      return (key: key, value: value)
+    }
+  }
+
+  public func makeIterator() -> Iterator { Iterator(self) }
+
+  @_alwaysEmitIntoClient @nonobjc public var underestimatedCount: Int { count }
+}

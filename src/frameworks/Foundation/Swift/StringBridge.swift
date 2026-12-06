@@ -28,6 +28,12 @@ extension String: _ObjectiveCBridgeable {
     }
 }
 
+extension Substring {
+    public func _bridgeToObjectiveC() -> NSString {
+        String(self)._bridgeToObjectiveC()
+    }
+}
+
 extension String {
     /// Bridges an Objective-C string through the same storage-adopting path the
     /// bridging protocol uses. This spelling is what Objective-C-acquired
@@ -47,6 +53,7 @@ public func NSLog(_ format: String, _ args: CVarArg...) {
 
 extension String {
     public typealias CompareOptions = NSStringCompareOptions
+    public typealias EnumerationOptions = NSStringEnumerationOptions
 
     public init(format: __shared String, _ args: CVarArg...) {
         self = withVaList(args) { arguments in
@@ -78,6 +85,30 @@ extension String {
 
     public init(contentsOfFile path: __shared String, encoding: Encoding) throws {
         let string = try NSString(contentsOfFile: path, encoding: encoding.rawValue)
+        self = String._unconditionallyBridgeFromObjectiveC(string)
+    }
+
+    public init(contentsOf url: __shared URL) throws {
+        var used = Encoding.utf8
+        try self.init(contentsOf: url, usedEncoding: &used)
+    }
+
+    public init(contentsOfFile path: __shared String) throws {
+        var used = Encoding.utf8
+        try self.init(contentsOfFile: path, usedEncoding: &used)
+    }
+
+    public init(contentsOf url: __shared URL, usedEncoding: inout Encoding) throws {
+        var rawValue = usedEncoding.rawValue
+        let string = try NSString(contentsOf: url._bridgeToObjectiveC(), usedEncoding: &rawValue)
+        usedEncoding = Encoding(rawValue: rawValue)
+        self = String._unconditionallyBridgeFromObjectiveC(string)
+    }
+
+    public init(contentsOfFile path: __shared String, usedEncoding: inout Encoding) throws {
+        var rawValue = usedEncoding.rawValue
+        let string = try NSString(contentsOfFile: path, usedEncoding: &rawValue)
+        usedEncoding = Encoding(rawValue: rawValue)
         self = String._unconditionallyBridgeFromObjectiveC(string)
     }
 }
@@ -116,6 +147,15 @@ extension StringProtocol {
     public var capitalized: String {
         String(self)._bridgeToObjectiveC().capitalized
     }
+    public var localizedUppercase: String {
+        String(self)._bridgeToObjectiveC().localizedUppercase
+    }
+    public var localizedLowercase: String {
+        String(self)._bridgeToObjectiveC().localizedLowercase
+    }
+    public var localizedCapitalized: String {
+        String(self)._bridgeToObjectiveC().localizedCapitalized
+    }
 
     public func caseInsensitiveCompare<T: StringProtocol>(_ other: T) -> ComparisonResult {
         String(self)._bridgeToObjectiveC().caseInsensitiveCompare(String(other))
@@ -123,6 +163,91 @@ extension StringProtocol {
 
     public func localizedStandardCompare<T: StringProtocol>(_ other: T) -> ComparisonResult {
         String(self)._bridgeToObjectiveC().localizedStandardCompare(String(other))
+    }
+
+    public func localizedCompare<T: StringProtocol>(_ other: T) -> ComparisonResult {
+        String(self)._bridgeToObjectiveC().localizedCompare(String(other))
+    }
+
+    public func localizedCaseInsensitiveCompare<T: StringProtocol>(_ other: T) -> ComparisonResult {
+        String(self)._bridgeToObjectiveC().localizedCaseInsensitiveCompare(String(other))
+    }
+
+    public var precomposedStringWithCanonicalMapping: String {
+        String(self)._bridgeToObjectiveC().precomposedStringWithCanonicalMapping
+    }
+    public var decomposedStringWithCanonicalMapping: String {
+        String(self)._bridgeToObjectiveC().decomposedStringWithCanonicalMapping
+    }
+    public var precomposedStringWithCompatibilityMapping: String {
+        String(self)._bridgeToObjectiveC().precomposedStringWithCompatibilityMapping
+    }
+    public var decomposedStringWithCompatibilityMapping: String {
+        String(self)._bridgeToObjectiveC().decomposedStringWithCompatibilityMapping
+    }
+
+    public func applyingTransform(_ transform: StringTransform, reverse: Bool) -> String? {
+        String(self)._bridgeToObjectiveC().applyingTransform(transform, reverse: cocoaTextBool(reverse))
+    }
+
+    public func folding(options: String.CompareOptions = [], locale: Locale?) -> String {
+        String(self)._bridgeToObjectiveC().folding(options: options, locale: locale?._bridgeToObjectiveC())
+    }
+
+    public func padding<T: StringProtocol>(toLength newLength: Int, withPad padString: T,
+                                           startingAt padIndex: Int) -> String {
+        String(self)._bridgeToObjectiveC().padding(toLength: newLength, with: String(padString),
+                                                   startingAt: padIndex)
+    }
+
+    public func enumerateLines(invoking body: @escaping (String, inout Bool) -> Void) {
+        String(self)._bridgeToObjectiveC().enumerateLines { line, stop in
+            var shouldStop = false
+            body(line ?? "", &shouldStop)
+            stop?.pointee = cocoaTextBool(shouldStop)
+        }
+    }
+
+    public func enumerateSubstrings<R: RangeExpression>(in range: R, options: String.EnumerationOptions = [],
+        _ body: @escaping (String?, Range<Index>, Range<Index>, inout Bool) -> Void) where R.Bound == Index {
+        let selection = NSRange(range, in: self)
+        let units = utf16
+        var offset = selection.location
+        var anchor = units.index(units.startIndex, offsetBy: offset)
+        // Enumeration ranges are ordered and usually share boundaries.
+        // Advance from the previous boundary to avoid rescanning the text.
+        func index(at next: Int) -> Index {
+            anchor = units.index(anchor, offsetBy: next - offset)
+            offset = next
+            return anchor
+        }
+        String(self)._bridgeToObjectiveC().enumerateSubstrings(in: selection, options: options) {
+            text, substring, enclosing, stop in
+            let textRange = index(at: substring.location)..<index(at: NSMaxRange(substring))
+            let enclosingRange = index(at: enclosing.location)..<index(at: NSMaxRange(enclosing))
+            var shouldStop = false
+            body(text, textRange, enclosingRange, &shouldStop)
+            stop?.pointee = cocoaTextBool(shouldStop)
+        }
+    }
+
+    public func getLineStart(_ start: UnsafeMutablePointer<Index>, end: UnsafeMutablePointer<Index>,
+                             contentsEnd: UnsafeMutablePointer<Index>, for range: some RangeExpression<Index>) {
+        var first = 0, last = 0, content = 0
+        String(self)._bridgeToObjectiveC().getLineStart(&first, end: &last, contentsEnd: &content,
+                                                        for: NSRange(range, in: self))
+        let units = utf16
+        let firstIndex = units.index(units.startIndex, offsetBy: first)
+        start.pointee = firstIndex
+        contentsEnd.pointee = units.index(firstIndex, offsetBy: content - first)
+        end.pointee = units.index(firstIndex, offsetBy: last - first)
+    }
+
+    public func lineRange(for range: some RangeExpression<Index>) -> Range<Index> {
+        let result = String(self)._bridgeToObjectiveC().lineRange(for: NSRange(range, in: self))
+        let units = utf16
+        let first = units.index(units.startIndex, offsetBy: result.location)
+        return first..<units.index(first, offsetBy: result.length)
     }
 
     public func compare<T: StringProtocol>(_ other: T, options: NSStringCompareOptions = [],
@@ -211,6 +336,12 @@ extension StringProtocol {
         return Range(found, in: s)
     }
 }
+
+public typealias StringTransform = NSStringTransform
+
+private func cocoaTextBool(_ value: Bool) -> Bool { value }
+private func cocoaTextBool(_ value: Bool) -> Int8 { value ? 1 : 0 }
+private func cocoaTextBool(_ value: Bool) -> ObjCBool { ObjCBool(value) }
 
 extension AnyHashable {
     public func _bridgeToObjectiveC() -> NSObject {

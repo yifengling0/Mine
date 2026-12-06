@@ -176,5 +176,8 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(NSError *error))completionHandler;
 - (void)removeDeliveredNotificationsWithIdentifiers:(NSArray<NSString *> *)identifiers;
 - (void)removeAllDeliveredNotifications;
+- (void)getPendingNotificationRequestsWithCompletionHandler:(void (^)(NSArray<UNNotificationRequest *> *requests))completionHandler;
+- (void)removePendingNotificationRequestsWithIdentifiers:(NSArray<NSString *> *)identifiers;
+- (void)removeAllPendingNotificationRequests;
 - (void)getDeliveredNotificationsWithCompletionHandler:(void (^)(NSArray<UNNotification *> *notifications))completionHandler;
 @end

@@ -97,6 +97,10 @@ int main(void) {
     mach_port_urefs_t refs = 0;
     mach_port_type_t type = 0;
     mach_port_t boot = 0, inbox = 0;
+    if (thread_terminate(self) != KERN_DENIED ||
+        thread_terminate(MACH_PORT_NULL) != MACH_SEND_INVALID_DEST ||
+        thread_terminate(mach_task_self()) != MACH_SEND_INVALID_DEST)
+        return 39;
     if (task_get_bootstrap_port(mach_task_self(), &boot) || !boot || boot != bootstrap_port ||
         mach_port_get_refs(mach_task_self(), boot, MACH_PORT_RIGHT_SEND, &refs) || refs != 2 ||
         mach_port_deallocate(mach_task_self(), boot) ||

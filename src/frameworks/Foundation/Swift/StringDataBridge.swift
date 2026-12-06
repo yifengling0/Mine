@@ -33,6 +33,25 @@ extension String {
     self = String._unconditionallyBridgeFromObjectiveC(s)
   }
 
+  public init?<S: Sequence>(bytes: __shared S, encoding: Encoding) where S.Element == UInt8 {
+    self.init(data: Data(bytes), encoding: encoding)
+  }
+
+  public init(utf16CodeUnits: UnsafePointer<UInt16>, count: Int) {
+    self.init(decoding: UnsafeBufferPointer(start: utf16CodeUnits, count: count), as: UTF16.self)
+  }
+
+}
+extension StringProtocol {
+  public func canBeConverted(to encoding: String.Encoding) -> Bool {
+    String(self).data(using: encoding) != nil
+  }
+  public func lengthOfBytes(using encoding: String.Encoding) -> Int {
+    String(self)._bridgeToObjectiveC().lengthOfBytes(usingEncoding: encoding.rawValue)
+  }
+  public func maximumLengthOfBytes(using encoding: String.Encoding) -> Int {
+    String(self)._bridgeToObjectiveC().maximumLengthOfBytes(usingEncoding: encoding.rawValue)
+  }
 }
 extension StringProtocol where Index == String.Index {
   public func data(

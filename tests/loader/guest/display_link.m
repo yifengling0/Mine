@@ -121,6 +121,8 @@ int main(int argc, char **argv) {
               CGColorGetComponents(gray)[1] == .75);
         CGColorRelease(gray);
         CHECK(CVDisplayLinkCreateWithActiveCGDisplays(NULL) == kCVReturnInvalidArgument);
+        CHECK(CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(NULL, NULL, NULL) ==
+              kCVReturnInvalidArgument);
         CHECK(CVDisplayLinkGetNominalOutputVideoRefreshPeriod(NULL).flags == kCVIndefiniteTime.flags);
         CHECK(CVDisplayLinkGetActualOutputVideoRefreshPeriod(NULL) == 0);
         if (argc > 1) {
@@ -135,6 +137,18 @@ int main(int argc, char **argv) {
             free(ids);
             CVDisplayLinkRef link = NULL;
             CHECK(!CVDisplayLinkCreateWithActiveCGDisplays(&link));
+            const CGLPixelFormatAttribute attributes[] = {kCGLPFAOffScreen, kCGLPFAColorSize, 24, 0};
+            CGLPixelFormatObj format = NULL;
+            GLint screens = 0;
+            CGLContextObj context = NULL;
+            CHECK(!CGLChoosePixelFormat(attributes, &format, &screens) && format && screens > 0);
+            CHECK(!CGLCreateContext(format, NULL, &context) && context);
+            CHECK(CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(link, context, NULL) ==
+                  kCVReturnInvalidArgument);
+            CHECK(!CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(link, context, format));
+            CHECK(CVDisplayLinkGetCurrentCGDisplay(link));
+            CGLReleaseContext(context);
+            CGLReleasePixelFormat(format);
             CHECK(CVDisplayLinkGetActualOutputVideoRefreshPeriod(link) == 0);
             CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
             CVTimeStamp current = {0};

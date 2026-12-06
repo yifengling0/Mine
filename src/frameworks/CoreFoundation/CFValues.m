@@ -531,7 +531,7 @@ Boolean CFWriteStreamOpen(CFWriteStreamRef reference) {
     NSOutputStream *stream=(NSOutputStream *)reference;
     if (!stream || stream.streamStatus != NSStreamStatusNotOpen) return 0;
     [stream open];
-    return stream.streamStatus == NSStreamStatusOpen;
+    return stream.streamStatus == NSStreamStatusOpen || stream.streamStatus == NSStreamStatusOpening;
 }
 void CFWriteStreamClose(CFWriteStreamRef stream) { [(NSOutputStream *)stream close]; }
 CFIndex CFWriteStreamWrite(CFWriteStreamRef stream,const UInt8 *bytes,CFIndex length) {
@@ -563,7 +563,7 @@ Boolean CFReadStreamOpen(CFReadStreamRef stream) {
         if (!input || input.streamStatus != NSStreamStatusNotOpen)
             return 0;
         [input open];
-        return input.streamStatus == NSStreamStatusOpen ||
+        return input.streamStatus == NSStreamStatusOpen || input.streamStatus == NSStreamStatusOpening ||
                input.streamStatus == NSStreamStatusAtEnd;
     }
 }
@@ -635,6 +635,12 @@ static NSString *escapedURLPath(CFURLRef url) {
     return path.length || parts.percentEncodedHost ? path : nil;
 }
 CFStringRef CFURLCopyPath(CFURLRef url) { return (CFStringRef)[escapedURLPath(url) copy]; }
+CFStringRef CFURLCopyFragment(CFURLRef url, CFStringRef charactersToLeaveEscaped) {
+    (void)charactersToLeaveEscaped;
+    if (!url) return NULL;
+    NSString *frag = [(NSURL *)url fragment];
+    return frag ? (CFStringRef)[frag copy] : NULL;
+}
 Boolean CFURLHasDirectoryPath(CFURLRef url) { return [(NSURL *)url hasDirectoryPath]; }
 CFStringRef CFURLCopyStrictPath(CFURLRef url, Boolean *isAbsolute) {
     NSString *path = escapedURLPath(url);
@@ -842,27 +848,14 @@ CFDataRef CFURLCreateBookmarkData(CFAllocatorRef allocator, CFURLRef url, CFURLB
 }
 CFDataRef CFURLCreateBookmarkDataFromFile(CFAllocatorRef allocator, CFURLRef fileURL, CFErrorRef *error) {
     if (error) *error = NULL;
-    NSURL *url = (NSURL *)fileURL;
-    const char *path = url.filePathURL.fileSystemRepresentation;
-    if (!mineCFSystemAllocator(allocator) || !path) {
-        fileURLError(error,url,EINVAL);
+    if (!mineCFSystemAllocator(allocator)) {
+        fileURLError(error,(NSURL *)fileURL,EINVAL);
         return NULL;
     }
     NSError *failure = nil;
-    NSData *stored = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:&failure];
-    if (!stored) {
-        if (error) *error = (CFErrorRef)[failure retain];
-        return NULL;
-    }
-    if ([NSURL mineIsFileBookmarkData:stored])
-        return (CFDataRef)[stored retain];
-    // Previous Mine alias files could store an absolute POSIX path directly.
-    if (stored.length && ((const char *)stored.bytes)[0] == '/' && mine_file_is_alias(path) > 0) {
-        NSString *target = [[[NSString alloc] initWithData:stored encoding:NSUTF8StringEncoding] autorelease];
-        if (target.fileSystemRepresentation) return (CFDataRef)[stored retain];
-    }
-    fileURLError(error,url,EFTYPE);
-    return NULL;
+    NSData *stored = [NSURL bookmarkDataWithContentsOfURL:(NSURL *)fileURL error:&failure];
+    if (error) *error = (CFErrorRef)[failure retain];
+    return (CFDataRef)[stored retain];
 }
 
 Boolean CFURLWriteBookmarkDataToFile(CFDataRef bookmark,CFURLRef fileURL,
@@ -1081,6 +1074,9 @@ CFDictionaryRef CFBundleCopyInfoDictionaryForURL(CFURLRef url) {
     NSDictionary *info = bundle.infoDictionary;
     return info ? (CFDictionaryRef)[info copy] : NULL;
 }
+CFDictionaryRef CFBundleCopyInfoDictionaryInDirectory(CFURLRef url) {
+    return CFBundleCopyInfoDictionaryForURL(url);
+}
 Boolean CFBundleGetPackageInfoInDirectory(CFURLRef url, uint32_t *type, uint32_t *creator) {
     if (type) *type = 0;
     if (creator) *creator = 0;
@@ -1089,6 +1085,11 @@ Boolean CFBundleGetPackageInfoInDirectory(CFURLRef url, uint32_t *type, uint32_t
 CFStringRef CFBundleCopyLocalizedString(CFBundleRef bundle, CFStringRef key, CFStringRef value, CFStringRef table) {
     return (CFStringRef)[[(NSBundle *)bundle localizedStringForKey:(NSString *)key value:(NSString *)value
                                                              table:(NSString *)table] copy];
+}
+CFStringRef CFBundleCopyLocalizedStringForLocalizations(CFBundleRef bundle, CFStringRef key, CFStringRef value,
+                                                       CFStringRef table, CFArrayRef localizations) {
+    return (CFStringRef)[[(NSBundle *)bundle localizedStringForKey:(NSString *)key value:(NSString *)value
+        table:(NSString *)table localizations:(NSArray *)localizations] copy];
 }
 CFArrayRef CFBundleCreateBundlesFromDirectory(CFAllocatorRef allocator, CFURLRef directory, CFStringRef bundleType) {
     if (!mineCFSystemAllocator(allocator) || ![(NSURL *)directory isFileURL]) return NULL;
@@ -1106,12 +1107,28 @@ CFArrayRef CFBundleCreateBundlesFromDirectory(CFAllocatorRef allocator, CFURLRef
 void *CFBundleGetFunctionPointerForName(CFBundleRef reference, CFStringRef name) {
     NSBundle *bundle = (NSBundle *)reference;
     const char *symbol = [(NSString *)name UTF8String];
-    if (!bundle || !symbol || !symbol[0] || ![bundle load]) return NULL;
+    BOOL trace = getenv("MINE_TRACE_BUNDLE_LOOKUP") != NULL;
+    if (!bundle || !symbol || !symbol[0]) {
+        if (trace) fprintf(stderr, "mine: bundle lookup %s has no bundle\n", symbol ?: "(empty)");
+        return NULL;
+    }
+    NSError *error = nil;
+    if (![bundle loadAndReturnError:trace ? &error : NULL]) {
+        if (trace) fprintf(stderr, "mine: bundle lookup %s %s load: %s\n", symbol,
+                           bundle.bundlePath.fileSystemRepresentation, error.localizedDescription.UTF8String);
+        return NULL;
+    }
     const char *path=bundle.executablePath.fileSystemRepresentation;
     void *image = bundle == NSBundle.mainBundle ? dlopen(NULL, RTLD_LAZY) :
                   path ? dlopen(path,RTLD_NOLOAD | RTLD_LAZY) : NULL;
-    if (!image) return NULL;
+    if (!image) {
+        if (trace) fprintf(stderr, "mine: bundle lookup %s image %s: %s\n", symbol,
+                           path ?: "(none)", dlerror() ?: "(unknown)");
+        return NULL;
+    }
     void *function=dlsym(image,symbol);
+    if (trace && !function) fprintf(stderr, "mine: bundle lookup %s symbol: %s\n",
+                                    symbol, dlerror() ?: "(unknown)");
     dlclose(image);
     return function;
 }
@@ -1181,3 +1198,18 @@ CFStringRef const kCFStreamSocketSecurityLevelNegotiatedSSL=CFSTR("kCFStreamSock
 CFStringRef const kCFStreamSocketSecurityLevelSSLv2=CFSTR("kCFStreamSocketSecurityLevelSSLv2");
 CFStringRef const kCFStreamSocketSecurityLevelSSLv3=CFSTR("kCFStreamSocketSecurityLevelSSLv3");
 CFStringRef const kCFStreamSocketSecurityLevelTLSv1=CFSTR("kCFStreamSocketSecurityLevelTLSv1");
+
+Boolean CFURLSetResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
+    if (error) *error = NULL;
+    if (!url || !key) {
+        if (error) *error = (CFErrorRef)[[NSError alloc] initWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil];
+        return false;
+    }
+    @autoreleasepool {
+        NSError *failure = nil;
+        BOOL ok = [(NSURL *)url setResourceValue:(id)value forKey:(NSString *)key error:&failure];
+        if (!ok && error)
+            *error = (CFErrorRef)[(failure ?: [NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil]) retain];
+        return ok;
+    }
+}

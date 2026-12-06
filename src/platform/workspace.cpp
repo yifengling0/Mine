@@ -15,6 +15,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -469,6 +470,9 @@ int volumes(mine_workspace_volume **out, size_t *count) {
 struct Monitor {
     GDBusConnection *bus=nullptr;
     guint subscription=0;
+    guint sessionSubscription=0;
+    std::atomic<int> observedSessionActive{-1};
+    std::optional<bool> sessionActive;
     std::atomic<unsigned> pending{0};
     GVolumeMonitor *volumes=g_volume_monitor_get();
     GUnixMountMonitor *unixMounts=g_unix_mount_monitor_get();
@@ -508,16 +512,60 @@ struct Monitor {
             } catch (const std::bad_alloc &) {}
         }),this);
         GError *error=nullptr;bus=g_bus_get_sync(G_BUS_TYPE_SYSTEM,nullptr,&error);g_clear_error(&error);
-        if (bus) subscription=g_dbus_connection_signal_subscribe(bus,"org.freedesktop.login1",
-            "org.freedesktop.login1.Manager",nullptr,"/org/freedesktop/login1",nullptr,
-            G_DBUS_SIGNAL_FLAGS_NONE,[](GDBusConnection *,const gchar *,const gchar *,const gchar *,
-                const gchar *name,GVariant *args,gpointer data) {
-                auto *m=static_cast<Monitor *>(data);gboolean entering=FALSE;
-                if(!g_variant_is_of_type(args,G_VARIANT_TYPE("(b)")))return;
-                g_variant_get(args,"(b)",&entering);
-                if(!strcmp(name,"PrepareForSleep"))m->pending|=entering ? MINE_WORKSPACE_SLEEP : MINE_WORKSPACE_WAKE;
-                if(!strcmp(name,"PrepareForShutdown") && entering)m->pending|=MINE_WORKSPACE_SHUTDOWN;
-            },this,nullptr);
+        if (bus) {
+            subscription=g_dbus_connection_signal_subscribe(bus,"org.freedesktop.login1",
+                "org.freedesktop.login1.Manager",nullptr,"/org/freedesktop/login1",nullptr,
+                G_DBUS_SIGNAL_FLAGS_NONE,[](GDBusConnection *,const gchar *,const gchar *,const gchar *,
+                    const gchar *name,GVariant *args,gpointer data) {
+                    auto *m=static_cast<Monitor *>(data);gboolean entering=FALSE;
+                    if(!g_variant_is_of_type(args,G_VARIANT_TYPE("(b)")))return;
+                    g_variant_get(args,"(b)",&entering);
+                    if(!strcmp(name,"PrepareForSleep"))m->pending|=entering ? MINE_WORKSPACE_SLEEP : MINE_WORKSPACE_WAKE;
+                    if(!strcmp(name,"PrepareForShutdown") && entering)m->pending|=MINE_WORKSPACE_SHUTDOWN;
+                },this,nullptr);
+            watchSession();
+        }
+    }
+    void watchSession() {
+        constexpr const char *login = "org.freedesktop.login1";
+        g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
+            bus, login, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+            "GetSessionByPID", g_variant_new("(u)", static_cast<guint32>(getpid())),
+            G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, nullptr, nullptr);
+        if (!reply) return;
+        const gchar *path = nullptr;
+        g_variant_get(reply, "(&o)", &path);
+        constexpr const char *properties = "org.freedesktop.DBus.Properties";
+        constexpr const char *sessionInterface = "org.freedesktop.login1.Session";
+        sessionSubscription = g_dbus_connection_signal_subscribe(bus, login, properties, "PropertiesChanged",
+            path, sessionInterface, G_DBUS_SIGNAL_FLAGS_NONE,
+            [](GDBusConnection *, const gchar *, const gchar *, const gchar *, const gchar *, GVariant *args, gpointer data) {
+                if (!g_variant_is_of_type(args, G_VARIANT_TYPE("(sa{sv}as)"))) return;
+                g_autoptr(GVariant) changed = g_variant_get_child_value(args, 1);
+                gboolean active = FALSE;
+                if (g_variant_lookup(changed, "Active", "b", &active))
+                    static_cast<Monitor *>(data)->observedSessionActive.store(active != FALSE);
+            }, this, nullptr);
+        g_autoptr(GVariant) property = g_dbus_connection_call_sync(bus, login, path, properties,
+            "Get", g_variant_new("(ss)", sessionInterface, "Active"), G_VARIANT_TYPE("(v)"),
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, nullptr, nullptr);
+        if (property) {
+            g_autoptr(GVariant) value = nullptr;
+            g_variant_get(property, "(v)", &value);
+            if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)) {
+                observedSessionActive.store(g_variant_get_boolean(value) != FALSE);
+                pollSession();
+            }
+        }
+    }
+    unsigned pollSession() {
+        const int current = observedSessionActive.load();
+        if (current < 0) return 0;
+        const bool active = current != 0;
+        const bool changed = sessionActive.has_value() && *sessionActive != active;
+        sessionActive = active;
+        if (!changed) return 0;
+        return active ? MINE_WORKSPACE_SESSION_ACTIVE : MINE_WORKSPACE_SESSION_INACTIVE;
     }
     ~Monitor(){
         if (udevData) {
@@ -528,7 +576,11 @@ struct Monitor {
         g_object_unref(unixMounts);
         g_signal_handlers_disconnect_by_data(volumes,this);
         g_object_unref(volumes);
-        if(bus){g_dbus_connection_signal_unsubscribe(bus,subscription);g_object_unref(bus);}
+        if(bus){
+            if (sessionSubscription) g_dbus_connection_signal_unsubscribe(bus, sessionSubscription);
+            g_dbus_connection_signal_unsubscribe(bus,subscription);
+            g_object_unref(bus);
+        }
     }
 };
 void *monitorOpen(){return new Monitor;}
@@ -536,7 +588,7 @@ unsigned monitorPoll(void *p) {
     if (!p) return 0;
     for(int i=0;i<32 && g_main_context_pending(nullptr);++i)g_main_context_iteration(nullptr,FALSE);
     auto *m=static_cast<Monitor *>(p);
-    unsigned events=m->pending.exchange(0);
+    unsigned events=m->pending.exchange(0) | m->pollSession();
     if (!m->volumeChanged.exchange(false) && m->udevData)
         events|=MINE_WORKSPACE_VOLUMES_UNCHANGED;
     return events;

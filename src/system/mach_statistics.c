@@ -9,6 +9,8 @@ extern kern_return_t mine_host_task_info(task_t,task_flavor_t,task_info_t,mach_m
 extern kern_return_t mine_host_vm_region_recurse(task_t,mach_vm_address_t *,mach_vm_size_t *,natural_t *,vm_region_recurse_info_t,mach_msg_type_number_t *);
 extern kern_return_t mine_host_vm_region(task_t,mach_vm_address_t *,mach_vm_size_t *,vm_region_flavor_t,
                                         vm_region_info_t,mach_msg_type_number_t *,mach_port_t *);
+extern kern_return_t mine_host_host_processor_info(host_t, int, cpu_type_t, cpu_subtype_t,
+                                                   natural_t *, integer_t *, mach_msg_type_number_t *);
 mach_port_t mach_host_self(void) { return mine_host_mach_host_self(); }
 kern_return_t host_info(host_t port,host_flavor_t flavor,host_info_t info,mach_msg_type_number_t *count) {
 #if defined(__arm64__) || defined(__aarch64__)
@@ -24,6 +26,37 @@ kern_return_t host_statistics(host_t port,host_flavor_t f,host_info_t info,mach_
 kern_return_t host_statistics64(host_t port, host_flavor_t flavor, host_info64_t info,
                                 mach_msg_type_number_t *count) {
     return mine_host_host_statistics64(port, flavor, info, count);
+}
+kern_return_t host_processor_info(host_t port, int flavor, natural_t *out_processor_count,
+                                  integer_t **out_processor_info, mach_msg_type_number_t *out_processor_infoCnt) {
+    if (!out_processor_count || !out_processor_info || !out_processor_infoCnt)
+        return KERN_INVALID_ARGUMENT;
+    *out_processor_count = 0;
+    *out_processor_info = NULL;
+    *out_processor_infoCnt = 0;
+#if defined(__arm64__) || defined(__aarch64__)
+    const cpu_type_t cpu = CPU_TYPE_ARM64;
+    const cpu_subtype_t sub = CPU_SUBTYPE_ARM64_ALL;
+#else
+    const cpu_type_t cpu = CPU_TYPE_X86;
+    const cpu_subtype_t sub = CPU_SUBTYPE_X86_ALL;
+#endif
+    natural_t cpus = 0;
+    mach_msg_type_number_t words = 0;
+    kern_return_t rc = mine_host_host_processor_info(port, flavor, cpu, sub, &cpus, NULL, &words);
+    if (rc != KERN_SUCCESS || !words) return rc;
+    vm_address_t addr = 0;
+    rc = vm_allocate(mach_task_self(), &addr, (vm_size_t)words * sizeof(integer_t), VM_FLAGS_ANYWHERE);
+    if (rc != KERN_SUCCESS) return rc;
+    rc = mine_host_host_processor_info(port, flavor, cpu, sub, &cpus, (integer_t *)addr, &words);
+    if (rc != KERN_SUCCESS) {
+        vm_deallocate(mach_task_self(), addr, (vm_size_t)words * sizeof(integer_t));
+        return rc;
+    }
+    *out_processor_count = cpus;
+    *out_processor_info = (integer_t *)addr;
+    *out_processor_infoCnt = words;
+    return KERN_SUCCESS;
 }
 kern_return_t task_info(task_t task,task_flavor_t f,task_info_t info,mach_msg_type_number_t *count) {
     return mine_host_task_info(task,f,info,count);

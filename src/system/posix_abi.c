@@ -11,7 +11,6 @@
 #include <mach/thread_act.h>
 #include <pthread.h>
 #include <servers/bootstrap.h>
-#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +26,6 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include <utime.h>
 #include <uuid/uuid.h>
 #include <wchar.h>
 
@@ -37,18 +35,13 @@ extern pid_t mine_host_vfork(void);
 extern int mine_host_atfork(void (*)(void), void (*)(void), void (*)(void));
 extern int mine_host_execve(const char *, char *const[], char *const[]);
 extern int mine_host_execvp(const char *, char *const[]);
-extern int mine_host_setpgid(pid_t, pid_t);
-extern int mine_host_setsid(void);
 extern int mine_host_getrusage(int, struct rusage *);
 extern int mine_host_proc_pidinfo(int, int, uint64_t, void *, int);
 extern int mine_host_proc_pidpath(int, void *, uint32_t);
 extern int mine_host_proc_listpids(uint32_t, uint32_t, void *, int);
 extern int mine_host_gethostuuid(unsigned char[16]);
 extern int mine_host_socketpair(int, int, int, int[2]);
-extern int mine_host_madvise(void *, size_t, int);
-extern int mine_host_mlock(const void *, size_t, int);
 extern int mine_host_statfs(const char *, struct statfs *);
-extern int mine_host_getmntinfo(struct statfs *, int);
 extern pid_t mine_host_waitpid(pid_t, int *, int);
 extern pid_t mine_host_getpid(void);
 _Static_assert(sizeof(struct timeval) == 16 && sizeof(((struct timeval *)0)->tv_usec) == 4,
@@ -77,108 +70,7 @@ int gethostuuid(uuid_t id, const struct timespec *wait) {
     }
     return mine_host_gethostuuid(id);
 }
-void uuid_clear(uuid_t id) {
-    if (id)
-        memset(id, 0, 16);
-}
-void uuid_copy(uuid_t dst, const uuid_t src) {
-    if (dst && src)
-        memcpy(dst, src, 16);
-}
-int uuid_compare(const uuid_t a, const uuid_t b) {
-    if (!a || !b)
-        return a ? 1 : b ? -1 : 0;
-    return memcmp(a, b, 16);
-}
-int uuid_is_null(const uuid_t id) {
-    static const unsigned char zero[16];
-    return !id || memcmp(id, zero, 16) == 0;
-}
-void uuid_generate_random(uuid_t id) {
-    if (!id)
-        return;
-    mine_host_random_buf(id, 16);
-    id[6] = (unsigned char)((id[6] & 0x0f) | 0x40);
-    id[8] = (unsigned char)((id[8] & 0x3f) | 0x80);
-}
-void uuid_generate(uuid_t id) { uuid_generate_random(id); }
-void uuid_generate_time(uuid_t id) { uuid_generate_random(id); }
-static int hex_nibble(int c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-int uuid_parse(const char *text, uuid_t id) {
-    static const unsigned skip[] = {8, 13, 18, 23};
-    if (!text || !id || strlen(text) != 36)
-        return -1;
-    unsigned byte = 0;
-    for (unsigned i = 0; text[i]; ++i) {
-        unsigned s;
-        for (s = 0; s < 4 && skip[s] != i; ++s) {}
-        if (s < 4) {
-            if (text[i] != '-')
-                return -1;
-            continue;
-        }
-        int hi = hex_nibble(text[i]), lo = hex_nibble(text[i + 1]);
-        if (hi < 0 || lo < 0)
-            return -1;
-        id[byte++] = (unsigned char)((hi << 4) | lo);
-        ++i;
-    }
-    return byte == 16 ? 0 : -1;
-}
-static void uuid_format(const uuid_t id, char *out, const char *digits) {
-    unsigned o = 0, b = 0;
-    for (unsigned i = 0; i < 16; ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10)
-            out[o++] = '-';
-        out[o++] = digits[id[b] >> 4];
-        out[o++] = digits[id[b] & 15];
-        ++b;
-    }
-    out[o] = 0;
-}
-void uuid_unparse_lower(const uuid_t id, char *out) {
-    if (id && out)
-        uuid_format(id, out, "0123456789abcdef");
-}
-void uuid_unparse_upper(const uuid_t id, char *out) {
-    if (id && out)
-        uuid_format(id, out, "0123456789ABCDEF");
-}
-void uuid_unparse(const uuid_t id, char *out) { uuid_unparse_lower(id, out); }
 
-int confstr(int name, char *buffer, size_t length) {
-    const char *value = NULL;
-    switch (name) {
-    case _CS_PATH:
-        value = "/usr/bin:/bin:/usr/sbin:/sbin";
-        break;
-    case _CS_DARWIN_USER_TEMP_DIR:
-        value = getenv("TMPDIR");
-        if (!value || !*value)
-            value = "/tmp/";
-        break;
-    case _CS_DARWIN_USER_CACHE_DIR:
-        value = getenv("XDG_CACHE_HOME");
-        if (!value || !*value)
-            value = "/tmp/";
-        break;
-    default:
-        errno = EINVAL;
-        return 0;
-    }
-    size_t needed = strlen(value) + 1;
-    if (buffer && length) {
-        size_t copy = needed < length ? needed : length;
-        memcpy(buffer, value, copy);
-        buffer[copy - 1] = 0;
-    }
-    return (int)needed;
-}
 
 pid_t fork(void) {
     return mine_host_fork();
@@ -199,85 +91,11 @@ int execvp(const char *file, char *const argv[]) {
     return mine_host_execvp(file, argv);
 }
 
-// The exec family must remain usable after a multithreaded fork.
-static int exec_list(const char *path, const char *first, va_list args,
-                     int search, int explicit_environment) {
-    va_list count_args;
-    va_copy(count_args, args);
-    size_t count = first != NULL;
-    if (first)
-        while (va_arg(count_args, const char *)) {
-            if (++count == 65536) {
-                va_end(count_args);
-                errno = E2BIG;
-                return -1;
-            }
-        }
-    va_end(count_args);
-    char *argv[count + 1];
-    if (first) {
-        argv[0] = (char *)first;
-        for (size_t index = 1; index <= count; ++index)
-            argv[index] = va_arg(args, char *);
-    } else
-        argv[0] = NULL;
-    char *const *envp = explicit_environment ? va_arg(args, char *const *) : environ;
-    return search ? execvp(path, argv) : execve(path, argv, envp);
-}
-
-#define EXEC_LIST(name, search, envp) \
-int name(const char *path, const char *first, ...) { \
-    va_list args; \
-    va_start(args, first); \
-    int result = exec_list(path, first, args, search, envp); \
-    va_end(args); \
-    return result; \
-}
-EXEC_LIST(execl, 0, 0)
-EXEC_LIST(execlp, 1, 0)
-EXEC_LIST(execle, 0, 1)
-#undef EXEC_LIST
-int setpgid(pid_t pid, pid_t pgid) {
-    return mine_host_setpgid(pid, pgid);
-}
-pid_t setsid(void) {
-    return mine_host_setsid();
-}
 int getrusage(int who, struct rusage *usage) {
     return mine_host_getrusage(who, usage);
 }
 
-clock_t times(struct tms *buffer) {
-    struct rusage self, children;
-    if (getrusage(RUSAGE_SELF, &self) || getrusage(RUSAGE_CHILDREN, &children))
-        return (clock_t)-1;
-    if (buffer) {
-        buffer->tms_utime = (clock_t)self.ru_utime.tv_sec * CLOCKS_PER_SEC + (clock_t)self.ru_utime.tv_usec;
-        buffer->tms_stime = (clock_t)self.ru_stime.tv_sec * CLOCKS_PER_SEC + (clock_t)self.ru_stime.tv_usec;
-        buffer->tms_cutime =
-            (clock_t)children.ru_utime.tv_sec * CLOCKS_PER_SEC + (clock_t)children.ru_utime.tv_usec;
-        buffer->tms_cstime =
-            (clock_t)children.ru_stime.tv_sec * CLOCKS_PER_SEC + (clock_t)children.ru_stime.tv_usec;
-    }
-    struct timeval now;
-    if (gettimeofday(&now, NULL))
-        return (clock_t)-1;
-    return (clock_t)now.tv_sec * CLOCKS_PER_SEC + (clock_t)now.tv_usec;
-}
 
-int utime(const char *path, const struct utimbuf *times) {
-    if (!times)
-        return utimes(path, NULL);
-    struct timeval values[2] = {{times->actime, 0}, {times->modtime, 0}};
-    return utimes(path, values);
-}
-
-pid_t wait4(pid_t pid, int *status, int options, struct rusage *usage) {
-    pid_t result = mine_host_waitpid(pid, status, options);
-    if (result > 0 && usage && getrusage(RUSAGE_CHILDREN, usage))
-        return -1;
-    return result;
-}
 
 int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize) {
     return mine_host_proc_pidinfo(pid, flavor, arg, buffer, buffersize);
@@ -291,69 +109,19 @@ int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize
 int proc_listallpids(void *buffer, int buffersize) {
     return proc_listpids(PROC_ALL_PIDS, 0, buffer, buffersize) / (int)sizeof(pid_t);
 }
+int proc_listpgrppids(pid_t pgrpid, void *buffer, int buffersize) {
+    return proc_listpids(PROC_PGRP_ONLY, (uint32_t)pgrpid, buffer, buffersize) / (int)sizeof(pid_t);
+}
+int proc_listchildpids(pid_t ppid, void *buffer, int buffersize) {
+    return proc_listpids(PROC_PPID_ONLY, (uint32_t)ppid, buffer, buffersize) / (int)sizeof(pid_t);
+}
 
 int socketpair(int domain, int type, int protocol, int sockets[2]) {
     return mine_host_socketpair(domain, type, protocol, sockets);
 }
 
-int madvise(void *address, size_t length, int advice) {
-    return mine_host_madvise(address, length, advice);
-}
-
-int mlock(const void *address, size_t length) {
-    return mine_host_mlock(address, length, 1);
-}
-
-int munlock(const void *address, size_t length) {
-    return mine_host_mlock(address, length, 0);
-}
-
-int fsctl(const char *path, unsigned long request, void *data, unsigned int options) {
-    (void)path;
-    (void)request;
-    (void)data;
-    (void)options;
-    errno = ENOTSUP;
-    return -1;
-}
-
 int statfs(const char *path, struct statfs *out) {
     return mine_host_statfs(path, out);
-}
-
-int getfsstat(struct statfs *buffer, int size, int flags) {
-    (void)flags;
-    if (size < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    return mine_host_getmntinfo(buffer, size / (int)sizeof(*buffer));
-}
-
-static struct statfs *mine_mnt_table;
-static int mine_mnt_capacity;
-int getmntinfo(struct statfs **mntbufp, int flags) {
-    if (!mntbufp) {
-        errno = EFAULT;
-        return 0;
-    }
-    int count = getfsstat(NULL, 0, flags);
-    if (count <= 0) {
-        *mntbufp = NULL;
-        return 0;
-    }
-    if (count > mine_mnt_capacity) {
-        struct statfs *grown = realloc(mine_mnt_table, (size_t)count * sizeof(*mine_mnt_table));
-        if (!grown)
-            return 0;
-        mine_mnt_table = grown;
-        mine_mnt_capacity = count;
-    }
-    int written = mine_host_getmntinfo(mine_mnt_table, mine_mnt_capacity);
-    if (written < 0)
-        return 0;
-    *mntbufp = mine_mnt_table;
-    return written;
 }
 
 /* Darwin's architecture table. The names, cpu types and descriptions are the
@@ -483,41 +251,34 @@ kern_return_t thread_resume(thread_act_t thread) {
     (void)thread;
     return KERN_NOT_SUPPORTED;
 }
-int vwprintf(const wchar_t *format, va_list args) {
-    wchar_t stack[256];
-    va_list copy;
-    va_copy(copy, args);
-    int written = vswprintf(stack, sizeof(stack) / sizeof(stack[0]), format, copy);
-    va_end(copy);
-    wchar_t *text = stack;
-    wchar_t *heap = NULL;
-    size_t capacity = sizeof(stack) / sizeof(stack[0]);
-    while (written < 0) {
-        capacity *= 2;
-        wchar_t *next = realloc(heap, capacity * sizeof(wchar_t));
-        if (!next) {
-            free(heap);
-            return -1;
-        }
-        heap = next;
-        text = heap;
-        va_copy(copy, args);
-        written = vswprintf(text, capacity, format, copy);
-        va_end(copy);
-    }
-    for (int i = 0; i < written; ++i) {
-        if (fputwc(text[i], stdout) == WEOF) {
-            free(heap);
-            return -1;
-        }
-    }
-    free(heap);
-    return written;
+extern unsigned int mine_host_alarm(unsigned int);
+
+unsigned int alarm(unsigned int seconds) { return mine_host_alarm(seconds); }
+
+
+
+
+
+
+
+int getcontext(void *ucp) {
+    (void)ucp;
+    errno = ENOTSUP;
+    return -1;
 }
-int wprintf(const wchar_t *format, ...) {
-    va_list args;
-    va_start(args, format);
-    int written = vwprintf(format, args);
-    va_end(args);
-    return written;
+void makecontext(void *ucp, void (*func)(void), int argc, ...) {
+    (void)ucp; (void)func; (void)argc;
+}
+int swapcontext(void *oucp, const void *ucp) {
+    (void)oucp; (void)ucp;
+    errno = ENOTSUP;
+    return -1;
+}
+int setcontext(const void *ucp) {
+    (void)ucp;
+    errno = ENOTSUP;
+    return -1;
+}
+void _sigtramp(void *handler, int infostyle, int sig, void *sinfo, void *uctx) {
+    (void)handler; (void)infostyle; (void)sig; (void)sinfo; (void)uctx;
 }

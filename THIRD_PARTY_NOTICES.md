@@ -61,6 +61,14 @@ No modifications are made to that upstream file.
 
 The same locked release supplies the unmodified `stdlib/FreeBSD/getopt.c`
 and `getopt_long.c`, installed with their source notices and license terms.
+It also supplies `gen/FreeBSD/readpassphrase.c` under Todd C. Miller's ISC
+license. Mine compiles it against its own public libc interfaces and installs
+the original source, including its notice, under `share/mine/upstream/apple-libc/gen/FreeBSD/`.
+
+The locked release also supplies the ISC-licensed `inet_net_pton.c` and
+`inet_net_ntop.c` from `net/FreeBSD`. The installed source files preserve
+the Internet Systems Consortium and Internet Software Consortium notices.
+Mine adds a prefix-length bounds check in `inet_net_pton.c`.
 
 This product includes software developed by the University of California,
 Berkeley and its contributors.
@@ -227,7 +235,7 @@ byte-for-byte against `objc2-audio-toolbox`, `objc2-core-audio` and
 `Zlib OR Apache-2.0 OR MIT`; the MIT option is selected for these references.
 Only public names, constant values, C data layouts and callback signatures were
 consulted. The Rust bindings and implementation bodies are not incorporated in
-Mine's SDK, runtime or build inputs. Mine's socket/glob adapters, PCM converter,
+Mine's SDK, runtime or build inputs. Mine's host socket/glob adapters, PCM converter,
 channel-layout handling and AudioUnit bridge are original MIT implementations.
 
 The reference archives, metadata, complete upstream notices and full MIT terms
@@ -256,6 +264,24 @@ properties and conformance vectors. The unmodified inputs are in
 implementation of extended grapheme boundaries. The complete Unicode License
 V3 is in `third_party/licenses/Unicode.txt`.
 
+Foundation list and duration formatting use Unicode CLDR 48.2 locale templates
+from [cldr-misc-full 48.2.0](https://registry.npmjs.org/cldr-misc-full/-/cldr-misc-full-48.2.0.tgz)
+and [cldr-units-full 48.2.0](https://registry.npmjs.org/cldr-units-full/-/cldr-units-full-48.2.0.tgz).
+`tools/build_cldr_list_patterns.py` verifies the source archive hashes and
+regenerates `src/frameworks/Foundation/MineCLDRListPatterns.inc`.
+The complete upstream notice is in `third_party/licenses/CLDR.txt`.
+
+Foundation duration formatting adapts Swift Foundation's four Duration sources.
+Their upstream revision and input digests are recorded in
+`third_party/swift-foundation.lock.json`.
+
+Foundation URL formatting and parsing adapt Swift Foundation's
+`URLFormatStyle.swift` and `URLParseStrategy.swift` at commit
+`adf36e67511da250565e10fb41a767a44eada16c`. The lock file records both
+upstream and adapted source hashes. The original notices are retained under
+`third_party/licenses/Swift-Foundation.txt`. The adaptation uses the guest
+URL components, ICU IDNA and the existing Public Suffix List.
+
 Mine's host transport builds curl 8.23.0 and Mbed TLS 3.6.7 as static
 libraries from their locked upstream releases. The enabled transfer protocols
 are HTTP and HTTPS. TLS uses the Linux CA bundle or the guest's configured
@@ -266,6 +292,34 @@ Public Suffix List snapshot identified by commit
 `aae37acca5d0f3d09e7c1fe4da9024c514674ac9`. Its original data and MPL-2.0
 license are supplied in `third_party/public-suffix/` and
 `third_party/licenses/PublicSuffix.txt`.
+
+The ARM64 guest `/usr/lib/libncurses.5.4.dylib` is built from Apple's open-source
+`ncurses-79` release. It includes Apple's versioned ABI entry points and the
+upstream terminfo descriptions for common terminals. The source archive and its
+SHA-256 are in `third_party/sources.lock.json`. The ncurses and Apple modification
+licenses are in `third_party/licenses/ncurses.txt`.
+
+The ARM64 guest `libedit.3.dylib` uses Apple's `libedit-65` release, pinned in
+`third_party/sources.lock.json`. It uses the bundled vis/unvis implementation
+and queries the terminal process group through the guest `tcgetpgrp` adapter.
+The upstream license is in `third_party/licenses/libedit.txt`.
+
+CFNetwork embeds Mozilla's `ascii_pac_utils.js` proxy auto-configuration helpers
+from Gecko blob `cedb1a0f212b15ecb86006146a04cdb597c9c38f`. The JavaScript is
+unchanged inside the C++ string wrapper in `src/frameworks/CFNetwork/PACUtils.inc`.
+The license is in `third_party/licenses/MPL-2.0.txt`.
+
+The Harmony XAR engine uses the same pinned portable XAR and bzip2 sources as
+the desktop runtime. The native build also uses the locked libxml2 sources and
+the liblzma component of XZ Utils 5.8.4. The same release builds the
+Mach-O `/usr/lib/liblzma.5.dylib` with POSIX threading for both guest
+architectures. The liblzma license is in `third_party/licenses/liblzma.txt`.
+
+The separate Mach-O library `libmine_sysvipc.dylib` uses the HSL file IPC
+backend under LGPL-2.1-or-later. The build uses the vendored HSL revision
+`636dc77072427472865357e363622430c1ce1bc5` with the adaptation recorded in
+`third_party/recipes/hsl-sysvipc.json`. The installed component includes its
+source and patch. The license is in `third_party/licenses/HSL-SysV-LGPL-2.1.txt`.
 
 The guest `/usr/lib/libcurl.4.dylib` uses the same locked curl and Mbed TLS
 releases. It uses the Mbed TLS Apache-2.0 option and retains the curl and ISC
@@ -407,6 +461,13 @@ texts and rebuild instructions are retained in `experimental/metal/third_party`
 and installed under `share/mine-metal`. See its `dependencies.lock.json` and
 `NOTICES.md` for the component-specific terms.
 
+The HarmonyOS build can package MobileGL as a separate shared library under
+LGPL-3.0. The device candidate used MobileGL revision
+`a54c7b49c9d89d7fe19ab6eaab1e5f0ef26c0ee1` with the
+`third_party/patches/mobilegl-ohos-exclude-glx.patch` platform guards. The
+packager includes MobileGL's upstream copyright notice and license texts.
+[MobileGL source](https://github.com/MobileGL-Dev/MobileGL/tree/a54c7b49c9d89d7fe19ab6eaab1e5f0ef26c0ee1)
+
 The optional Darwin Swift core is built from the official Swift 6.0.3 release
 (commit `6a862d2eb7128ff1f317b07e8ad1a6da939775f3`) under Apache-2.0 with
 the Swift Runtime Library Exception. Its source/host compiler archives and
@@ -465,8 +526,10 @@ Mine supplies the MIT declarations and stderr logging backend. See
 
 The Swift Observation runtime uses five Swift sources and two C++ lock/TLS
 sources from the official Swift 6.0.3 release without source modifications.
-They are licensed under Apache-2.0 with the Swift Runtime Library Exception.
-Exact archive and source hashes are in `third_party/swift-observation.lock.json`.
+The transactional `Observations` sequence comes from Swift 6.2 with an explicit
+`next()` witness for Mine's Swift 6.0 compiler. These sources are licensed under
+Apache-2.0 with the Swift Runtime Library Exception. Exact revisions and source
+hashes are in `third_party/swift-observation.lock.json`.
 The complete license is `third_party/licenses/swift-LICENSE.txt`.
 
 The guest SQLite runtime is built from the official, unmodified SQLite 3.49.1
@@ -478,7 +541,9 @@ storage. Mine's CoreData store code is independently authored MIT code; its
 own SQLite schema does not implement Apple's private store format.
 
 The Mine MIT CommonCrypto adapter reuses OpenSSL EVP from the host libcrypto
-already required by XAR. It implements a bounded AES streaming API through
+already required by XAR on Linux. HarmonyOS builds can link the same adapter
+against a HarmonyOS ARM64 OpenSSL installation at `MINE_OPENSSL_OHOS_PREFIX`.
+It implements a bounded AES streaming API through
 opaque handles, without copying a cipher implementation. OpenSSL 3 is licensed
 under Apache-2.0; see `third_party/licenses/OpenSSL.txt`. API contract references,
 source identities and the supported profile are in
@@ -662,3 +727,55 @@ is unmodified and licensed under Apache-2.0 with the Swift Runtime Library
 Exception. Commit, archive and individual source hashes are recorded in
 `third_party/swift-stringprocessing.lock.json`. The complete license is
 `third_party/licenses/swift-LICENSE.txt`. Mine's source build integration is MIT.
+
+
+## OpenBSD libc FTS
+
+Mine adapts OpenBSD's libc `fts.c` revision 1.62 (blob
+`de6b92382b7f99967eb38562084e5f51579318fc`) to the Darwin guest ABI.
+Copyright (c) 1990, 1993, 1994 The Regents of the University of California.
+The BSD 3-Clause terms and disclaimer accompany the source in
+[src/system/fts.c](src/system/fts.c).
+
+## BSD string hash table
+
+Mine builds `stdlib/FreeBSD/strhash.c` and uses `include/strhash.h` from the
+locked Apple Libc archive. Copyright 1990 Terry Jones and Jordan Hubbard,
+PCS Computer Systeme, GmbH., Munich, West Germany.
+
+All rights reserved. This is unsupported software and is subject to change
+without notice. The author makes no representations about the suitability of
+this software for any purpose. It is supplied "as is" without express or
+implied warranty.
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted, provided
+that the above copyright notice appears in all copies, that both the
+copyright notice and this permission notice appear in supporting
+documentation, and that the name of the author is not used in advertising
+or publicity pertaining to distribution of the software without specific,
+written prior permission.
+
+## BSD pathname expansion
+
+The guest pathname matcher adapts `gen/FreeBSD/glob.c` from Apple Libc
+`Libc-1439.141.1`. Copyright (c) 1989, 1993 The Regents of the University
+of California and copyright (c) 2011 The FreeBSD Foundation. The BSD
+3-Clause terms accompany the [adapted source](third_party/apple-glob/glob.c).
+The upstream and adapted file digests are in the
+[source lock](third_party/apple-glob/source-lock.json).
+
+## libnatpmp
+
+Mine uses the NAT-PMP client from libnatpmp, revision
+`134fc89e2781e154e40042641f4d8bcbe42579f1`, for the DNS-SD IPv4 NAT mapping API.
+Copyright (c) 2007-2022, Thomas BERNARD. The BSD 3-Clause license accompanies
+the adapted sources in [third_party/libnatpmp](third_party/libnatpmp/LICENSE).
+
+## Netlib BLAS and CLAPACK
+
+The ARM64 guest vecLib libraries use Netlib CLAPACK 3.2.1, including
+its reference BLAS routines and selected f2c support functions. The
+four CBLAS matrix-multiplication entry points come from the Netlib
+CBLAS distribution. The upstream terms for CLAPACK and f2c are in
+[third_party/licenses/Netlib-CLAPACK.txt](third_party/licenses/Netlib-CLAPACK.txt).

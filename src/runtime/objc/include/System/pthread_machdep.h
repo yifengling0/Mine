@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Darwin's per-thread TSD, using the public architecture register and reserved slots. */
+ * Darwin's per-thread TSD and reserved slots. */
 #ifndef MINE_PTHREAD_MACHDEP_H
 #define MINE_PTHREAD_MACHDEP_H
 #include <pthread.h>
@@ -18,11 +18,24 @@ static inline int _pthread_has_direct_tsd(void) {
     return 1;
 }
 #if defined(__arm64__)
+#if defined(MINE_ARM64_HOST_THREAD_SLOTS)
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern void **mine_host_arm64_thread_slots(void);
+#ifdef __cplusplus
+}
+#endif
+static inline void **mine_pthread_direct_tsd(void) {
+    return mine_host_arm64_thread_slots();
+}
+#else
 static inline void **mine_pthread_direct_tsd(void) {
     uintptr_t table;
     __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(table));
     return (void **)(table & ~(uintptr_t)7);
 }
+#endif
 #endif
 static inline void *_pthread_getspecific_direct(unsigned long slot) {
 #if defined(__arm64__)

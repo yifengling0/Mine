@@ -278,12 +278,7 @@ static NSArray *sorted(NSArray *array, NSComparator comparator) {
 @end
 @implementation NSDictionary (NSDictionaryTraversal)
 + (instancetype)dictionaryWithObjects:(NSArray *)objects forKeys:(NSArray *)keys {
-    if (objects.count != keys.count)
-        mineRaise(NSInvalidArgumentException, @"Different numbers of keys and values");
-    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:keys.count];
-    for (NSUInteger i = 0; i < keys.count; i++)
-        d[keys[i]] = objects[i];
-    return [self dictionaryWithDictionary:d];
+    return [[[self alloc] initWithObjects:objects forKeys:keys] autorelease];
 }
 - (NSArray *)allKeysForObject:(id)o {
     NSMutableArray *out = [NSMutableArray array];

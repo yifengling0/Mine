@@ -1,0 +1,15 @@
+{
+  "url": "https://github.com/PomeloTechLabs/HSL/blob/636dc77072427472865357e363622430c1ce1bc5/native/gnu/compat/sysvipc.c",
+  "revision": "636dc77072427472865357e363622430c1ce1bc5",
+  "license_id": "LGPL-2.1-or-later",
+  "source": {
+    "path": "third_party/hsl-sysvipc/sysvipc.c",
+    "sha256": "4a285b3a0bf19c9bdf79f8b028ea3293c910b22ec9a64f6c08a8a91d044ad4e2"
+  },
+  "license": {
+    "path": "third_party/licenses/HSL-SysV-LGPL-2.1.txt",
+    "sha256": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c"
+  },
+  "patch": "third_party/patches/hsl-sysvipc-darwin.patch",
+  "output": "/usr/lib/libmine_sysvipc.dylib"
+}

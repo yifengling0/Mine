@@ -18,6 +18,8 @@ int fcntl(int fd, int command, ...) {
     case F_SETFD:
     case F_SETFL:
     case F_DUPFD_CLOEXEC:
+    case F_RDAHEAD:
+    case F_NOCACHE:
         argument = va_arg(args, int);
         break;
     case F_GETLK:
@@ -25,11 +27,16 @@ int fcntl(int fd, int command, ...) {
     case F_SETLKW:
         argument = (uintptr_t)va_arg(args, struct flock *);
         break;
+    case F_RDADVISE:
+        argument = (uintptr_t)va_arg(args, void *);
+        break;
     case F_GETPATH:
         argument = (uintptr_t)va_arg(args, char *);
         break;
     case F_GETFD:
     case F_GETFL:
+    case F_FULLFSYNC:
+    case F_BARRIERFSYNC:
         break;
     default:
         va_end(args);

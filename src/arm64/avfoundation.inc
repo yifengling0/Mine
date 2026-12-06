@@ -1026,7 +1026,13 @@
         auto *session = cpu.findAsset(s.x[0], close);
         if (!session) { s.x[0] = MINE_CAPTURE_INVALID; return; }
         mine_screen_request request{};
-        cpu.read(s.x[1], &request, sizeof(request));
+        uint32_t size = 0;
+        cpu.read(s.x[1], &size, sizeof(size));
+        if (size != MINE_SCREEN_REQUEST_BASE_SIZE && size != sizeof(request)) {
+            s.x[0] = MINE_CAPTURE_INVALID;
+            return;
+        }
+        cpu.read(s.x[1], &request, size);
         auto owner = session->owner;
         auto perform = [&] { return call(owner.get(), &request); };
         const int result = loaderDepth ? perform() : cpu.withoutExecutionLock(perform);

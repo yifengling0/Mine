@@ -438,6 +438,159 @@ static NSArray *matchingIdentifiers(NSArray *objects, NSArray *identifiers) {
 }
 @end
 
+static void background(void (^work)(void));
+static ssize_t readChunk(int fd, void *bytes, size_t size);
+static BOOL writeChunk(int fd, const char *bytes, size_t size);
+
+@implementation PHAssetResourceCreationOptions
+- (void)dealloc {
+    [_originalFilename release];
+    [_uniformTypeIdentifier release];
+    [super dealloc];
+}
+@end
+
+@implementation PHAssetChangeRequest
+@end
+
+@interface PHAssetCreationRequest () {
+@public
+    NSString *filename;
+    NSURL *source;
+    NSData *contents;
+    int errorCode;
+}
+- (void)mineAddResource:(PHAssetResourceType)type fileURL:(NSURL *)url data:(NSData *)data
+                options:(PHAssetResourceCreationOptions *)options;
+@end
+
+static _Thread_local NSMutableArray *currentPhotoChanges;
+
+@implementation PHAssetCreationRequest
++ (instancetype)creationRequestForAsset {
+    if (!currentPhotoChanges)
+        [NSException raise:NSInternalInconsistencyException format:@"A photo library change block is required."];
+    PHAssetCreationRequest *request = [[[self alloc] init] autorelease];
+    [currentPhotoChanges addObject:request];
+    return request;
+}
++ (BOOL)supportsAssetResourceTypes:(NSArray<NSNumber *> *)types {
+    if (types.count != 1) return NO;
+    NSInteger type = types.firstObject.integerValue;
+    return type == PHAssetResourceTypePhoto || type == PHAssetResourceTypeVideo;
+}
+- (void)mineAddResource:(PHAssetResourceType)type fileURL:(NSURL *)url data:(NSData *)data
+                options:(PHAssetResourceCreationOptions *)options {
+    if (![currentPhotoChanges containsObject:self])
+        [NSException raise:NSInternalInconsistencyException format:@"The photo library change request is inactive."];
+    if (errorCode) return;
+    if (source || contents || options.shouldMoveFile) { errorCode = ENOTSUP; return; }
+    if ((!url.isFileURL && !data.length) || (url && !url.path.length)) { errorCode = EINVAL; return; }
+
+    NSString *name = options.originalFilename ?: url.lastPathComponent;
+    if (!name) name = type == PHAssetResourceTypePhoto ? @"Photo.jpg" : @"Video.mov";
+    const char *leaf = name.fileSystemRepresentation;
+    PHAssetMediaType media;
+    NSString *format = formatForName(name, &media);
+    if (!leaf || !name.length || leaf[0] == '.' || strchr(leaf, '/') ||
+        strlen(leaf) != [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] || !format ||
+        (options.uniformTypeIdentifier && ![format isEqualToString:options.uniformTypeIdentifier]) ||
+        !((type == PHAssetResourceTypePhoto && media == PHAssetMediaTypeImage) ||
+          (type == PHAssetResourceTypeVideo && media == PHAssetMediaTypeVideo))) {
+        errorCode = EINVAL;
+        return;
+    }
+    filename = [name copy];
+    source = [url copy];
+    contents = [data copy];
+}
+- (void)addResourceWithType:(PHAssetResourceType)type fileURL:(NSURL *)url
+                    options:(PHAssetResourceCreationOptions *)options {
+    [self mineAddResource:type fileURL:url data:nil options:options];
+}
+- (void)addResourceWithType:(PHAssetResourceType)type data:(NSData *)data
+                    options:(PHAssetResourceCreationOptions *)options {
+    [self mineAddResource:type fileURL:nil data:data options:options];
+}
+- (void)dealloc {
+    [filename release];
+    [source release];
+    [contents release];
+    [super dealloc];
+}
+@end
+
+static int importPhotoResource(int directory, PHAssetCreationRequest *request) {
+    int input = -1;
+    if (request->source) {
+        input = open(request->source.path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (input < 0) return errno;
+        struct stat info;
+        int status = fstat(input, &info);
+        if (status || !S_ISREG(info.st_mode) || !info.st_size) {
+            int error = status ? errno : EINVAL;
+            close(input);
+            return error;
+        }
+    }
+    int output = openat(directory, request->filename.fileSystemRepresentation,
+                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    int error = output < 0 ? errno : 0;
+    if (!error && request->contents) {
+        if (!writeChunk(output, request->contents.bytes, request->contents.length)) error = errno;
+    } else if (!error) {
+        char bytes[65536];
+        for (;;) {
+            ssize_t count = readChunk(input, bytes, sizeof(bytes));
+            if (count <= 0) { if (count < 0) error = errno; break; }
+            if (!writeChunk(output, bytes, (size_t)count)) { error = errno; break; }
+        }
+    }
+    if (input >= 0) close(input);
+    if (output >= 0) {
+        if (!error && fsync(output)) error = errno;
+        if (close(output) && !error) error = errno;
+        if (error) unlinkat(directory, request->filename.fileSystemRepresentation, 0);
+    }
+    return error;
+}
+
+static int commitPhotoImports(NSString *path, NSArray *requests) {
+    if (!requests.count) return 0;
+    for (PHAssetCreationRequest *request in requests) {
+        if (request->errorCode) return request->errorCode;
+        if (!request->filename) return EINVAL;
+    }
+    struct stat info;
+    int root = openRoot(path, &info);
+    if (root < 0) return errno;
+
+    // Existing library scans ignore hidden directories. Rename the whole batch
+    // after every resource is complete so no scan can see a partial import.
+    NSString *name = [@"Import-" stringByAppendingString:[NSUUID UUID].UUIDString];
+    const char *destination = name.fileSystemRepresentation;
+    const char *temporary = [@"." stringByAppendingString:name].fileSystemRepresentation;
+    if (mkdirat(root, temporary, 0700)) { int error = errno; close(root); return error; }
+    int directory = openat(root, temporary, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int error = directory < 0 ? errno : 0;
+    NSUInteger completed = 0;
+    for (; !error && completed < requests.count; ++completed) {
+        error = importPhotoResource(directory, requests[completed]);
+        if (error) break;
+    }
+    if (!error && renameatx_np(root, temporary, root, destination, RENAME_EXCL)) error = errno;
+    if (error && directory >= 0) {
+        for (NSUInteger i = 0; i < completed; ++i) {
+            PHAssetCreationRequest *request = requests[i];
+            unlinkat(directory, request->filename.fileSystemRepresentation, 0);
+        }
+    }
+    if (directory >= 0) close(directory);
+    if (error) unlinkat(root, temporary, AT_REMOVEDIR);
+    close(root);
+    return error;
+}
+
 @implementation PHPhotoLibrary
 + (instancetype)sharedPhotoLibrary {
     static PHPhotoLibrary *library; static dispatch_once_t once;
@@ -445,12 +598,13 @@ static NSArray *matchingIdentifiers(NSArray *objects, NSArray *identifiers) {
 }
 + (PHAuthorizationStatus)authorizationStatus { return [self authorizationStatusForAccessLevel:PHAccessLevelReadWrite]; }
 + (PHAuthorizationStatus)authorizationStatusForAccessLevel:(PHAccessLevel)level {
-    if (level!=PHAccessLevelReadWrite) return PHAuthorizationStatusDenied;
+    if (level!=PHAccessLevelReadWrite && level!=PHAccessLevelAddOnly) return PHAuthorizationStatusDenied;
     struct stat st;
     int fd=openRoot(configuredPath(),&st);
     if (fd<0) return PHAuthorizationStatusDenied;
+    BOOL allowed = level==PHAccessLevelReadWrite || faccessat(fd, ".", W_OK | X_OK, 0)==0;
     close(fd);
-    return PHAuthorizationStatusAuthorized;
+    return allowed ? PHAuthorizationStatusAuthorized : PHAuthorizationStatusDenied;
 }
 + (void)requestAuthorization:(void (^)(PHAuthorizationStatus))handler {
     [self requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:handler];
@@ -463,6 +617,29 @@ static NSArray *matchingIdentifiers(NSArray *objects, NSArray *identifiers) {
 }
 - (NSArray *)cloudIdentifiersForLocalIdentifiers:(NSArray<NSString *> *)identifiers {
     return @[]; // A directory-only source contains no cloud identifiers.
+}
+- (BOOL)performChangesAndWait:(void (^)(void))changes error:(NSError **)error {
+    if (error) *error = nil;
+    NSString *path = configuredPath();
+    int code = !changes || currentPhotoChanges ? EINVAL : !path ? EACCES : 0;
+    if (!code) {
+        NSMutableArray *requests = [NSMutableArray array];
+        currentPhotoChanges = requests;
+        @try { changes(); }
+        @finally { currentPhotoChanges = nil; }
+        code = commitPhotoImports(path, requests);
+    }
+    if (code && error) *error = fileError(code);
+    return !code;
+}
+- (void)performChanges:(void (^)(void))changes completionHandler:(void (^)(BOOL, NSError *))handler {
+    background(^{
+        NSError *error = nil;
+        BOOL success = NO;
+        @try { success = [self performChangesAndWait:changes error:&error]; }
+        @catch (NSException *exception) { error = fileError(EINVAL); }
+        if (handler) handler(success, error);
+    });
 }
 @end
 

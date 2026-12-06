@@ -79,6 +79,7 @@ static NSData *encodeCookieDeletion(NSHTTPCookie *cookie) {
 }
 
 @interface WKHTTPCookieStore ()
+- (void)mineCookiesChanged;
 - (instancetype)mineInitWithDataDirectory:(NSString *)directory;
 - (void)mineAttachCookieSession:(MineWKSession *)session;
 - (void)mineDetachCookieSession:(MineWKSession *)session;
@@ -87,6 +88,7 @@ static NSData *encodeCookieDeletion(NSHTTPCookie *cookie) {
 @implementation WKHTTPCookieStore {
     NSString *_directory;
     NSHashTable<MineWKSession *> *_sessions;
+    NSHashTable *_observers;
     __weak MineWKSession *_preferredSession;
     MineWKSession *_standaloneSession;
     NSUInteger _standaloneRequests;
@@ -94,10 +96,26 @@ static NSData *encodeCookieDeletion(NSHTTPCookie *cookie) {
 - (instancetype)mineInitWithDataDirectory:(NSString *)directory {
     if ((self = [super init])) {
         _directory = [directory copy];
+        _observers = [[NSHashTable alloc] initWithOptions:NSHashTableWeakMemory | NSHashTableObjectPointerPersonality capacity:1];
         _sessions = [[NSHashTable alloc] initWithOptions:NSHashTableWeakMemory | NSHashTableObjectPointerPersonality
                                                 capacity:1];
     }
     return self;
+}
+- (void)addObserver:(id<WKHTTPCookieStoreObserver>)observer {
+    if (!observer) return;
+    @synchronized(_observers) { [_observers addObject:observer]; }
+}
+- (void)removeObserver:(id<WKHTTPCookieStoreObserver>)observer {
+    if (!observer) return;
+    @synchronized(_observers) { [_observers removeObject:observer]; }
+}
+- (void)mineCookiesChanged {
+    NSArray *observers;
+    @synchronized(_observers) { observers = _observers.allObjects; }
+    for (id observer in observers)
+        if ([observer respondsToSelector:@selector(cookiesDidChangeInCookieStore:)])
+            [observer cookiesDidChangeInCookieStore:self];
 }
 - (void)mineCloseStandaloneSession {
     MineWKSession *session = _standaloneSession;
@@ -126,6 +144,8 @@ static NSData *encodeCookieDeletion(NSHTTPCookie *cookie) {
             options:MINE_WEB_COOKIE_STORE_ONLY eventHandler:^(struct mine_web_session_packet packet, NSData *body) {
                 if (packet.operation == MineWKSessionDisconnected)
                     [store mineCloseStandaloneSession];
+                else if (packet.operation == MINE_WEB_COOKIES_CHANGED)
+                    [store mineCookiesChanged];
             }];
     }
     return _standaloneSession;
@@ -169,6 +189,7 @@ static NSData *encodeCookieDeletion(NSHTTPCookie *cookie) {
     [self mineCloseStandaloneSession];
     [_directory release];
     [_sessions release];
+    [_observers release];
     [super dealloc];
 }
 @end
@@ -189,6 +210,38 @@ static NSString *defaultDataDirectory(void) {
 @implementation WKWebsiteDataStore {
     NSString *_dataDirectory;
 }
+static NSDictionary *websiteDataTypes(void) {
+    static NSDictionary *types;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        types = [@{
+            WKWebsiteDataTypeMemoryCache: @(MINE_WEB_DATA_MEMORY_CACHE),
+            WKWebsiteDataTypeDiskCache: @(MINE_WEB_DATA_DISK_CACHE),
+            WKWebsiteDataTypeOfflineWebApplicationCache: @(MINE_WEB_DATA_OFFLINE_APPLICATION_CACHE),
+            WKWebsiteDataTypeSessionStorage: @(MINE_WEB_DATA_SESSION_STORAGE),
+            WKWebsiteDataTypeLocalStorage: @(MINE_WEB_DATA_LOCAL_STORAGE),
+            WKWebsiteDataTypeWebSQLDatabases: @(MINE_WEB_DATA_WEBSQL_DATABASES),
+            WKWebsiteDataTypeIndexedDBDatabases: @(MINE_WEB_DATA_INDEXEDDB_DATABASES),
+            WKWebsiteDataTypeCookies: @(MINE_WEB_DATA_COOKIES),
+            WKWebsiteDataTypeServiceWorkerRegistrations: @(MINE_WEB_DATA_SERVICE_WORKER_REGISTRATIONS),
+            WKWebsiteDataTypeFetchCache: @(MINE_WEB_DATA_DOM_CACHE),
+        } retain];
+    });
+    return types;
+}
++ (NSSet<NSString *> *)allWebsiteDataTypes {
+    return [NSSet setWithArray:[websiteDataTypes() allKeys]];
+}
+- (void)removeDataOfTypes:(NSSet<NSString *> *)types modifiedSince:(NSDate *)date completionHandler:(void (^)(void))handler {
+    struct mine_web_clear_data record = { .since_unix = date.timeIntervalSince1970 };
+    NSDictionary *mapping = websiteDataTypes();
+    for (NSString *type in types)
+        record.types |= [[mapping objectForKey:type] unsignedIntValue];
+    NSData *body = [NSData dataWithBytes:&record length:sizeof(record)];
+    [_httpCookieStore mineRequest:MINE_WEB_CLEAR_DATA body:body completion:^(uint32_t event, uint32_t detail, NSData *reply) {
+        if (handler) handler();
+    }];
+}
 + (WKWebsiteDataStore *)defaultDataStore {
     static WKWebsiteDataStore *store;
     @synchronized([WKWebsiteDataStore class]) {
@@ -203,6 +256,28 @@ static NSString *defaultDataDirectory(void) {
 + (WKWebsiteDataStore *)nonPersistentDataStore {
     return [[[WKWebsiteDataStore alloc] mineInitWithDataDirectory:nil] autorelease];
 }
++ (WKWebsiteDataStore *)dataStoreForIdentifier:(NSUUID *)identifier {
+    if (![identifier isKindOfClass:NSUUID.class])
+        [NSException raise:NSInvalidArgumentException format:@"A website data store requires a UUID"];
+    unsigned char bytes[16];
+    [identifier getUUIDBytes:bytes];
+    NSUUID *key = [[[NSUUID alloc] initWithUUIDBytes:bytes] autorelease];
+    static NSMapTable *stores;
+    @synchronized([WKWebsiteDataStore class]) {
+        if (!stores) stores = [[NSMapTable strongToWeakObjectsMapTable] retain];
+        WKWebsiteDataStore *store = [stores objectForKey:key];
+        if (!store) {
+            NSString *root = [[defaultDataDirectory() stringByDeletingLastPathComponent]
+                              stringByAppendingPathComponent:@"Profiles"];
+            if (!root) return nil;
+            store = [[[WKWebsiteDataStore alloc] mineInitWithDataDirectory:
+                      [root stringByAppendingPathComponent:key.UUIDString]] autorelease];
+            store->_identifier = [key copy];
+            [stores setObject:store forKey:key];
+        }
+        return [[store retain] autorelease];
+    }
+}
 - (instancetype)mineInitWithDataDirectory:(NSString *)directory {
     if ((self = [super init])) {
         _dataDirectory = [directory copy];
@@ -216,6 +291,7 @@ static NSString *defaultDataDirectory(void) {
 - (NSString *)mineDataDirectory {
     return _dataDirectory;
 }
+- (void)mineCookiesChanged { [_httpCookieStore mineCookiesChanged]; }
 - (void)mineAttachCookieSession:(MineWKSession *)session {
     [_httpCookieStore mineAttachCookieSession:session];
 }
@@ -224,6 +300,7 @@ static NSString *defaultDataDirectory(void) {
 }
 - (void)dealloc {
     [_dataDirectory release];
+    [_identifier release];
     [_httpCookieStore release];
     [super dealloc];
 }

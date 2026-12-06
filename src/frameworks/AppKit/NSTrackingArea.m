@@ -19,6 +19,13 @@ static char areasKey,eventAreaKey,geometryKey,registrationKey,windowIndexKey;
 - (BOOL)mineDispatch:(NSEvent*)event ordinaryRecipient:(id)recipient;
 - (void)mineResetTrackingState;
 @end
+@interface MineTrackingRect : NSTrackingArea {
+@public
+    void *userData;
+}
+@end
+@implementation MineTrackingRect
+@end
 @interface NSView (MineTrackingDispatch)
 - (BOOL)mineDispatchRegisteredTrackingEvent:(NSEvent*)event ordinaryRecipient:(id)recipient;
 - (void)mineTrackingAreasDidMoveToWindow;
@@ -65,9 +72,9 @@ static void updateRegistration(NSView *view) {
 @implementation NSTrackingArea
 - (instancetype)initWithRect:(NSRect)rect options:(NSTrackingAreaOptions)options owner:(id)owner userInfo:(NSDictionary*)userInfo {
     NSUInteger active=options&0xf0;
-    if(!(options&7)||!active||(active&(active-1))||(options&~(NSUInteger)0x7f7)||
+    if(!(options&7)||!active||(options&~(NSUInteger)0x7f7)||
        (userInfo&&![userInfo isKindOfClass:NSDictionary.class])){
-        [self release];@throw[NSException exceptionWithName:NSInvalidArgumentException reason:@"Tracking requires event types and one active mode" userInfo:nil];
+        [self release];@throw[NSException exceptionWithName:NSInvalidArgumentException reason:@"Tracking requires event types and an active mode" userInfo:nil];
     }
     if((self=[super init])){_rect=rect;_options=options;_owner=owner;_userInfo=[userInfo copy];_inside=!!(options&NSTrackingAssumeInside);}
     return self;
@@ -111,7 +118,8 @@ static void updateRegistration(NSView *view) {
         NSEventType emitted=inside?NSEventTypeMouseEntered:NSEventTypeMouseExited;
         SEL selector=inside?@selector(mouseEntered:):@selector(mouseExited:);
         if([owner respondsToSelector:selector]){
-            NSEvent *tracking=[NSEvent enterExitEventWithType:emitted location:event.locationInWindow modifierFlags:event.modifierFlags timestamp:event.timestamp windowNumber:event.windowNumber context:nil eventNumber:event.eventNumber trackingNumber:(NSInteger)(uintptr_t)self userData:(void*)_userInfo];
+            void *data = [self isKindOfClass:MineTrackingRect.class] ? ((MineTrackingRect *)self)->userData : (void *)_userInfo;
+            NSEvent *tracking=[NSEvent enterExitEventWithType:emitted location:event.locationInWindow modifierFlags:event.modifierFlags timestamp:event.timestamp windowNumber:event.windowNumber context:nil eventNumber:event.eventNumber trackingNumber:(NSInteger)(uintptr_t)self userData:data];
             objc_setAssociatedObject(tracking,&eventAreaKey,self,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             ((void(*)(id,SEL,id))objc_msgSend)(owner,selector,tracking);
             if(owner==recipient&&type==emitted)handled=YES;
@@ -131,6 +139,24 @@ static void updateRegistration(NSView *view) {
 }
 @end
 @implementation NSView (MineTrackingAreas)
+- (NSTrackingRectTag)addTrackingRect:(NSRect)rect owner:(id)owner userData:(void *)data assumeInside:(BOOL)inside {
+    NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow;
+    if (inside) options |= NSTrackingAssumeInside;
+    MineTrackingRect *area = [[MineTrackingRect alloc] initWithRect:rect options:options owner:owner userInfo:nil];
+    area->userData = data;
+    [self addTrackingArea:area];
+    NSTrackingRectTag tag = (NSTrackingRectTag)(uintptr_t)area;
+    [area release];
+    return tag;
+}
+- (void)removeTrackingRect:(NSTrackingRectTag)tag {
+    for (NSTrackingArea *area in self.trackingAreas) {
+        if ((NSTrackingRectTag)(uintptr_t)area == tag && [area isKindOfClass:MineTrackingRect.class]) {
+            [self removeTrackingArea:area];
+            return;
+        }
+    }
+}
 - (NSArray*)trackingAreas {
     @synchronized(self){NSArray *areas=objc_getAssociatedObject(self,&areasKey);return [[(areas?:@[])copy]autorelease];}
 }

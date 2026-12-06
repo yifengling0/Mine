@@ -46,7 +46,9 @@ CFTypeID CFNullGetTypeID(void);
 #include <CoreFoundation/CFError.h>
 
 #include <CoreFoundation/CFFileSecurity.h>
+#include <CoreFoundation/CFFileDescriptor.h>
 #include <CoreFoundation/CFSocket.h>
 #include <CoreFoundation/CFMachPort.h>
+#include <CoreFoundation/CFMessagePort.h>
 
 #include <CoreFoundation/CFUserNotification.h>

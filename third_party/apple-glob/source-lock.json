@@ -1,0 +1,7 @@
+{
+  "url": "https://raw.githubusercontent.com/apple-oss-distributions/Libc/Libc-1439.141.1/gen/FreeBSD/glob.c",
+  "sha256": "0a2b3d63fddf16b36e2825081d34f5f59c43e8c2409b57883f7a735bb5a3a4b6",
+  "license": "BSD-3-Clause",
+  "source": "gen/FreeBSD/glob.c",
+  "adapted_sha256": "c08443c9ec084b94858f425709d9a9ca4bc06fb50cc008da4ebb3c1ee29c020d"
+}

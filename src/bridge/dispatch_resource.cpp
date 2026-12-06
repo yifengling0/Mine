@@ -3,6 +3,9 @@
 #include "namespace_path.hpp"
 #include "vm.hpp"
 #include "../../sdk/include/mine/fsevents_abi.h"
+#ifdef __OHOS__
+#include "../platform/ohos/native_files.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -385,7 +388,11 @@ void *openFileEvents(const char *const *paths, size_t count, uint32_t options, i
             std::string guest = fs::path(paths[i]).lexically_normal().native();
             while (guest.size() > 1 && guest.back() == '/') guest.pop_back();
             if (guest.size() >= MINE_FS_EVENT_PATH_CAPACITY) return nullptr;
+#ifdef __OHOS__
+            NamespacePath resolved(guest.c_str(), AT_FDCWD, true, ohos::guestFileRoot());
+#else
             NamespacePath resolved(guest.c_str());
+#endif
             if (resolved.error()) return nullptr;
             EventPath root{resolved.get(), std::move(guest)};
             if (!stream->addTree(root.host, root.guest)) return nullptr;

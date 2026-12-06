@@ -107,7 +107,8 @@ static CFURLRef resolutionFailure(CFErrorRef *error,int code) {
 }
 CFURLRef LSSharedFileListItemCopyResolvedURL(LSSharedFileListItemRef value,LSSharedFileListResolutionFlags flags,CFErrorRef *error) {
     if(error)*error=NULL;MineLSSharedItem *item=itemValue(value);if(!item)return resolutionFailure(error,EINVAL);
-    if(flags&~3u)return resolutionFailure(error,ENOTSUP);
+    if(flags & ~(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes))
+        return resolutionFailure(error,ENOTSUP);
     if(item->status||!item->target)return resolutionFailure(error,item->status?:ENOTSUP);
     struct stat status;if(stat(item->target.UTF8String,&status))return resolutionFailure(error,errno);
     if(item->flags&MINE_LOGIN_BUNDLE) {
@@ -164,6 +165,18 @@ LSSharedFileListItemRef LSSharedFileListInsertItemURL(LSSharedFileListRef list,L
 }
 static int32_t mutationStatus(int error) {
     switch(error){case 0:return 0;case ENOENT:return -43;case EACCES:case EPERM:return -54;case EINVAL:return -50;case ENOMEM:return -108;case ENOTSUP:return -4;default:return -36;}
+}
+OSStatus LSSharedFileListItemResolve(LSSharedFileListItemRef item, LSSharedFileListResolutionFlags flags,
+                                    CFURLRef *outputURL, FSRef *outputReference) {
+    if (outputURL) *outputURL = NULL;
+    CFURLRef url = LSSharedFileListItemCopyResolvedURL(item, flags, NULL);
+    if (!url) return mutationStatus(errno);
+    OSStatus status = 0;
+    if (outputReference)
+        status = FSPathMakeRef((const UInt8 *)[(NSURL *)url fileSystemRepresentation], outputReference, NULL);
+    if (outputURL && status == 0) *outputURL = url;
+    else CFRelease(url);
+    return status;
 }
 int32_t LSSharedFileListItemRemove(LSSharedFileListRef list,LSSharedFileListItemRef item) {
     MineLSSharedList *model=listValue(list);MineLSSharedItem *entry=itemValue(item);

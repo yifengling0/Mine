@@ -79,6 +79,16 @@ CFNumberType CFNumberGetType(CFNumberRef number) {
     }
 }
 
+CFIndex CFNumberGetByteSize(CFNumberRef number) {
+    switch (CFNumberGetType(number)) {
+    case kCFNumberSInt8Type: return 1;
+    case kCFNumberSInt16Type: return 2;
+    case kCFNumberSInt32Type: case kCFNumberFloat32Type: return 4;
+    case kCFNumberSInt64Type: case kCFNumberFloat64Type: return 8;
+    default: return 0;
+    }
+}
+
 CFComparisonResult CFNumberCompare(CFNumberRef left, CFNumberRef right, void *context) {
     (void)context;
     NSNumber *a = (NSNumber *)left, *b = (NSNumber *)right;

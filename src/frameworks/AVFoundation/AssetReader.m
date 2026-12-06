@@ -5,12 +5,14 @@
 #import "MineAVAudioReaderInternal.h"
 #import "MineAVCompositionInternal.h"
 #import "MineAVVideoComposition.h"
+#import "MineMovieTransform.h"
 #include <mine/asset_reader_abi.h>
 #include <mine/prores_abi.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void readerRaise(NSString *reason) __attribute__((noreturn));
@@ -34,6 +36,35 @@ static int openAsset(AVURLAsset *asset) {
     return open(asset.URL.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
 }
 
+static void readTrackGeometry(int fd, int32_t identifier, CGSize *size, CGAffineTransform *transform) {
+    struct stat file;
+    MovieBox movie;
+    if (fstat(fd, &file) || !S_ISREG(file.st_mode) || file.st_size < 8 ||
+        !findBox(fd, (MovieBox){0, (uint64_t)file.st_size, 0}, 'moov', &movie))
+        return;
+    uint64_t position = movie.begin;
+    for (unsigned index = 0; position < movie.end && index < 4096; ++index) {
+        MovieBox track, header;
+        if (!boxAt(fd, position, movie.end, &track)) break;
+        position = track.end;
+        uint8_t fields[96];
+        if (track.kind != 'trak' || !findBox(fd, track, 'tkhd', &header) ||
+            header.end - header.begin < 84 || !readAt(fd, header.begin, fields, 1) || fields[0] > 1)
+            continue;
+        BOOL wide = fields[0] == 1;
+        size_t length = wide ? 96 : 84;
+        if (header.end - header.begin < length || !readAt(fd, header.begin, fields, length))
+            continue;
+        if (big32(fields + (wide ? 20 : 12)) != (uint32_t)identifier) continue;
+        const uint8_t *matrix = fields + (wide ? 52 : 40);
+        if (size->width <= 0 || size->height <= 0)
+            *size = CGSizeMake(big32(matrix + 36) / 65536.0, big32(matrix + 40) / 65536.0);
+        if (big32(matrix + 8) == 0 && big32(matrix + 20) == 0 && big32(matrix + 32) == (1U << 30))
+            *transform = movieAffineTransform(matrix);
+        return;
+    }
+}
+
 @interface AVAssetTrack ()
 - (instancetype)initWithMineAsset:(AVAsset *)asset metadata:(mine_reader_track)metadata;
 @property(nonatomic,readonly) int32_t mineStreamIndex;
@@ -46,6 +77,9 @@ static int openAsset(AVURLAsset *asset) {
     NSArray *_formatDescriptions;
     MineAVSampleTable *_sampleTable;
     BOOL _sampleTableLoaded;
+    BOOL _geometryLoaded;
+    CGSize _naturalSize;
+    CGAffineTransform _transform;
 }
 - (instancetype)initWithMineAsset:(AVAsset *)asset metadata:(mine_reader_track)metadata {
     if((self=[super init])) {
@@ -118,7 +152,40 @@ static int openAsset(AVURLAsset *asset) {
     default:return @"meta";
     }
 }
-- (CGSize)naturalSize { return NSMakeSize(_metadata.width,_metadata.height); }
+- (void)mineLoadGeometry {
+    @synchronized(self) {
+        if (!_geometryLoaded) {
+            _transform = CGAffineTransformIdentity;
+            _naturalSize = CGSizeMake(_metadata.width, _metadata.height);
+            AVAsset *asset = self.asset;
+            if ([asset isKindOfClass:AVURLAsset.class]) {
+                int fd = openAsset((AVURLAsset *)asset);
+                if (fd >= 0) {
+                    readTrackGeometry(fd, self.trackID, &_naturalSize, &_transform);
+                    close(fd);
+                }
+            }
+            _geometryLoaded = YES;
+        }
+    }
+}
+- (CGSize)naturalSize { [self mineLoadGeometry]; return _naturalSize; }
+- (CGAffineTransform)preferredTransform { [self mineLoadGeometry]; return _transform; }
+- (AVKeyValueStatus)statusOfValueForKey:(NSString *)key error:(NSError **)error {
+    if (error) *error = nil;
+    if ([@[@"naturalSize", @"preferredTransform", @"nominalFrameRate", @"estimatedDataRate", @"timeRange"]
+        containsObject:key])
+        return AVKeyValueStatusLoaded;
+    if (error) *error = [NSError errorWithDomain:AVFoundationErrorDomain code:-11838
+        userInfo:@{NSLocalizedDescriptionKey: @"This track does not provide the requested property."}];
+    return AVKeyValueStatusFailed;
+}
+- (void)loadValuesAsynchronouslyForKeys:(NSArray<NSString *> *)keys
+                      completionHandler:(void (^)(void))handler {
+    if ([keys containsObject:@"preferredTransform"] || [keys containsObject:@"naturalSize"])
+        [self mineLoadGeometry];
+    if (handler) handler();
+}
 - (float)nominalFrameRate { return (float)_metadata.frame_rate; }
 - (float)estimatedDataRate { return (float)_metadata.bit_rate; }
 - (CMTimeRange)timeRange {

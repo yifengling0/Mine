@@ -102,6 +102,10 @@ int sigsuspend(const sigset_t *mask) {
 int kill(pid_t pid, int signal) {
     return mine_host_signal_kill(pid, signal);
 }
+int killpg(pid_t pgrp, int signal) {
+    if (pgrp < 0) { errno = EINVAL; return -1; }
+    return kill(-pgrp, signal);
+}
 int pthread_kill(pthread_t thread, int signal) {
     return mine_host_thread_kill(thread, signal);
 }

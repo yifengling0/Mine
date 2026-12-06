@@ -35,7 +35,15 @@ public struct URL : ReferenceConvertible, Equatable {
                 result[key] = value
             }
         }
-        return URLResourceValues(allValues: result)
+        return URLResourceValues(readValues: result)
+    }
+
+    public mutating func setResourceValues(_ values: URLResourceValues) throws {
+        try _url.setResourceValues(values.updatedValues._bridgeToObjectiveC())
+    }
+
+    public mutating func removeCachedResourceValue(forKey key: URLResourceKey) {
+        _url.removeCachedResourceValue(forKey: key)
     }
 
     public func bookmarkData(options: BookmarkCreationOptions = [],
@@ -45,6 +53,42 @@ public struct URL : ReferenceConvertible, Equatable {
             includingResourceValuesForKeys: keys.map { $0.map(\.rawValue)._bridgeToObjectiveC() },
             relativeTo: base?._bridgeToObjectiveC())
         return Data(referencing: data)
+    }
+
+    public init(resolvingBookmarkData bookmarkData: __shared Data, options: BookmarkResolutionOptions = [],
+                relativeTo url: __shared URL? = nil, bookmarkDataIsStale: inout Bool) throws {
+        var stale: ObjCBool = false
+        defer { bookmarkDataIsStale = stale.boolValue }
+        let resolved = try NSURL(byResolvingBookmarkData: bookmarkData._bridgeToObjectiveC(), options: options,
+                                 relativeTo: url?._bridgeToObjectiveC(), bookmarkDataIsStale: &stale)
+        self.init(reference: resolved)
+    }
+
+    public init(resolvingAliasFileAt url: __shared URL, options: BookmarkResolutionOptions = []) throws {
+        let resolved = try NSURL(byResolvingAliasFileAt: url._bridgeToObjectiveC(), options: options)
+        self.init(reference: resolved)
+    }
+
+    public func checkResourceIsReachable() throws -> Bool {
+        try _url.checkResourceIsReachable()
+        return true
+    }
+
+    public init(for directory: NSSearchPathDirectory, in domain: NSSearchPathDomainMask,
+                appropriateFor url: URL? = nil, create: Bool = false) throws {
+        guard let manager = NSFileManager.default() else { throw CocoaError(.fileReadUnknown) }
+        let resolved = try manager.url(for: directory, in: domain,
+                                       appropriateFor: url?._bridgeToObjectiveC(), create: create)
+        self.init(reference: resolved)
+    }
+
+    @_disfavoredOverload
+    public init(for directory: Int, in domain: Int, appropriateFor url: URL?, create: Bool) throws {
+        guard let search = NSSearchPathDirectory(rawValue: UInt(bitPattern: directory)) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        try self.init(for: search, in: NSSearchPathDomainMask(rawValue: UInt(bitPattern: domain)),
+                      appropriateFor: url, create: create)
     }
 
     public func startAccessingSecurityScopedResource() -> Bool {
@@ -642,9 +686,26 @@ extension URL {
     }
 
     public static var applicationSupportDirectory: URL {
-        if let url = NSFileManager.default()?.urls(forDirectory: Int(NSApplicationSupportDirectory), inDomains: Int(NSUserDomainMask))?.firstObject as? NSURL {
+        if let url = NSFileManager.default()?.urls(for: .applicationSupportDirectory, inDomains: .userDomainMask)?.firstObject as? NSURL {
             return URL(reference:url)
         }
         return URL(fileURLWithPath: NSHomeDirectory(), isDirectory:true).appendingPathComponent("Library/Application Support", isDirectory:true)
+    }
+
+    public static var temporaryDirectory: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    }
+
+    public static var applicationDirectory: URL {
+        defaultLocalDirectory(.applicationDirectory, fallback: "/Applications")
+    }
+
+    public static var userDirectory: URL {
+        defaultLocalDirectory(.userDirectory, fallback: "/Users")
+    }
+
+    private static func defaultLocalDirectory(_ directory: NSSearchPathDirectory, fallback: String) -> URL {
+        (try? URL(for: directory, in: .localDomainMask)) ??
+            URL(fileURLWithPath: fallback, isDirectory: true)
     }
 }

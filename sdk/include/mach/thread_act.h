@@ -12,6 +12,7 @@ extern "C" {
 kern_return_t thread_info(thread_act_t, thread_flavor_t, thread_info_t, mach_msg_type_number_t *);
 kern_return_t thread_suspend(thread_act_t);
 kern_return_t thread_resume(thread_act_t);
+kern_return_t thread_terminate(thread_act_t);
 kern_return_t thread_get_exception_ports(thread_act_t, exception_mask_t, exception_mask_array_t,
     mach_msg_type_number_t *, exception_handler_array_t, exception_behavior_array_t, exception_flavor_array_t);
 kern_return_t thread_set_exception_ports(thread_act_t, exception_mask_t, mach_port_t,

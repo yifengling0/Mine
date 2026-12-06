@@ -31,6 +31,7 @@
 @end
 @interface NSTextView (MineTextLayout)
 - (void)mineTextLayoutChanged;
+- (void)mineAttachTextContainer:(NSTextContainer *)container;
 @end
 @interface MineSecureFieldEditor : NSTextView
 @end

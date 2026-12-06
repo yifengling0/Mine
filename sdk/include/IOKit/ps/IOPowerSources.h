@@ -10,7 +10,9 @@ extern "C" {
 CFTimeInterval IOPSGetTimeRemainingEstimate(void);
 typedef void (*IOPowerSourceCallbackType)(void *);
 CFTypeRef IOPSCopyPowerSourcesInfo(void);
+CFDictionaryRef IOPSCopyExternalPowerAdapterDetails(void);
 CFArrayRef IOPSCopyPowerSourcesList(CFTypeRef);
+CFStringRef IOPSGetProvidingPowerSourceType(CFTypeRef);
 CFDictionaryRef IOPSGetPowerSourceDescription(CFTypeRef, CFTypeRef);
 CFRunLoopSourceRef IOPSNotificationCreateRunLoopSource(IOPowerSourceCallbackType, void *);
 #ifdef __cplusplus

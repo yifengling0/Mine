@@ -189,6 +189,8 @@ void xpc_connection_send_message(xpc_connection_t, xpc_object_t);
 xpc_object_t xpc_connection_send_message_with_reply_sync(xpc_connection_t, xpc_object_t) MINE_XPC_RETAINED;
 #ifdef __BLOCKS__
 typedef void (^xpc_handler_t)(xpc_object_t);
+typedef void (^xpc_connection_handler_t)(xpc_connection_t);
+__attribute__((noreturn)) void xpc_main(xpc_connection_handler_t);
 void xpc_connection_set_event_handler(xpc_connection_t, xpc_handler_t);
 void xpc_connection_send_message_with_reply(xpc_connection_t, xpc_object_t, dispatch_queue_t, xpc_handler_t);
 void xpc_connection_send_barrier(xpc_connection_t, dispatch_block_t);

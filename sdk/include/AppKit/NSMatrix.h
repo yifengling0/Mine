@@ -23,6 +23,7 @@ enum { NSRadioModeMatrix, NSHighlightModeMatrix, NSListModeMatrix, NSTrackModeMa
 @property(readonly) NSInteger numberOfRows, numberOfColumns, selectedRow, selectedColumn;
 @property(readonly, copy) NSArray<NSCell *> *cells, *selectedCells;
 @property(readonly) NSCell *selectedCell;
+@property(nonatomic, assign) NSCell *keyCell;
 - (void)getNumberOfRows:(NSInteger *)rows columns:(NSInteger *)cols;
 - (BOOL)getRow:(NSInteger *)row column:(NSInteger *)col ofCell:(NSCell *)cell;
 - (BOOL)getRow:(NSInteger *)row column:(NSInteger *)col forPoint:(NSPoint)p;
@@ -40,6 +41,7 @@ enum { NSRadioModeMatrix, NSHighlightModeMatrix, NSListModeMatrix, NSTrackModeMa
 - (void)setState:(NSInteger)value atRow:(NSInteger)row column:(NSInteger)col;
 - (void)insertRow:(NSInteger)i;
 - (void)addRow;
+- (void)addRowWithCells:(NSArray<NSCell *> *)cells;
 - (void)removeRow:(NSInteger)i;
 - (void)insertColumn:(NSInteger)i;
 - (void)addColumn;

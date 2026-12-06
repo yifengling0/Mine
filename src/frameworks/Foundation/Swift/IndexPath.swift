@@ -63,6 +63,9 @@ public struct IndexPath : ReferenceConvertible, Equatable, Hashable, MutableColl
     public static func < (lhs: IndexPath, rhs: IndexPath) -> Bool {
         lhs._indexes.lexicographicallyPrecedes(rhs._indexes)
     }
+    public static func > (lhs: IndexPath, rhs: IndexPath) -> Bool {
+        rhs < lhs
+    }
 }
 
 extension IndexPath : _ObjectiveCBridgeable {

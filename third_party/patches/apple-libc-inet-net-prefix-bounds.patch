@@ -1,0 +1,11 @@
+--- a/net/FreeBSD/inet_net_pton.c
++++ b/net/FreeBSD/inet_net_pton.c
+@@ -358,7 +358,7 @@
+ 		const int n = tp - colonp;
+ 		int i;
+ 
+-		if (tp == endp)
++		if (tp >= endp)
+ 			goto enoent;
+ 		for (i = 1; i <= n; i++) {
+ 			endp[- i] = colonp[n - i];

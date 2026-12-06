@@ -118,6 +118,7 @@ def apple_libc():
         tar.extractall(source.parent, members=entries, filter='data')
     if not all((source / file).is_file() for file in recipe['required_source_files']):
         raise RuntimeError('incomplete official Apple Libc error-table archive')
+    apply_patches(source, item['patches'])
     return source
 
 def blocks():
@@ -218,7 +219,7 @@ def portable_runtime(name):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('component', choices=['llvm', 'apple-libc', 'blocks', 'dispatch', 'objc-trampolines', 'objc4', 'openlibm', 'bzip2', 'zlib', 'lzfse', 'apfs-fuse', 'cups', 'quirc', 'expat', 'libxml2', 'sqlite', 'lcms2', 'xar', 'icu', 'text', 'network', 'graphics', 'ffmpeg-video', 'nv-codec-headers', 'soundanalysis', 'vision-detector', 'vlc', 'verify'])
+    parser.add_argument('component', choices=['llvm', 'apple-libc', 'blocks', 'dispatch', 'objc-trampolines', 'objc4', 'openlibm', 'bzip2', 'zlib', 'lzfse', 'apfs-fuse', 'cups', 'quirc', 'expat', 'libxml2', 'apple-ncurses', 'apple-libedit', 'sqlite', 'lcms2', 'xar', 'icu', 'text', 'network', 'graphics', 'ffmpeg-video', 'nv-codec-headers', 'soundanalysis', 'vision-detector', 'vlc', 'verify'])
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     if args.component == 'llvm':
@@ -244,7 +245,7 @@ def main():
     elif args.component == 'ffmpeg-video':
         print(portable_runtime('nv-codec-headers'))
         print(portable_runtime('ffmpeg-video'))
-    elif args.component in ('openlibm', 'bzip2', 'zlib', 'lzfse', 'apfs-fuse', 'cups', 'quirc', 'expat', 'libxml2', 'sqlite', 'lcms2', 'xar', 'nv-codec-headers'):
+    elif args.component in ('openlibm', 'bzip2', 'zlib', 'lzfse', 'apfs-fuse', 'cups', 'quirc', 'expat', 'libxml2', 'apple-ncurses', 'apple-libedit', 'sqlite', 'lcms2', 'xar', 'nv-codec-headers'):
         print(portable_runtime(args.component))
     elif args.component == 'icu':
         print(portable_runtime('apple-icu'))

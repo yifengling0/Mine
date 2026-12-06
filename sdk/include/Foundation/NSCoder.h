@@ -18,6 +18,8 @@
 @protocol NSSecureCoding <NSCoding>
 + (BOOL)supportsSecureCoding;
 @end
+@interface NSString (NSStringSecureCoding) <NSSecureCoding>
+@end
 FOUNDATION_EXPORT NSExceptionName const NSInvalidUnarchiveOperationException;
 typedef NS_ENUM(NSInteger, NSDecodingFailurePolicy) {
     NSDecodingFailurePolicyRaiseException = 0,

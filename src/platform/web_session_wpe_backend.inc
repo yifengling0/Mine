@@ -104,6 +104,7 @@ static WPEDisplay *create_display(const char *node) {
 static void mine_web_configure(WebKitSettings *settings,uint32_t options,gboolean accelerated) {
     (void)accelerated;
     webkit_settings_set_enable_javascript(settings,!(options&MINE_WEB_DISABLE_JAVASCRIPT));
+    webkit_settings_set_enable_fullscreen(settings, !(options & MINE_WEB_DISABLE_FULLSCREEN));
     webkit_settings_set_auto_load_images(settings,!(options&MINE_WEB_DISABLE_IMAGES));
     webkit_settings_set_javascript_can_open_windows_automatically(settings,!(options&MINE_WEB_DISABLE_SCRIPT_WINDOWS));
 }

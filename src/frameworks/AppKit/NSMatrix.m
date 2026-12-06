@@ -8,16 +8,21 @@
     NSMutableArray *_rows;
     NSInteger _columns;
     NSMutableSet *_selection;
-    NSCell *_lead, *_pressed;
+    NSCell *_lead, *_pressed, *_keyCell;
     Class _maker;
     NSMutableDictionary *_cellToolTips;
     NSUInteger _bindingSelectionDepth;
 }
 + (void)initialize {
-    if (self==NSMatrix.class) [self exposeBinding:NSSelectedIndexBinding];
+    if (self == NSMatrix.class) {
+        [self exposeBinding:NSSelectedIndexBinding];
+        [self exposeBinding:NSSelectedTagBinding];
+    }
 }
 + (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key {
-    return [key isEqual:@"mineBindingSelectedIndex"] ? NO : [super automaticallyNotifiesObserversForKey:key];
+    if ([key isEqual:@"mineBindingSelectedIndex"] || [key isEqual:@"selectedTag"] ||
+        [key isEqual:@"mineBindingSelectedTag"]) return NO;
+    return [super automaticallyNotifiesObserversForKey:key];
 }
 - (NSNumber *)mineBindingSelectedIndex {
     NSInteger row=self.selectedRow,column=self.selectedColumn;
@@ -28,11 +33,25 @@
     if (index<0) [self deselectAllCells];
     else if (_columns) [self selectCellAtRow:index/_columns column:index%_columns];
 }
+- (NSNumber *)mineBindingSelectedTag { return @(self.selectedTag); }
+- (void)setMineBindingSelectedTag:(NSNumber *)value {
+    if (value) [self selectCellWithTag:value.integerValue];
+    else [self deselectAllCells];
+}
++ (NSSet *)keyPathsForValuesAffectingMineBindingSelectedTag {
+    return [NSSet setWithObject:@"selectedTag"];
+}
 - (void)mineBeginBindingSelectionChange {
-    if (_bindingSelectionDepth++==0) [self willChangeValueForKey:@"mineBindingSelectedIndex"];
+    if (_bindingSelectionDepth++ == 0) {
+        [self willChangeValueForKey:@"mineBindingSelectedIndex"];
+        [self willChangeValueForKey:@"selectedTag"];
+    }
 }
 - (void)mineEndBindingSelectionChange {
-    if (--_bindingSelectionDepth==0) [self didChangeValueForKey:@"mineBindingSelectedIndex"];
+    if (--_bindingSelectionDepth == 0) {
+        [self didChangeValueForKey:@"selectedTag"];
+        [self didChangeValueForKey:@"mineBindingSelectedIndex"];
+    }
 }
 - (instancetype)initWithFrame:(NSRect)f {
     return [self initWithFrame:f
@@ -114,6 +133,7 @@
     if(selected)[self selectCell:selected];
     else if(row>=0 && column>=0)[self selectCellAtRow:row column:column];
     else if(_mode!=NSListModeMatrix && _lead)[self selectCell:_lead];
+    [self invalidateIntrinsicContentSize];
     return self;
 }
 - (BOOL)isFlipped {
@@ -175,13 +195,14 @@
     [self mineBeginBindingSelectionChange];
     @try {
         // Selection belongs to the matrix position, not to the removed cell object.
-        BOOL selected=[_selection containsObject:old],lead=(_lead==old);
+        BOOL selected=[_selection containsObject:old],lead=(_lead==old),key=(_keyCell==old);
         [cell retain];
         [self mineDiscard:old];
         [_rows[r] replaceObjectAtIndex:c withObject:cell];
         cell.controlView=self;
         if(selected)[_selection addObject:cell];
         if(lead)_lead=cell;
+        if(key)_keyCell=cell;
         [cell release];
         [self setNeedsDisplayInRect:[self cellFrameAtRow:r column:c]];
     } @finally { [self mineEndBindingSelectionChange]; }
@@ -270,6 +291,13 @@
 }
 - (NSCell *)selectedCell {
     return _lead;
+}
+- (NSCell *)keyCell {
+    return _keyCell ?: _lead ?: [self cellAtRow:0 column:0];
+}
+- (void)setKeyCell:(NSCell *)cell {
+    if (cell && ![self getRow:NULL column:NULL ofCell:cell]) return;
+    _keyCell = cell;
 }
 - (NSInteger)selectedRow {
     NSInteger r;
@@ -373,6 +401,7 @@
     [self setNeedsDisplay:YES];
 }
 - (void)mineDiscard:(NSCell *)v {
+    if (_keyCell == v) _keyCell = nil;
     [_cellToolTips removeObjectForKey:[NSValue valueWithPointer:v]];
     if ([_selection containsObject:v])
         [self mineRemoveSelection:v];
@@ -397,6 +426,7 @@
                 [self mineDiscard:_rows[i][j]];
         [_rows setArray:next];
         _columns = c;
+        [self invalidateIntrinsicContentSize];
         [self mineEnsureSelection];
     } @finally { [self mineEndBindingSelectionChange]; }
 }
@@ -409,11 +439,44 @@
         for (NSInteger j = 0; j < _columns; j++)
             [row addObject:[self mineNewCell]];
         [_rows insertObject:row atIndex:i];
+        [self invalidateIntrinsicContentSize];
         [self mineEnsureSelection];
     } @finally { [self mineEndBindingSelectionChange]; }
 }
 - (void)addRow {
     [self insertRow:self.numberOfRows];
+}
+- (void)addRowWithCells:(NSArray<NSCell *> *)cells {
+    NSUInteger supplied = cells.count;
+    if (!supplied) {
+        [self addRow];
+        return;
+    }
+
+    BOOL empty = !self.numberOfRows || !_columns;
+    NSUInteger columns = empty ? supplied : (NSUInteger)_columns;
+    NSUInteger used = MIN(columns, supplied);
+    for (NSUInteger column = 0; column < used; column++)
+        if (![cells[column] isKindOfClass:NSCell.class])
+            mineRaise(NSInvalidArgumentException, @"Matrix requires a cell");
+
+    [self mineBeginBindingSelectionChange];
+    @try {
+        NSMutableArray *row = [NSMutableArray arrayWithCapacity:columns];
+        for (NSUInteger column = 0; column < used; column++)
+            [row addObject:cells[column]];
+        while (row.count < columns)
+            [row addObject:[self mineNewCell]];
+        if (empty) {
+            [_rows removeAllObjects];
+            _columns = columns;
+        }
+        [_rows addObject:row];
+        [self invalidateIntrinsicContentSize];
+        for (NSCell *cell in row)
+            cell.controlView = self;
+        [self mineEnsureSelection];
+    } @finally { [self mineEndBindingSelectionChange]; }
 }
 - (void)removeRow:(NSInteger)i {
     if (i < 0 || i >= self.numberOfRows)
@@ -423,6 +486,7 @@
         for (NSCell *c in _rows[i])
             [self mineDiscard:c];
         [_rows removeObjectAtIndex:i];
+        [self invalidateIntrinsicContentSize];
         [self mineEnsureSelection];
     } @finally { [self mineEndBindingSelectionChange]; }
 }
@@ -437,6 +501,7 @@
         for (NSInteger j = 0; j < self.numberOfRows; j++)
             [_rows[j] insertObject:newCells[j] atIndex:i];
         _columns++;
+        [self invalidateIntrinsicContentSize];
         [self mineEnsureSelection];
     } @finally { [self mineEndBindingSelectionChange]; }
 }
@@ -453,6 +518,7 @@
             [row removeObjectAtIndex:i];
         }
         _columns--;
+        [self invalidateIntrinsicContentSize];
         [self mineEnsureSelection];
     } @finally { [self mineEndBindingSelectionChange]; }
 }
@@ -460,19 +526,23 @@
     if (!isfinite(s.width) || !isfinite(s.height) || s.width < 0 || s.height < 0)
         mineRaise(NSInvalidArgumentException, @"Invalid matrix cell size");
     _cellSize = s;
+    [self invalidateIntrinsicContentSize];
     [self setNeedsDisplay:YES];
 }
 - (void)setIntercellSpacing:(NSSize)s {
     if (!isfinite(s.width) || !isfinite(s.height) || s.width < 0 || s.height < 0)
         mineRaise(NSInvalidArgumentException, @"Invalid matrix spacing");
     _intercellSpacing = s;
+    [self invalidateIntrinsicContentSize];
     [self setNeedsDisplay:YES];
 }
+- (NSSize)intrinsicContentSize {
+    NSInteger rows = self.numberOfRows;
+    return NSMakeSize(_columns * _cellSize.width + MAX(0, _columns - 1) * _intercellSpacing.width,
+                      rows * _cellSize.height + MAX(0, rows - 1) * _intercellSpacing.height);
+}
 - (void)sizeToCells {
-    NSInteger n = self.numberOfRows;
-    [self setFrameSize:NSMakeSize(_columns * _cellSize.width +
-                                      MAX(0, _columns - 1) * _intercellSpacing.width,
-                                  n * _cellSize.height + MAX(0, n - 1) * _intercellSpacing.height)];
+    [self setFrameSize:self.intrinsicContentSize];
 }
 - (void)drawRect:(NSRect)dirty {
     for (NSInteger r = 0; r < self.numberOfRows; r++)
@@ -515,6 +585,7 @@
     [self setNeedsDisplay:YES];
     if (!self.enabled || !v.enabled || v != [self mineCellAtEvent:e])
         return;
+    self.keyCell = v;
     [self mineBeginBindingSelectionChange];
     @try {
         if (_mode == NSListModeMatrix && (e.modifierFlags & NSEventModifierFlagCommand) &&

@@ -20,7 +20,43 @@ static NSEvent *event(NSMatrix *matrix,BOOL up){return [NSEvent mouseEventWithTy
 static void pixel(NSMatrix *matrix,BOOL red){
  uint32_t *p=calloc(40*40,4);CHECK(p);NSGraphicsContext *old=[NSGraphicsContext.currentContext retain];NSGraphicsContext *ctx=[NSGraphicsContext mineContextWithPixels:p width:40 height:40];[NSGraphicsContext setCurrentContext:ctx];[matrix mineDrawTreeInContext:ctx];uint32_t value=p[10*40+30];[NSGraphicsContext setCurrentContext:old];[old release];CHECK(red?((value>>16)&255)>200&&(value&255)<20:(value&255)>200&&((value>>16)&255)<20);
 }
+static void checkAddRowWithCells(void) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    NSMatrix *matrix = [[NSMatrix alloc] initWithFrame:NSMakeRect(0, 0, 250, 100)];
+    NSCell *first = [OwnedCell new];
+    NSCell *second = [OwnedCell new];
+    NSCell *third = [OwnedCell new];
+    NSCell *fourth = [OwnedCell new];
+    NSCell *extra = [OwnedCell new];
+    [matrix addRowWithCells:@[first, second]];
+    CHECK(matrix.numberOfRows == 1 && matrix.numberOfColumns == 2);
+    CHECK([matrix cellAtRow:0 column:0] == first && [matrix cellAtRow:0 column:1] == second);
+    CHECK(first.controlView == matrix && second.controlView == matrix);
+    CHECK(matrix.selectedCell == first && first.state == NSControlStateValueOn);
+
+    matrix.needsDisplay = NO;
+    [matrix addRowWithCells:@[third, fourth, extra]];
+    CHECK(matrix.needsDisplay);
+    CHECK(matrix.numberOfRows == 2 && matrix.numberOfColumns == 2);
+    CHECK([matrix cellAtRow:1 column:0] == third && [matrix cellAtRow:1 column:1] == fourth);
+    CHECK(third.controlView == matrix && fourth.controlView == matrix && !extra.controlView);
+    CHECK(matrix.selectedCells.count == 1 && matrix.selectedCell == first && matrix.selectedRow == 0);
+
+    [matrix addRowWithCells:@[extra]];
+    CHECK([matrix cellAtRow:2 column:0] == extra && [matrix cellAtRow:2 column:1]);
+    [matrix removeRow:2];
+    CHECK(!extra.controlView && matrix.numberOfRows == 2);
+    [matrix release];
+    [pool drain];
+    CHECK(!first.controlView && !second.controlView && !third.controlView && !fourth.controlView);
+    [first release];
+    [second release];
+    [third release];
+    [fourth release];
+    [extra release];
+}
 int main(void){@autoreleasepool{
+ checkAddRowWithCells();
  NSAutoreleasePool *temporary=[NSAutoreleasePool new];
  NSMatrix *m=[[NSMatrix alloc]initWithFrame:NSMakeRect(0,0,40,40) mode:NSListModeMatrix cellClass:OwnedCell.class numberOfRows:2 numberOfColumns:2];m.cellSize=NSMakeSize(20,20);m.intercellSpacing=NSZeroSize;
  NSCell *tipCell=[m cellAtRow:0 column:1];m.toolTip=@"matrix fallback";
@@ -41,5 +77,5 @@ int main(void){@autoreleasepool{
  ActionTarget *target=[ActionTarget new];m.target=target;m.action=@selector(pick:);[m mouseDown:event(m,NO)];OwnedCell *during=[OwnedCell new];[m putCell:during atRow:1 column:0];[m mouseUp:event(m,YES)];CHECK(actions==0&&m.selectedCell==during);[during release];
  CHECK(next.controlView==nil);[next release];[replacement retain];[m release];[temporary drain];CHECK(replacement.controlView==nil);[replacement release];[target release];
  NSAutoreleasePool *lifePool=[NSAutoreleasePool new];NSMatrix *life=[[NSMatrix alloc]initWithFrame:NSMakeRect(0,0,20,20) mode:NSRadioModeMatrix cellClass:NSCell.class numberOfRows:1 numberOfColumns:1];OwnedCell *held=[OwnedCell new];[life putCell:held atRow:0 column:0];count=deaths;[held release];CHECK(deaths==count);NSCell *plain=[NSCell new];[life putCell:plain atRow:0 column:0];CHECK(deaths==count+1);CHECK(plain.controlView==life);[life release];[lifePool drain];CHECK(plain.controlView==nil);[plain release];
- printf("matrix-replace:%u checks real slot identity selection ownership redraw and tracking cancellation\n",checks);
+ printf("matrix-replace:%u checks row insertion slot identity selection ownership redraw and tracking cancellation\n",checks);
 }return 0;}

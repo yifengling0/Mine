@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT -- authored Linux snapshot/Darwin ABI bridge.
 #include "../../sdk/include/mine/network_state_abi.h"
 #include "../../sdk/include/mine/wifi_abi.h"
-#include "../launcher/supervisor.hpp"
+#include "network_events.hpp"
+#include "darwin_errno.hpp"
 #include "../system/threads.hpp"
 #include <cerrno>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <map>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -30,8 +32,8 @@
 #include <sstream>
 #include <string>
 namespace mine {
-extern thread_local int guest_errno;
 namespace {
+#ifndef __OHOS__
 static_assert(sizeof(mine_primary_ipv4)==24 && offsetof(mine_primary_ipv4,interface_name)==8);
 int primaryIPv4(mine_primary_ipv4 *out) {
     if(!out){guest_errno=14;return -1;}
@@ -143,32 +145,43 @@ int pathSnapshot(mine_network_path *out,mine_network_interface *interfaces,uint3
         return 0;
     }catch(const std::bad_alloc&){guest_errno=12;return -1;}
 }
-int eventsOpen() {
-    int fd=::socket(AF_NETLINK,SOCK_RAW|SOCK_NONBLOCK|SOCK_CLOEXEC,NETLINK_ROUTE);
-    if(fd<0){guest_errno=darwin_errno(errno);return -1;}
-    sockaddr_nl address{};address.nl_family=AF_NETLINK;
-    address.nl_groups=RTMGRP_LINK|RTMGRP_IPV4_IFADDR|RTMGRP_IPV6_IFADDR|RTMGRP_IPV4_ROUTE|RTMGRP_IPV6_ROUTE;
-    if(::bind(fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))) {
-        int error=errno;::close(fd);guest_errno=darwin_errno(error);return -1;
-    }
-    return fd;
-}
-int eventsDrain(int fd) {
-    std::array<char,65536> bytes{};int changed=0;
-    while(changed<32) {
-        auto n=::recv(fd,bytes.data(),bytes.size(),MSG_DONTWAIT);
-        if(n<0){if(errno==EINTR)continue;if(errno==EAGAIN || errno==EWOULDBLOCK)return changed;guest_errno=darwin_errno(errno);return -1;}
-        if(!n){guest_errno=5;return -1;}
-        // The socket is bound only to relevant kernel groups. ENOBUFS above is
-        // surfaced as an error, and caller still refreshes the full snapshot.
-        ++changed;
-    }
-    return changed;
-}
+#endif
+
 struct GuestTimeval {int64_t seconds;int32_t micros;int32_t pad;};
 static_assert(sizeof(GuestTimeval)==16);
 int fail(int error){guest_errno=darwin_errno(error);return -1;}
 bool setbit(const uint32_t *set,int fd){return set && (set[unsigned(fd)/32]&(1u<<(unsigned(fd)%32)));}
+
+#ifdef __OHOS__
+int pollGuestDescriptors(pollfd *descriptors, nfds_t count, const timespec *timeout) {
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    constexpr long sliceNanoseconds = 100000000;
+    for (;;) {
+        if (thread_cancel_pending()) return fail(EINTR);
+        timespec slice{0, sliceNanoseconds};
+        if (timeout) {
+            const auto elapsed = steady_clock::now() - start;
+            const auto whole = duration_cast<seconds>(elapsed);
+            const auto fraction = duration_cast<nanoseconds>(elapsed - whole);
+            auto remainingSeconds = timeout->tv_sec - whole.count();
+            auto remainingNanoseconds = timeout->tv_nsec - fraction.count();
+            if (remainingNanoseconds < 0) {
+                --remainingSeconds;
+                remainingNanoseconds += 1000000000;
+            }
+            if (remainingSeconds < 0) slice.tv_nsec = 0;
+            else if (!remainingSeconds)
+                slice.tv_nsec = std::min<long>(sliceNanoseconds, remainingNanoseconds);
+        }
+        const int result = ::ppoll(descriptors, count, &slice, nullptr);
+        if (thread_cancel_pending()) return fail(EINTR);
+        if (result < 0) return fail(errno);
+        if (result || slice.tv_nsec < sliceNanoseconds) return result;
+    }
+}
+#endif
+
 int selectDescriptors(int count,uint32_t *readers,uint32_t *writers,uint32_t *exceptions,const GuestTimeval *time) {
     if(count<0 || (time && (time->seconds<0 || time->micros<0 || time->micros>=1000000)))return fail(EINVAL);
     rlimit limit;if(!getrlimit(RLIMIT_NOFILE,&limit) && uint64_t(count)>limit.rlim_cur)return fail(EINVAL);
@@ -180,14 +193,19 @@ int selectDescriptors(int count,uint32_t *readers,uint32_t *writers,uint32_t *ex
             short events=(wanted&1?POLLIN:0)|(wanted&2?POLLOUT:0)|(wanted&4?POLLPRI:0);
             native.push_back({fd,events,0});requests.push_back(wanted);
         }
+        timespec duration{time?time->seconds:0,time?time->micros*1000L:0};
+#ifdef __OHOS__
+        const int ready = pollGuestDescriptors(native.data(), native.size(), time ? &duration : nullptr);
+        if (ready < 0) return -1;
+#else
         sigset_t saved{},wait{};bool immediate=time && !time->seconds && !time->micros;
         int guarded=immediate?0:thread_poll_wait_begin(&saved,&wait);if(guarded<0)return fail(-guarded);
         struct Scope {int active;const sigset_t*saved;~Scope(){if(active)thread_poll_wait_end(saved);}} scope{guarded,&saved};
         if(thread_cancel_pending())return fail(EINTR);
-        timespec duration{time?time->seconds:0,time?time->micros*1000L:0};
         int ready=::ppoll(native.data(),native.size(),time?&duration:nullptr,guarded?&wait:nullptr);
         if(thread_cancel_pending())return fail(EINTR);
         if(ready<0)return fail(errno);
+#endif
         for(const auto &fd:native)if(fd.revents&POLLNVAL)return fail(EBADF);
         size_t bytes=(size_t(count)+31)/32*4;
         if(readers)std::memset(readers,0,bytes);if(writers)std::memset(writers,0,bytes);if(exceptions)std::memset(exceptions,0,bytes);
@@ -207,11 +225,13 @@ int priority(int which,unsigned who,int value) {
 }
 }
 uintptr_t network_state_symbol(const std::string &name) {
+#ifndef __OHOS__
     if (name == "_mine_host_wifi_interfaces") return reinterpret_cast<uintptr_t>(&mine_host_wifi_interfaces);
     if(name=="_mine_host_network_path_snapshot")return reinterpret_cast<uintptr_t>(&pathSnapshot);
-    if(name=="_mine_host_network_events_open")return reinterpret_cast<uintptr_t>(&eventsOpen);
-    if(name=="_mine_host_network_events_drain")return reinterpret_cast<uintptr_t>(&eventsDrain);
+    if(name=="_mine_host_network_events_open")return reinterpret_cast<uintptr_t>(&openNetworkEvents);
+    if(name=="_mine_host_network_events_drain")return reinterpret_cast<uintptr_t>(&drainNetworkEvents);
     if(name=="_mine_host_network_primary_ipv4")return reinterpret_cast<uintptr_t>(&primaryIPv4);
+#endif
     if(name=="_mine_host_network_select")return reinterpret_cast<uintptr_t>(&selectDescriptors);
     if(name=="_mine_host_network_setpriority")return reinterpret_cast<uintptr_t>(&priority);
     return 0;

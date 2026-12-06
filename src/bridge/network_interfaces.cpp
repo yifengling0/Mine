@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <cstdlib>
 namespace mine {
@@ -96,19 +97,18 @@ protoent *lookupProtocol(const char *name, int number) {
     if (status) guest_errno = darwin_errno(status);
     return status ? nullptr : result;
 }
-int addressFromText(int family,const char *text,void *address) {
-    if(family!=2 && family!=30) {guest_errno=47;return -1;}
-    int result=::inet_pton(family==2?AF_INET:AF_INET6,text,address);
-    if(result<0)guest_errno=darwin_errno(errno);
-    return result;
-}
 uint32_t legacyAddressFromText(const char *text) {
     // Preserve BSD numbers-and-dots (one to four parts, octal and hex), the
     // network-order result, and INADDR_NONE's broadcast/error ambiguity.
     return ::inet_addr(text);
 }
+int parseLegacyAddress(const char *text, void *output) {
+    in_addr address {};
+    if (!text || !::inet_aton(text, &address)) return 0;
+    if (output) std::memcpy(output, &address.s_addr, sizeof(address.s_addr));
+    return 1;
 }
-int guest_inet_pton(int family,const char *text,void *address) { return addressFromText(family,text,address); }
+}
 uintptr_t network_interfaces_symbol(const std::string &name) {
 #define ENTRY(symbol,address) if(name=="_mine_host_" #symbol)return reinterpret_cast<uintptr_t>(address)
     ENTRY(if_nameindex,&names);
@@ -117,8 +117,9 @@ uintptr_t network_interfaces_symbol(const std::string &name) {
     ENTRY(if_indextoname,&indexName);
     ENTRY(lookup_host,&lookupHost);
     ENTRY(lookup_protocol,&lookupProtocol);
-    ENTRY(inet_pton,&addressFromText);
+    ENTRY(inet_pton,&guest_inet_pton);
     ENTRY(inet_addr,&legacyAddressFromText);
+    ENTRY(inet_aton,&parseLegacyAddress);
 #undef ENTRY
     return 0;
 }

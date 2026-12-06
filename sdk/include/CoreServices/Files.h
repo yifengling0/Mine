@@ -67,7 +67,10 @@ _Static_assert(sizeof(FSRef)==80&&sizeof(FSCatalogInfo)==148&&offsetof(FSCatalog
 _Static_assert(sizeof(GetVolParmsInfoBuffer)==44&&offsetof(GetVolParmsInfoBuffer,vMDeviceID)==28,"Files volume ABI");
 #endif
 OSStatus FSPathMakeRef(const UInt8 *path,FSRef *ref,Boolean *isDirectory);
+enum { kFSPathMakeRefDefaultOptions = 0, kFSPathMakeRefDoNotFollowLeafSymlink = 1 };
+OSStatus FSPathMakeRefWithOptions(const UInt8 *path,uint32_t options,FSRef *ref,Boolean *isDirectory);
 OSStatus FSResolveNodeID(FSVolumeRefNum volume,uint32_t nodeID,FSRef *ref);
+OSStatus FSCopyObjectSync(const FSRef *, const FSRef *, CFStringRef, FSRef *, uint32_t);
 OSStatus FSRefMakePath(const FSRef *ref,UInt8 *path,uint32_t maxPathSize);
 OSErr FSGetResourceForkName(HFSUniStr255 *name);
 struct __CFString const *FSCreateStringFromHFSUniStr(CFAllocatorRef allocator,const HFSUniStr255 *name);

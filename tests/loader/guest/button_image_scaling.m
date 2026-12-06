@@ -19,10 +19,10 @@
 @implementation CapturedImage
 - (void)drawInRect:(NSRect)destination fromRect:(NSRect)source operation:(NSCompositingOperation)op fraction:(CGFloat)alpha {_drawn=destination;}
 @end
-@interface FlippedButton:NSButton
+@interface UnFlippedButton:NSButton
 @end
-@implementation FlippedButton
-- (BOOL)isFlipped{return YES;}
+@implementation UnFlippedButton
+- (BOOL)isFlipped{return NO;}
 @end
 static BOOL near(CGFloat a,CGFloat b){return fabs(a-b)<.00001;}
 static BOOL sameRect(NSRect a,NSRect b){return near(a.origin.x,b.origin.x)&&near(a.origin.y,b.origin.y)&&near(a.size.width,b.size.width)&&near(a.size.height,b.size.height);}
@@ -56,7 +56,7 @@ static void geometry(void){
     CapturedImage *image=[[[CapturedImage alloc]initWithSize:NSMakeSize(128,64)]autorelease];cell.image=image;cell.title=@"Go";cell.imageScaling=NSImageScaleProportionallyUpOrDown;
     NSRect frame=NSMakeRect(4,4,72,56);
     for(NSUInteger pos=NSImageLeft;pos<=NSImageOverlaps;pos++)for(NSUInteger flip=0;flip<2;flip++){
-        NSButton *view=[[[(flip?FlippedButton.class:NSButton.class) alloc]initWithFrame:NSMakeRect(0,0,80,64)]autorelease];
+        NSButton *view=[[[(flip?NSButton.class:UnFlippedButton.class) alloc]initWithFrame:NSMakeRect(0,0,80,64)]autorelease];
         cell.imagePosition=pos;[cell drawInteriorWithFrame:frame inView:view];NSRect imageRect=image.drawn;
         CHECK(NSMinX(imageRect)>=NSMinX(frame)-.00001 && NSMaxX(imageRect)<=NSMaxX(frame)+.00001);
         CHECK(NSMinY(imageRect)>=NSMinY(frame)-.00001 && NSMaxY(imageRect)<=NSMaxY(frame)+.00001);
@@ -67,7 +67,7 @@ static NSData *render(NSButtonCell *cell,uint64_t gpu,NSUInteger scale,BOOL flip
     NSUInteger width=80*scale,height=64*scale;uint32_t *pixels=NULL;const uint32_t background=0xffdedede;
     if(gpu)CHECK(!mine_ui_gpu_begin(gpu,background));else{pixels=malloc(width*height*4);CHECK(pixels);for(NSUInteger i=0;i<width*height;i++)pixels[i]=background;}
     NSGraphicsContext *context=gpu?[NSGraphicsContext mineContextWithGPU:gpu width:width height:height backingScale:scale]:[NSGraphicsContext mineContextWithPixels:pixels width:width height:height backingScale:scale];
-    NSButton *view=[[[(flip?FlippedButton.class:NSButton.class) alloc]initWithFrame:NSMakeRect(0,0,80,64)]autorelease];
+    NSButton *view=[[[(flip?NSButton.class:UnFlippedButton.class) alloc]initWithFrame:NSMakeRect(0,0,80,64)]autorelease];
     [NSGraphicsContext saveGraphicsState];[NSGraphicsContext setCurrentContext:context];[context mineSetView:view];
     NSRect rect=NSMakeRect(4,4,72,56);NSRectClip(rect);
     if(reference){NSImageCell *existing=[[[NSImageCell alloc]initImageCell:cell.image]autorelease];existing.imageScaling=cell.imageScaling;[existing drawInteriorWithFrame:rect inView:view];}

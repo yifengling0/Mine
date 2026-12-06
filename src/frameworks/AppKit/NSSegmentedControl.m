@@ -12,6 +12,7 @@
 @property CGFloat width;
 @property NSInteger tag;
 @property BOOL enabled, selected, showsMenuIndicator;
+@property(retain) NSAccessibilityElement *accessibilityElement;
 @end
 @implementation MineSegment
 - (instancetype)init {
@@ -38,7 +39,7 @@
 }
 - (void)dealloc {
     [_label release];
-    [_toolTip release]; [_image release]; [_menu release];
+    [_toolTip release]; [_image release]; [_menu release]; [_accessibilityElement release];
     [super dealloc];
 }
 @end
@@ -72,6 +73,33 @@
     NSInteger _last;
 }
 @dynamic font;
++ (void)initialize {
+    if (self == NSSegmentedCell.class) [self exposeBinding:NSSelectedTagBinding];
+}
++ (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key {
+    return [key isEqual:@"mineBindingSelectedTag"] ? NO : [super automaticallyNotifiesObserversForKey:key];
+}
++ (NSSet *)keyPathsForValuesAffectingMineBindingSelectedTag { return [NSSet setWithObject:@"selectedTag"]; }
+- (NSInteger)selectedTag {
+    NSInteger selected = self.selectedSegment;
+    return selected < 0 ? -1 : [self tagForSegment:selected];
+}
+- (NSNumber *)mineBindingSelectedTag { return @(self.selectedTag); }
+- (void)setMineBindingSelectedTag:(NSNumber *)value {
+    if (value) [self selectSegmentWithTag:value.integerValue];
+    else self.selectedSegment = -1;
+}
+- (void)mineChangeSelectedTag:(void (^)(void))change {
+    NSView *control = self.controlView;
+    [self willChangeValueForKey:@"selectedTag"];
+    [control willChangeValueForKey:@"selectedTag"];
+    @try {
+        change();
+    } @finally {
+        [control didChangeValueForKey:@"selectedTag"];
+        [self didChangeValueForKey:@"selectedTag"];
+    }
+}
 - (instancetype)init {
     if ((self = [super init])) {
         _items = [NSMutableArray new];
@@ -114,12 +142,14 @@
 - (void)setSegmentCount:(NSInteger)n {
     if (n < 0)
         mineRaise(NSInvalidArgumentException, @"Negative segment count");
-    while ((NSInteger)_items.count > n)
-        [_items removeLastObject];
-    while ((NSInteger)_items.count < n)
-        [_items addObject:[[[MineSegment alloc] init] autorelease]];
-    if (_last >= n)
-        _last = -1;
+    if (n == self.segmentCount) return;
+    [self mineChangeSelectedTag:^{
+        while ((NSInteger)_items.count > n)
+            [_items removeLastObject];
+        while ((NSInteger)_items.count < n)
+            [_items addObject:[[[MineSegment alloc] init] autorelease]];
+        if (_last >= n) _last = -1;
+    }];
     [self.controlView setNeedsDisplay:YES];
     [self.controlView invalidateIntrinsicContentSize];
 }
@@ -138,11 +168,19 @@ SEGMENT_FIELD(NSMenu *, Menu, menu, menu, NO)
 SEGMENT_FIELD(BOOL, ShowsMenuIndicator, showsMenuIndicator, showsMenuIndicator, YES)
 SEGMENT_FIELD(NSString *, ToolTip, toolTip, toolTip, NO)
 SEGMENT_FIELD(NSImageScaling, ImageScaling, imageScaling, imageScaling, NO)
-    SEGMENT_FIELD(NSInteger, Tag, tag, tag, NO) SEGMENT_FIELD(CGFloat, Width, width, width, YES)
+    SEGMENT_FIELD(CGFloat, Width, width, width, YES)
         SEGMENT_FIELD(BOOL, Enabled, isEnabled, enabled, NO)
 #undef SEGMENT_FIELD
+- (NSInteger)tagForSegment:(NSInteger)i { return [self mineItem:i].tag; }
+- (void)setTag:(NSInteger)tag forSegment:(NSInteger)i {
+    MineSegment *item = [self mineItem:i];
+    if (item.tag == tag) return;
+    if (i == self.selectedSegment) [self mineChangeSelectedTag:^{ item.tag = tag; }];
+    else item.tag = tag;
+    [self.controlView setNeedsDisplay:YES];
+}
     - (NSInteger)selectedSegment {
-    if (_last >= 0 && [self mineItem:_last].selected)
+    if (_last >= 0 && _last < self.segmentCount && [self mineItem:_last].selected)
         return _last;
     for (NSInteger i = 0; i < self.segmentCount; i++)
         if ([self mineItem:i].selected)
@@ -151,14 +189,13 @@ SEGMENT_FIELD(NSImageScaling, ImageScaling, imageScaling, imageScaling, NO)
 }
 - (void)setSelected:(BOOL)b forSegment:(NSInteger)i {
     MineSegment *s = [self mineItem:i];
-    if (b && self.trackingMode != NSSegmentSwitchTrackingSelectAny)
-        for (MineSegment *part in _items)
-            part.selected = NO;
-    s.selected = b;
-    if (b)
-        _last = i;
-    else if (_last == i)
-        _last = -1;
+    [self mineChangeSelectedTag:^{
+        if (b && self.trackingMode != NSSegmentSwitchTrackingSelectAny)
+            for (MineSegment *part in _items) part.selected = NO;
+        s.selected = b;
+        if (b) _last = i;
+        else if (_last == i) _last = -1;
+    }];
     [self.controlView setNeedsDisplay:YES];
 }
 - (BOOL)isSelectedForSegment:(NSInteger)i {
@@ -166,9 +203,11 @@ SEGMENT_FIELD(NSImageScaling, ImageScaling, imageScaling, imageScaling, NO)
 }
 - (void)setSelectedSegment:(NSInteger)i {
     if (i == -1) {
-        for (MineSegment *s in _items)
-            s.selected = NO;
-        _last = -1;
+        if (self.selectedSegment < 0) return;
+        [self mineChangeSelectedTag:^{
+            for (MineSegment *s in _items) s.selected = NO;
+            _last = -1;
+        }];
         [self.controlView setNeedsDisplay:YES];
     } else
         [self setSelected:YES forSegment:i];
@@ -300,6 +339,20 @@ SEGMENT_FIELD(NSImageScaling, ImageScaling, imageScaling, imageScaling, NO)
     copy.segmentStyle = _segmentStyle;
     return copy;
 }
+- (NSArray *)accessibilityChildren {
+    NSMutableArray *children = [NSMutableArray arrayWithCapacity:_items.count];
+    for (NSUInteger i = 0; i < _items.count; ++i) {
+        MineSegment *seg = _items[i];
+        if (!seg.accessibilityElement) {
+            seg.accessibilityElement = [NSAccessibilityElement accessibilityElementWithRole:@"AXRadioButton"
+                                                                                    frame:NSZeroRect
+                                                                                    label:seg.label
+                                                                                   parent:self.controlView ?: (id)self];
+        }
+        [children addObject:seg.accessibilityElement];
+    }
+    return children;
+}
 - (void)dealloc {
     [_items release];
     [super dealloc];
@@ -310,9 +363,18 @@ SEGMENT_FIELD(NSImageScaling, ImageScaling, imageScaling, imageScaling, NO)
     BOOL _tracking;
 }
 + (void)initialize {
-    if (self == NSSegmentedControl.class)
+    if (self == NSSegmentedControl.class) {
         [self setCellClass:NSSegmentedCell.class];
+        [self exposeBinding:NSSelectedTagBinding];
+    }
 }
++ (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key {
+    return [key isEqual:@"mineBindingSelectedTag"] ? NO : [super automaticallyNotifiesObserversForKey:key];
+}
++ (NSSet *)keyPathsForValuesAffectingMineBindingSelectedTag { return [NSSet setWithObject:@"selectedTag"]; }
+- (NSInteger)selectedTag { return self.mineSegments.selectedTag; }
+- (NSNumber *)mineBindingSelectedTag { return @(self.selectedTag); }
+- (void)setMineBindingSelectedTag:(NSNumber *)value { [self.mineSegments setMineBindingSelectedTag:value]; }
 // The standard tab action queries this index protocol, not segment tags.
 - (NSInteger)indexOfSelectedItem { return self.selectedSegment; }
 - (NSSegmentedCell *)mineSegments {
@@ -351,6 +413,9 @@ SEGMENT_PROP(NSInteger, segmentCount, SegmentCount)
 }
 - (NSSize)intrinsicContentSize {
     return self.cell.cellSize;
+}
+- (NSArray *)accessibilityChildren {
+    return [self.mineSegments accessibilityChildren];
 }
 - (void)mouseDown:(NSEvent *)e {
     if([self mineHandleIgnoredMultiClick:e])return;

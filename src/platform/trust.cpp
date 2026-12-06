@@ -49,12 +49,25 @@ Certificate parse(const mine_trust_der &der) {
     require(certificate && cursor == begin + der.length, decodeError);
     return certificate;
 }
+bool loadDefaultTrustPaths(X509_STORE *store) {
+    if (!store) return false;
+    bool loaded = X509_STORE_set_default_paths(store) == 1;
+#ifdef __OHOS__
+    if (!std::getenv("SSL_CERT_FILE")) {
+        if (X509_STORE_load_file(store, "/etc/ssl/certs/cacert.pem") == 1)
+            loaded = true;
+        else
+            ERR_clear_error();
+    }
+#endif
+    return loaded;
+}
 X509_STORE *systemStore() {
     // X509_STORE's lookup cache is shared; each evaluation owns its context and
     // parameters. No process-wide Mine lock serializes independent TLS chains.
     static Store store = [] {
         Store value(X509_STORE_new(), X509_STORE_free);
-        if (value && X509_STORE_set_default_paths(value.get()) != 1) value.reset();
+        if (value && !loadDefaultTrustPaths(value.get())) value.reset();
         return value;
     }();
     return store.get();
@@ -265,7 +278,7 @@ extern "C" int32_t mine_host_trust_copy_anchors(mine_trust_result *result, void 
         // an unrelated peer chain. Load exactly the provider's default roots.
         Store store(X509_STORE_new(), X509_STORE_free);
         require(bool(store), allocationError);
-        require(X509_STORE_set_default_paths(store.get()) == 1, unavailableError);
+        require(loadDefaultTrustPaths(store.get()), unavailableError);
         // OpenSSL loads CApath entries lazily by subject hash. Enumerating that
         // same configured path must materialize only its hashed certificate
         // names, including collision suffixes, rather than arbitrary files.
@@ -378,7 +391,7 @@ extern "C" int32_t mine_host_trust_evaluate(const mine_trust_request *rawRequest
             custom.reset(X509_STORE_new());
             require(bool(custom), allocationError);
             if (!(request->flags & MINE_TRUST_ANCHORS_ONLY))
-                require(X509_STORE_set_default_paths(custom.get()) == 1, unavailableError);
+                require(loadDefaultTrustPaths(custom.get()), unavailableError);
             for (uint64_t i = 0; i < request->anchor_count; ++i) {
                 anchors.push_back(parse(request->anchors[i]));
                 require(X509_STORE_add_cert(custom.get(), anchors.back().get()) == 1, decodeError);

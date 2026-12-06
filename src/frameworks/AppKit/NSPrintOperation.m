@@ -2,6 +2,8 @@
 #import "../Foundation/FoundationPrivate.h"
 #import "AppKitPrivate.h"
 #import "MineCanvas.h"
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <sys/param.h>
@@ -15,12 +17,31 @@ PRINT_KEY(NSPrintTopMargin); PRINT_KEY(NSPrintBottomMargin); PRINT_KEY(NSPrintLe
 PRINT_KEY(NSPrintHorizontalPagination); PRINT_KEY(NSPrintVerticalPagination); PRINT_KEY(NSPrintHorizontallyCentered);
 PRINT_KEY(NSPrintVerticallyCentered); PRINT_KEY(NSPrintScalingFactor); PRINT_KEY(NSPrintSavePath); PRINT_KEY(NSPrintJobSavingURL);
 PRINT_KEY(NSPrintOperationExistsException);
+PRINT_KEY(NSPrintHeaderAndFooter);
 #undef PRINT_KEY
 
 @implementation NSPrintInfo {
     NSMutableDictionary *_attributes, *_settings;
+    id _pmSession, _pmPageFormat, _pmPrintSettings;
 }
 static NSPrintInfo *sharedPrintInfo;
+
+// ApplicationServices also uses AppKit. Resolve the Print Manager entry
+// points on demand to keep that dependency out of AppKit's load commands.
+static void *printManagerSymbol(const char *symbol) {
+    static void *applicationServices;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        applicationServices = dlopen("/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+                                     RTLD_LAZY | RTLD_LOCAL);
+    });
+    return applicationServices ? dlsym(applicationServices, symbol) : NULL;
+}
+static id createPrintManagerObject(const char *symbol) {
+    int32_t (*create)(void **) = printManagerSymbol(symbol);
+    void *object = NULL;
+    return create && create(&object) == 0 ? (id)object : nil;
+}
 + (NSPrintInfo *)sharedPrintInfo {
     @synchronized(NSPrintInfo.class) {
         if (!sharedPrintInfo) sharedPrintInfo = [NSPrintInfo new];
@@ -41,6 +62,68 @@ static NSPrintInfo *sharedPrintInfo;
 }
 - (NSMutableDictionary *)dictionary { return _attributes; }
 - (NSMutableDictionary *)printSettings { return _settings; }
+- (void *)PMPrintSession {
+    @synchronized(self) {
+        if (!_pmSession) _pmSession = createPrintManagerObject("PMCreateSession");
+        return _pmSession;
+    }
+}
+- (void *)PMPageFormat {
+    @synchronized(self) {
+        if (!_pmPageFormat) _pmPageFormat = createPrintManagerObject("PMCreatePageFormat");
+        return _pmPageFormat;
+    }
+}
+- (void *)PMPrintSettings {
+    @synchronized(self) {
+        if (!_pmPrintSettings) _pmPrintSettings = createPrintManagerObject("PMCreatePrintSettings");
+        return _pmPrintSettings;
+    }
+}
+- (void)updateFromPMPageFormat {
+    @synchronized(self) {
+        if (!_pmPageFormat) return;
+        int32_t (*getOrientation)(void *, uint16_t *) = printManagerSymbol("PMGetOrientation");
+        int32_t (*getScale)(void *, double *) = printManagerSymbol("PMGetScale");
+        int32_t (*getPaper)(void *, void **) = printManagerSymbol("PMGetPageFormatPaper");
+        uint16_t orientation;
+        double scale;
+        if (getOrientation && !getOrientation(_pmPageFormat, &orientation))
+            self.orientation = (orientation == 2 || orientation == 3) ?
+                NSPaperOrientationLandscape : NSPaperOrientationPortrait;
+        if (getScale && !getScale(_pmPageFormat, &scale) && isfinite(scale) && scale > 0)
+            self.scalingFactor = scale / 100.0;
+        void *paper = NULL;
+        if (!getPaper || getPaper(_pmPageFormat, &paper) || !paper) return;
+        int32_t (*getName)(void *, void *, CFStringRef *) = printManagerSymbol("PMPaperCreateLocalizedName");
+        int32_t (*getWidth)(void *, double *) = printManagerSymbol("PMPaperGetWidth");
+        int32_t (*getHeight)(void *, double *) = printManagerSymbol("PMPaperGetHeight");
+        CFStringRef name = NULL;
+        if (getName && !getName(paper, NULL, &name) && name) {
+            self.paperName = (NSString *)name;
+            CFRelease(name);
+        }
+        double width, height;
+        if (getWidth && getHeight && !getWidth(paper, &width) && !getHeight(paper, &height))
+            self.paperSize = NSMakeSize(width, height);
+    }
+}
+- (void)updateFromPMPrintSettings {
+    @synchronized(self) {
+        if (!_pmPrintSettings) return;
+        int32_t (*getCopies)(void *, uint32_t *) = printManagerSymbol("PMGetCopies");
+        int32_t (*getFirstPage)(void *, uint32_t *) = printManagerSymbol("PMGetFirstPage");
+        int32_t (*getLastPage)(void *, uint32_t *) = printManagerSymbol("PMGetLastPage");
+        uint32_t copies, first, last;
+        if (getCopies && !getCopies(_pmPrintSettings, &copies)) _attributes[NSPrintCopies] = @(copies);
+        if (getFirstPage && getLastPage && !getFirstPage(_pmPrintSettings, &first) &&
+            !getLastPage(_pmPrintSettings, &last)) {
+            _attributes[NSPrintAllPages] = @(first <= 1 && last == UINT32_MAX);
+            _attributes[NSPrintFirstPage] = @(first);
+            _attributes[NSPrintLastPage] = @(last);
+        }
+    }
+}
 - (void)setUpPrintOperationDefaultValues {
     NSDictionary *defaults = @{NSPrintPaperName:@"Letter",NSPrintPaperSize:[NSValue valueWithSize:NSMakeSize(612,792)],
         NSPrintOrientation:@(NSPaperOrientationPortrait),NSPrintJobDisposition:NSPrintSpoolJob,
@@ -102,7 +185,14 @@ NUMBER_PROPERTY(BOOL,isVerticallyCentered,setVerticallyCentered,NSPrintVerticall
 - (void)encodeWithCoder:(NSCoder *)coder {
     [coder encodeObject:_attributes forKey:@"NSAttributes"]; [coder encodeObject:_settings forKey:@"NSPrintSettings"];
 }
-- (void)dealloc { [_attributes release]; [_settings release]; [super dealloc]; }
+- (void)dealloc {
+    [_pmSession release];
+    [_pmPageFormat release];
+    [_pmPrintSettings release];
+    [_attributes release];
+    [_settings release];
+    [super dealloc];
+}
 @end
 
 // AppKit's bitmap painter uses premultiplied BGRA. Flatten each opaque PDF

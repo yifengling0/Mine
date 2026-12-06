@@ -11,7 +11,10 @@ public protocol NSViewControllerRepresentable: View where Body == Never {
     static func dismantleNSViewController(_ nsViewController: NSViewControllerType, coordinator: Coordinator)
     associatedtype Coordinator = Void
     func makeCoordinator() -> Coordinator
+    func _identifiedViewTree(in nsViewController: NSViewControllerType) -> _IdentifiedViewTree
     func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: NSViewControllerType, context: Context) -> CGSize?
+    static var _invalidatesSizeOnConstraintChanges: Bool { get }
+    static func _layoutOptions(_ provider: NSViewControllerType) -> LayoutOptions
 
     typealias Context = NSViewControllerRepresentableContext<Self>
     typealias LayoutOptions = _PlatformViewRepresentableLayoutOptions
@@ -31,7 +34,12 @@ extension NSViewControllerRepresentable where Coordinator == Void {
 extension NSViewControllerRepresentable {
     public var body: Never { preconditionFailure("NSViewControllerRepresentable is a primitive view") }
     public static func dismantleNSViewController(_ nsViewController: NSViewControllerType, coordinator: Coordinator) {}
+    public func _identifiedViewTree(in nsViewController: NSViewControllerType) -> _IdentifiedViewTree {
+        nsViewController.view.map(identifyHostedViews) ?? .empty
+    }
     public func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: NSViewControllerType, context: Context) -> CGSize? { nil }
+    public static var _invalidatesSizeOnConstraintChanges: Bool { true }
+    public static func _layoutOptions(_ provider: NSViewControllerType) -> LayoutOptions { .init(rawValue: 1) }
 
     nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
         var value = view.value.value
@@ -65,6 +73,7 @@ extension NSViewControllerRepresentable {
                 }
             }))
             node.placeInHost = { host, _ in MainActor.assumeIsolated { mount.attach(to: host) } }
+            node.identifyPlatformViews = { MainActor.assumeIsolated { value._identifiedViewTree(in: mount.controller) } }
             return _ViewOutputs(node)
         }
     }

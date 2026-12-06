@@ -3,6 +3,8 @@
 #include <dispatch/dispatch.h>
 
 NSErrorDomain const ASAuthorizationErrorDomain = @"com.apple.AuthenticationServices.AuthorizationError";
+ASAuthorizationOperation const ASAuthorizationOperationLogin = @"login";
+ASAuthorizationOperation const ASAuthorizationOperationRefresh = @"refresh";
 ASAuthorizationPublicKeyCredentialUserVerificationPreference const
     ASAuthorizationPublicKeyCredentialUserVerificationPreferencePreferred = @"preferred",
     ASAuthorizationPublicKeyCredentialUserVerificationPreferenceRequired = @"required",

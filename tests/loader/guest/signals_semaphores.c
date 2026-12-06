@@ -139,7 +139,15 @@ int main(int argc, char **argv) {
     action.sa_flags = SA_SIGINFO;
     CHECK(!sigaction(SIGUSR1, &action, NULL));
     CHECK(sigaction(SIGEMT, NULL, NULL) == -1 && errno == ENOTSUP);
-    CHECK(pthread_kill(pthread_self(), SIGINFO) == ENOTSUP);
+    CHECK(!sigaction(SIGINFO, NULL, &queried) && queried.sa_handler == SIG_DFL);
+    CHECK(!pthread_kill(pthread_self(), SIGINFO));
+    struct sigaction infoAction = {handler, 0, SA_RESTART}, infoPrevious;
+    CHECK(!sigaction(SIGINFO, &infoAction, &infoPrevious) && infoPrevious.sa_handler == SIG_DFL);
+    CHECK(!pthread_kill(pthread_self(), SIGINFO));
+    wait_for(&delivered);
+    CHECK(number == SIGINFO);
+    CHECK(!sigaction(SIGINFO, &infoPrevious, NULL));
+    CHECK(!pthread_kill(pthread_self(), SIGINFO));
     CHECK(pthread_kill(pthread_self(), 32) == EINVAL);
     CHECK(pthread_sigmask(0, &set, NULL) == EINVAL);
     CHECK(!sigaction(SIGUSR1, &previous, NULL));

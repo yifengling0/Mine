@@ -3,7 +3,8 @@
 #import <Foundation/NSData.h>
 #include <stdint.h>
 #include <sys/types.h>
-@class NSError;
+@class NSError, NSURL, NSDate;
+struct AEDesc;
 typedef uint32_t OSType, DescType, AEKeyword, AEEventClass, AEEventID;
 typedef int16_t AEReturnID;
 typedef int32_t AETransactionID;
@@ -55,12 +56,16 @@ enum {
     kAnyTransactionID = 0
 };
 @interface NSAppleEventDescriptor : NSObject <NSCopying>
+@property(readonly) const struct AEDesc *aeDesc;
 + (NSAppleEventDescriptor *)nullDescriptor;
 + (NSAppleEventDescriptor *)listDescriptor;
 + (NSAppleEventDescriptor *)recordDescriptor;
 + (NSAppleEventDescriptor *)currentProcessDescriptor;
 + (NSAppleEventDescriptor *)descriptorWithProcessIdentifier:(pid_t)pid;
 + (NSAppleEventDescriptor *)descriptorWithBundleIdentifier:(NSString *)identifier;
++ (NSAppleEventDescriptor *)descriptorWithFileURL:(NSURL *)fileURL;
++ (NSAppleEventDescriptor *)descriptorWithApplicationURL:(NSURL *)applicationURL;
++ (NSAppleEventDescriptor *)descriptorWithDate:(NSDate *)date;
 + (NSAppleEventDescriptor *)descriptorWithDescriptorType:(DescType)type
                                                    bytes:(const void *)bytes
                                                   length:(NSUInteger)count;
@@ -93,6 +98,8 @@ enum {
 @property(readonly) int32_t int32Value;
 @property(readonly) double doubleValue;
 @property(readonly) Boolean booleanValue;
+@property(readonly, copy) NSURL *fileURLValue;
+@property(readonly, copy) NSDate *dateValue;
 @property(readonly) OSType typeCodeValue, enumCodeValue;
 @property(readonly) AEEventClass eventClass;
 @property(readonly) AEEventID eventID;

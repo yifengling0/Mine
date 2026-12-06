@@ -5,6 +5,7 @@
 #include <math.h>
 
 #define FONT_KEY(name) NSString *const name = @#name
+NSFontTextStyle const NSFontTextStyleBody = @"UICTFontTextStyleBody";
 FONT_KEY(NSFontFamilyAttribute);
 FONT_KEY(NSFontNameAttribute);
 FONT_KEY(NSFontFaceAttribute);

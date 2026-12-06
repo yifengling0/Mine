@@ -14,6 +14,7 @@
 - (instancetype)initWithObjects:(const ObjectType[])objects
                         forKeys:(const id<NSCopying>[])keys
                           count:(NSUInteger)count;
+- (instancetype)initWithObjects:(NSArray *)objects forKeys:(NSArray *)keys;
 - (instancetype)initWithDictionary:(NSDictionary<KeyType, ObjectType> *)dictionary;
 - (instancetype)initWithObjectsAndKeys:(ObjectType)firstObject, ...;
 @property(readonly) NSUInteger count;

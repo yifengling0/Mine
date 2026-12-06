@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "../launcher/supervisor.hpp"
+#include "darwin_errno.hpp"
+#include "calendar.hpp"
 #include "locale.hpp"
 #include <cerrno>
 #include <cstddef>
@@ -151,6 +152,16 @@ void host_random_buf(void *out, size_t count) {
     }
 }
 } // namespace
+int arm64_calendar(long value, void *out, int local) {
+    if (!out) { guest_errno = darwin_errno(EFAULT); return -1; }
+    return host_calendar(&value, static_cast<GuestTm *>(out), local) ? 0 : -1;
+}
+long arm64_make_time(void *value, int local) {
+    if (!value) { guest_errno = darwin_errno(EFAULT); return -1; }
+    auto *calendar = static_cast<GuestTm *>(value);
+    return local ? host_mktime(calendar) : host_timegm(calendar);
+}
+
 uintptr_t calendar_symbol(const std::string &name) {
 #define CALENDAR(symbol)                                                                           \
     if (name == "_mine_host_" #symbol)                                                             \

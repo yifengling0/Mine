@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 #import "ObjectsInternal.h"
 #import "Wire.h"
+#import <Foundation/NSTask.h>
 #include <Block.h>
+#include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <mine/xpc_transport.h>
+#include <poll.h>
 #include <pthread.h>
 #include <servers/bootstrap.h>
 #include <stdlib.h>
@@ -16,6 +20,40 @@ enum ConnectionRole { NamedClient, NamedListener, AcceptedPeer };
 enum { MaxBufferedEvents = 64, MaxPendingReplies = 4096 };
 static const size_t queuedBytesLimit = 2 * MINE_XPC_MAX_FRAME;
 static const char socketPrefix[] = "mine-libxpc-";
+
+// Foundation depends on libSystem, which reexports this image. Resolve the
+// bundle manager on demand so the process's initial image graph stays unchanged.
+static struct {
+    NSTask *(*launch)(const char *, const struct mine_xpc_endpoint *);
+    void (*retire)(NSTask *);
+    BOOL (*context)(struct mine_xpc_endpoint *, pid_t *, BOOL *);
+    void (*runLoop)(void);
+} bundleServices;
+
+static void loadBundleServices(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *framework = dlopen("/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+                                 RTLD_LAZY | RTLD_LOCAL);
+        if (!framework) return;
+        bundleServices.launch = dlsym(framework, "mineXPCLaunchCService");
+        bundleServices.retire = dlsym(framework, "mineXPCRetireService");
+        bundleServices.context = dlsym(framework, "mineXPCGetCServiceContext");
+        bundleServices.runLoop = dlsym(framework, "mineXPCRunCServiceLoop");
+    });
+}
+
+static struct mine_xpc_endpoint newServiceEndpoint(void) {
+    struct mine_xpc_endpoint endpoint = {.length = 1 + sizeof(socketPrefix) - 1 + 24};
+    memcpy(endpoint.address + 1, socketPrefix, sizeof(socketPrefix) - 1);
+    arc4random_buf(endpoint.address + sizeof(socketPrefix), 24);
+    return endpoint;
+}
+
+static bool isCServiceEndpoint(const struct mine_xpc_endpoint *endpoint) {
+    return endpoint->length == sizeof(socketPrefix) + 24 && !endpoint->address[0] &&
+           !memcmp(endpoint->address + 1, socketPrefix, sizeof(socketPrefix) - 1);
+}
 
 typedef struct PendingReply {
     struct PendingReply *next;
@@ -32,6 +70,9 @@ typedef struct PendingReply {
     pthread_cond_t changed;
     bool lockInitialized, conditionInitialized;
     enum ConnectionRole role;
+    bool allowsBundledService, endsBundledService;
+    pid_t serviceParent;
+    NSTask *serviceTask;
     char *serviceName;
     int descriptor, registration;
     struct mine_xpc_identity identity;
@@ -196,6 +237,14 @@ static void failReplies(MineXPCConnection *peer, bool interrupted) {
     }
 }
 
+static void retireBundledService(MineXPCConnection *peer) {
+    if (!peer->serviceTask) return;
+    [peer->serviceTask terminate];
+    bundleServices.retire(peer->serviceTask);
+    [peer->serviceTask release];
+    peer->serviceTask = nil;
+}
+
 static void endConnection(MineXPCConnection *peer, bool interrupted, bool discardEvents) {
     if (peer->ended) return;
     peer->ended = true;
@@ -206,6 +255,7 @@ static void endConnection(MineXPCConnection *peer, bool interrupted, bool discar
     }
     if (peer->descriptor >= 0) shutdown(peer->descriptor, SHUT_RDWR);
     releaseSocket(peer);
+    retireBundledService(peer);
     updateQueues(peer);
     failReplies(peer, interrupted);
     queueEvent(peer, XPC_ERROR_CONNECTION_INVALID, 0, true);
@@ -224,6 +274,7 @@ static void disconnect(MineXPCConnection *peer) {
     peer->session++;
     if (peer->descriptor >= 0) shutdown(peer->descriptor, SHUT_RDWR);
     releaseSocket(peer);
+    retireBundledService(peer);
     failReplies(peer, true);
     queueEvent(peer, XPC_ERROR_CONNECTION_INTERRUPTED, 0, false);
     pthread_cond_broadcast(&peer->changed);
@@ -250,6 +301,7 @@ static void disconnect(MineXPCConnection *peer) {
     return self;
 }
 - (void)dealloc {
+    retireBundledService(self);
     if (registration >= 0) close(registration);
     if (descriptor >= 0) close(descriptor);
     if (queuesPaused) {
@@ -273,17 +325,24 @@ static bool authenticate(int fd, struct mine_xpc_identity *identity) {
            identity->uid == geteuid();
 }
 
-static void acceptPeer(MineXPCConnection *listener, int descriptor) {
+static bool acceptPeer(MineXPCConnection *listener, int descriptor) {
     struct mine_xpc_identity identity;
-    if (!authenticate(descriptor, &identity)) { close(descriptor); return; }
+    if (!authenticate(descriptor, &identity) ||
+        (listener->serviceParent && identity.pid != listener->serviceParent)) {
+        close(descriptor);
+        return false;
+    }
     MineXPCConnection *peer = [[MineXPCConnection alloc] initForRole:AcceptedPeer name:NULL queue:NULL];
-    if (!peer) { close(descriptor); return; }
+    if (!peer) { close(descriptor); return false; }
     peer->descriptor = descriptor;
     peer->identity = identity;
+    peer->endsBundledService = listener->serviceParent != 0;
     pthread_mutex_lock(&listener->lock);
-    if (!listener->ended) queueEvent(listener, peer, 0, false);
+    bool admitted = !listener->ended;
+    if (admitted) queueEvent(listener, peer, 0, false);
     pthread_mutex_unlock(&listener->lock);
     [peer release];
+    return admitted;
 }
 
 static bool receiveOne(MineXPCConnection *peer, int descriptor) {
@@ -331,15 +390,23 @@ static void *receiveThread(void *argument) {
         if (ended) break;
         @autoreleasepool {
             if (peer->role == NamedListener) {
+                if (peer->serviceParent) {
+                    struct pollfd listener = {.fd = descriptor, .events = POLLIN};
+                    int ready;
+                    do { ready = poll(&listener, 1, 5000); } while (ready < 0 && errno == EINTR);
+                    if (ready <= 0) _exit(EXIT_FAILURE);
+                }
                 int32_t pid;
                 int accepted = mine_xpc_accept(descriptor, &pid);
                 if (accepted < 0) break;
-                acceptPeer(peer, accepted);
+                bool admitted = acceptPeer(peer, accepted);
+                if (peer->serviceParent && admitted) break;
             } else if (!receiveOne(peer, descriptor)) {
                 break;
             }
         }
     }
+    if (peer->endsBundledService) _exit(EXIT_SUCCESS);
     pthread_mutex_lock(&peer->lock);
     peer->readerActive = false;
     disconnect(peer);
@@ -350,22 +417,46 @@ static void *receiveThread(void *argument) {
     return NULL;
 }
 
+static bool openBundledSocket(MineXPCConnection *peer) {
+    @autoreleasepool {
+        loadBundleServices();
+        if (!bundleServices.launch || !bundleServices.retire) return false;
+        const struct mine_xpc_endpoint endpoint = newServiceEndpoint();
+        peer->serviceTask = [bundleServices.launch(peer->serviceName, &endpoint) retain];
+        if (!peer->serviceTask) return false;
+        for (unsigned attempt = 0; attempt < 300; ++attempt) {
+            int fd = mine_xpc_connect(&endpoint);
+            if (fd >= 0) {
+                if (authenticate(fd, &peer->identity) &&
+                    peer->identity.pid == peer->serviceTask.processIdentifier) {
+                    peer->descriptor = fd;
+                    return true;
+                }
+                close(fd);
+                break;
+            }
+            if (!peer->serviceTask.running) break;
+            usleep(10000);
+        }
+        retireBundledService(peer);
+        return false;
+    }
+}
+
 static bool openSocket(MineXPCConnection *peer) {
     if (peer->role == AcceptedPeer) return peer->descriptor >= 0;
     struct mine_xpc_endpoint endpoint = {0};
-    size_t prefixBytes = sizeof(socketPrefix) - 1;
     if (peer->role == NamedListener) {
-        endpoint.length = 1 + prefixBytes + 24;
-        memcpy(endpoint.address + 1, socketPrefix, prefixBytes);
-        arc4random_buf(endpoint.address + 1 + prefixBytes, 24);
+        if (peer->serviceParent) return peer->descriptor >= 0;
+        endpoint = newServiceEndpoint();
         peer->descriptor = mine_xpc_listen_at(&endpoint);
         if (peer->descriptor < 0 || fcntl(peer->descriptor, F_SETFD, FD_CLOEXEC)) return false;
         peer->registration = mine_xpc_publish(peer->serviceName, &endpoint);
         return peer->registration >= 0;
     }
-    if (mine_xpc_resolve(peer->serviceName, &endpoint) < 0 || endpoint.length < 1 + prefixBytes ||
-        memcmp(endpoint.address + 1, socketPrefix, prefixBytes))
-        return false;
+    if (mine_xpc_resolve(peer->serviceName, &endpoint) < 0)
+        return peer->allowsBundledService && openBundledSocket(peer);
+    if (!isCServiceEndpoint(&endpoint)) return false;
     peer->descriptor = mine_xpc_connect(&endpoint);
     return peer->descriptor >= 0 && authenticate(peer->descriptor, &peer->identity);
 }
@@ -401,7 +492,46 @@ xpc_connection_t xpc_connection_create_mach_service(const char *name, dispatch_q
 }
 
 xpc_connection_t xpc_connection_create(const char *name, dispatch_queue_t target) {
-    return xpc_connection_create_mach_service(name, target, 0);
+    xpc_connection_t object = xpc_connection_create_mach_service(name, target, 0);
+    MineXPCConnection *peer = connection(object);
+    if (peer) peer->allowsBundledService = true;
+    return object;
+}
+
+void xpc_main(xpc_connection_handler_t handler) {
+    BOOL useRunLoop = NO;
+    @autoreleasepool {
+        loadBundleServices();
+        struct mine_xpc_endpoint endpoint;
+        pid_t parent = 0;
+        if (!handler || !bundleServices.context ||
+            !bundleServices.context(&endpoint, &parent, &useRunLoop) || !isCServiceEndpoint(&endpoint))
+            _exit(EXIT_FAILURE);
+        MineXPCConnection *listener = [[MineXPCConnection alloc] initForRole:NamedListener name:NULL
+                                                                    queue:dispatch_get_main_queue()];
+        if (!listener) _exit(EXIT_FAILURE);
+        listener->serviceParent = parent;
+        listener->descriptor = mine_xpc_listen_at(&endpoint);
+        if (listener->descriptor < 0 || fcntl(listener->descriptor, F_SETFD, FD_CLOEXEC))
+            _exit(EXIT_FAILURE);
+        xpc_connection_set_event_handler((xpc_connection_t)listener, ^(xpc_object_t event) {
+            if (xpc_get_type(event) != XPC_TYPE_CONNECTION) return;
+            MineXPCConnection *client = (MineXPCConnection *)event;
+            handler((xpc_connection_t)client);
+            pthread_mutex_lock(&client->lock);
+            bool active = client->readerActive && !client->ended;
+            pthread_mutex_unlock(&client->lock);
+            if (!active) _exit(EXIT_SUCCESS);
+        });
+        pthread_mutex_lock(&listener->lock);
+        startConnection(listener);
+        bool started = !listener->ended;
+        pthread_mutex_unlock(&listener->lock);
+        if (!started) _exit(EXIT_FAILURE);
+        [listener release];
+    }
+    if (useRunLoop && bundleServices.runLoop) bundleServices.runLoop();
+    dispatch_main();
 }
 
 void xpc_connection_activate(xpc_connection_t object) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT -- opaque locale handles, guest ABI varargs. */
 #include <errno.h>
 #include <ctype.h>
+#include <fnmatch.h>
 #include <locale.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +30,10 @@ extern size_t mine_host_arm64_wcsxfrm(wchar_t *, const wchar_t *, size_t, locale
 extern int mine_host_arm64_locale_printf_check(locale_t);
 extern char *mine_host_arm64_setlocale(int, const char *);
 extern int mine_host_arm64_mb_cur_max(locale_t);
+extern int mine_host_arm64_fnmatch(const char *, const char *, int);
+int fnmatch(const char *pattern, const char *text, int flags) {
+    return mine_host_arm64_fnmatch(pattern, text, flags);
+}
 const locale_t _c_locale=(locale_t)1;
 int wcscoll_l(const wchar_t *left, const wchar_t *right, locale_t locale) {
     return mine_host_arm64_wcscoll(left, right, locale);

@@ -606,7 +606,7 @@ bool xmlDocument(NSString *s) {
     }
 }
 + (NSData *)dataWithPropertyList:(id)root
-                          format:(NSUInteger)kind
+                          format:(NSPropertyListFormat)kind
                          options:(NSUInteger)opts
                            error:(NSError **)error {
     try {
@@ -620,11 +620,11 @@ bool xmlDocument(NSString *s) {
         return nil;
     }
 }
-+ (BOOL)propertyList:(id)plist isValidForFormat:(NSUInteger)kind {
++ (BOOL)propertyList:(id)plist isValidForFormat:(NSPropertyListFormat)kind {
     return [self dataWithPropertyList:plist format:kind options:0 error:NULL] != nil;
 }
 + (NSData *)dataFromPropertyList:(id)root
-                          format:(NSUInteger)kind
+                          format:(NSPropertyListFormat)kind
                 errorDescription:(NSString **)desc {
     NSError *error = nil;
     NSData *d = [self dataWithPropertyList:root format:kind options:0 error:&error];

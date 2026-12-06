@@ -38,6 +38,21 @@ public struct Locale : Hashable, Equatable {
 
     public var languageCode: String? { NSLocale(localeIdentifier: identifier).languageCode }
     public var regionCode: String? { NSLocale(localeIdentifier: identifier).countryCode }
+    public func localizedString(forIdentifier identifier: String) -> String? {
+        _bridgeToObjectiveC().displayName(forKey: NSLocaleIdentifier, value: identifier)
+    }
+    public func localizedString(forLanguageCode languageCode: String) -> String? {
+        _bridgeToObjectiveC().displayName(forKey: NSLocaleLanguageCode, value: languageCode)
+    }
+    public func localizedString(forRegionCode regionCode: String) -> String? {
+        _bridgeToObjectiveC().displayName(forKey: NSLocaleCountryCode, value: regionCode)
+    }
+    public func localizedString(forScriptCode scriptCode: String) -> String? {
+        _bridgeToObjectiveC().displayName(forKey: NSLocaleScriptCode, value: scriptCode)
+    }
+    public func localizedString(forVariantCode variantCode: String) -> String? {
+        _bridgeToObjectiveC().displayName(forKey: NSLocaleVariantCode, value: variantCode)
+    }
     public var decimalSeparator: String? {
         let value = _bridgeToObjectiveC().object(forKey: NSLocaleDecimalSeparator)
         if let string = value as? NSString {

@@ -169,10 +169,31 @@ void mineAppKitSetPressedMouseButton(NSUInteger button,BOOL pressed) {
     return __atomic_load_n(&mouseCoalescing, __ATOMIC_RELAXED);
 }
 + (NSEventModifierFlags)modifierFlags { return __atomic_load_n(&currentModifiers,__ATOMIC_RELAXED); }
++ (uint32_t)mineCarbonKeyModifiers:(NSEventModifierFlags)flags { return carbonKeyboardModifiers(flags); }
 + (NSUInteger)pressedMouseButtons {return __atomic_load_n(&pressedMouseButtons,__ATOMIC_RELAXED);}
 + (void)setMouseCoalescingEnabled:(BOOL)enabled {
     __atomic_store_n(&mouseCoalescing, enabled, __ATOMIC_RELAXED);
 }
++ (NSTimeInterval)doubleClickInterval { return 0.5; }
++ (NSTimeInterval)keyRepeatDelay { return 0.5; }
++ (NSTimeInterval)keyRepeatInterval { return 1.0 / 12.0; }
++ (BOOL)isSwipeTrackingFromScrollEventsEnabled { return NO; }
++ (id)addGlobalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(void (^)(NSEvent *))handler {
+    (void)mask;
+    if (!handler) return nil;
+    return [[[NSObject alloc] init] autorelease];
+}
++ (void)startPeriodicEventsAfterDelay:(NSTimeInterval)delay withPeriod:(NSTimeInterval)period {
+    (void)delay;
+    (void)period;
+}
++ (void)stopPeriodicEvents {}
+- (CGFloat)magnification { return 0; }
+- (float)rotation { return 0; }
+- (CGFloat)deltaZ { return 0; }
+- (NSUInteger)associatedEventsMask { return 0; }
+- (NSUInteger)pointingDeviceID { return 0; }
+- (NSUInteger)pointingDeviceType { return 0; }
 - (uint32_t)mineWaylandSerial { return _mineWaylandSerial; }
 - (void)setMineWaylandSerial:(uint32_t)serial { _mineWaylandSerial=serial; }
 - (BOOL)mineHostInput { return _mineHostInput; }

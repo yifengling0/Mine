@@ -29,6 +29,15 @@ struct Probe {
         precondition(tracks.count == 2 && Set(tracks.map(\.trackID)).count == 2)
         let kinds = Set(tracks.compactMap(\.mediaType))
         precondition(kinds == ["vide", "soun"])
+        let video = tracks.first { $0.mediaType == "vide" }!
+        let (size, transform, rate, range) = try await video.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange)
+        print("Track metadata \(size.width)×\(size.height), \(rate) fps, \(range.duration.seconds)s, matrix \(transform.a),\(transform.b),\(transform.c),\(transform.d),\(transform.tx),\(transform.ty)")
+        fflush(nil)
+        precondition(size.width == 160 && size.height == 90 && rate == 10)
+        precondition(transform.a == 0 && transform.b == 1 && transform.c == -1 &&
+                     transform.d == 0 && transform.tx == 90 && transform.ty == 0)
+        precondition(range.duration == duration)
         guard case .loaded(let cached) = asset.status(of: tracksProperty) else {
             fatalError("Track status did not become loaded")
         }

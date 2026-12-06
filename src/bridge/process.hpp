@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <sys/resource.h>
 namespace mine {
 struct DarwinUname { char fields[5][256]; };
 uintptr_t kernel_identity_symbol(const std::string &name);
@@ -18,6 +19,9 @@ struct DarwinRusage {
         nsignals, nvcsw, nivcsw;
 };
 static_assert(sizeof(DarwinRusage) == 144);
+DarwinRusage darwin_rusage(const rusage &usage);
+int host_resource_limit(int operation, int resource, void *address);
+int host_getrusage(int who, DarwinRusage *out);
 char *process_getenv(const char *name);
 int replace_translated_environment(int operation,const char *name,const char *value,int overwrite,
                                    char **guestVector);

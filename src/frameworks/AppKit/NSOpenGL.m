@@ -155,7 +155,10 @@ static void checkGL(CGLError error) {
         int result=mine_cgl_window(_context,window.windowNumber,(int)lround(coordinates[0]),(int)lround(coordinates[1]),
             (int)lround(coordinates[2]),(int)lround(coordinates[3]),(int)lround(backing),1);
         if(result<0)checkGL((CGLError)-result);
-    } else checkGL(mine_cgl_drawable(_context,width,height,1));
+    } else {
+        int result = mine_cgl_window(_context, window.windowNumber, 0, 0, width, height, 1, 0);
+        if (result < 0) checkGL((CGLError)-result);
+    }
     if(before!=mine_cgl_direct(_context)) {
         [_frameImage release];_frameImage=nil;
         [view setNeedsDisplay:YES];
@@ -266,9 +269,10 @@ static void checkGL(CGLError error) {
     @try { [context makeCurrentContext];[self reshape]; }
     @finally { CGLUnlockContext(c);CGLReleaseContext(c); }
 }
-- (void)setFrame:(NSRect)frame {
-    if (NSEqualRects(frame,self.frame)) return;
-    [super setFrame:frame];[self update];if (_prepared) [self mineReshapeOpenGL];
+- (void)mineFrameDidChange {
+    [super mineFrameDidChange];
+    [self update];
+    if (_prepared) [self mineReshapeOpenGL];
 }
 - (void)setBounds:(NSRect)bounds {
     if (NSEqualRects(bounds,self.bounds)) return;

@@ -4,12 +4,15 @@
   "sources": [
     "gen/errlst.c",
     "gen/FreeBSD/fmtcheck.c",
+    "gen/nftw.c",
     "stdlib/FreeBSD/random.c",
     "stdlib/FreeBSD/getopt.c",
     "stdlib/FreeBSD/getopt_long.c"
   ],
   "required_source_files": [
     "gen/errlst.c",
+    "gen/nftw.c",
+    "gen/FreeBSD/readpassphrase.c",
     "APPLE_LICENSE",
     "gen/FreeBSD/fmtcheck.c",
     "stdlib/FreeBSD/random.c",
@@ -18,17 +21,30 @@
     "stdlib/FreeBSD/tsearch.c",
     "stdlib/FreeBSD/tfind.c",
     "stdlib/FreeBSD/tdelete.c",
-    "stdlib/FreeBSD/twalk.c"
+    "stdlib/FreeBSD/twalk.c",
+    "stdlib/FreeBSD/strhash.c",
+    "include/strhash.h",
+    "net/FreeBSD/inet_net_ntop.c",
+    "net/FreeBSD/inet_net_pton.c",
+    "fbsdcompat/port_before.h",
+    "fbsdcompat/port_after.h"
   ],
   "flags": [],
+  "source_flags": {"gen/nftw.c": ["-D__DARWIN_UNIX03=1", "-DOPEN_MAX=10240"]},
   "notes": [
     "Compile the unmodified upstream Darwin errno message table; Mine implements strerror and strerror_r. No Apple binary library is used.",
     "The tag also supplies BSD format checking, seeded random and getopt. Source-specific build flags adapt internal names and local header conventions."
+  ],
+  "network_sources": [
+    "net/FreeBSD/inet_net_ntop.c",
+    "net/FreeBSD/inet_net_pton.c"
   ],
   "arm64_tree_sources": [
     "stdlib/FreeBSD/tsearch.c",
     "stdlib/FreeBSD/tfind.c",
     "stdlib/FreeBSD/tdelete.c",
     "stdlib/FreeBSD/twalk.c"
-  ]
+  ],
+  "string_hash_source": "stdlib/FreeBSD/strhash.c",
+  "string_hash_flags": ["-std=gnu17", "-Dcaddr_t=char *"]
 }

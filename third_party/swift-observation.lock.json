@@ -1,11 +1,18 @@
 {
-  "scope": "Official Swift Observation registrar, access tracking, one-shot notifications, SwiftUI tracking SPI and native lock/TLS support. Five Swift and two C++ files are unmodified.",
+  "scope": "Official Swift 6.0.3 Observation plus the Swift 6.2 transactional asynchronous sequence and a Swift 6.0 AsyncIteratorProtocol witness.",
   "repository": "https://github.com/swiftlang/swift",
   "revision": "swift-6.0.3-RELEASE",
   "archive_sha256": "eef9f312d00540cfabc35cb1da9221dd15d3aaca546497a14f29a641ee6484e3",
   "source_directory": "swift-swift-6.0.3-RELEASE",
   "host_directory": "swift-6.0.3-RELEASE-ubuntu22.04",
   "license": "Apache-2.0 WITH Swift-exception",
+  "observations_backport": {
+    "revision": "1ff1cc1170617ab23ab74aa8b741c8daca1903f6",
+    "upstream_path": "stdlib/public/Observation/Sources/Observation/Observations.swift",
+    "upstream_sha256": "e14626b87d2b1c305333e916f998f5a9d587789336bf7d98235e94b29f4baea4",
+    "path": "third_party/swift-observation/Observations.swift",
+    "sha256": "ac82c24d0a09b005ad68086f1efdb40469d5136e61dff16a6fd81fd8c3a32d1e"
+  },
   "swift_sources": [
     "Locking.swift",
     "Observable.swift",

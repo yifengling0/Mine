@@ -111,3 +111,11 @@ int res_ninit(res_9_state state) { return res_9_ninit(state); }
 int __res_ninit(res_9_state state) { return res_9_ninit(state); }
 void res_nclose(res_9_state state) { res_9_ndestroy(state); }
 void __res_nclose(res_9_state state) { res_9_ndestroy(state); }
+
+void *dns_parse_resource_record(const char *buf, uint32_t len) {
+    (void)buf; (void)len;
+    return NULL;
+}
+void dns_free_resource_record(void *r) {
+    free(r);
+}

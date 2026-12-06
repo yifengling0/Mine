@@ -3,7 +3,7 @@
 #include <mine/gss_abi.h>
 /* RFC2744 host-based service name OID: 1.2.840.113554.1.2.1.4. */
 static unsigned char hostbased[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 1, 2, 1, 4};
-gss_OID_desc __gss_c_nt_hostbased_service_oid_desc = {sizeof(hostbased), hostbased};
+_Alignas(4) gss_OID_desc __gss_c_nt_hostbased_service_oid_desc = {sizeof(hostbased), hostbased};
 OM_uint32 gss_import_name(OM_uint32 *m, gss_buffer_t b, gss_OID o, gss_name_t *n) {
     return mine_host_gss_import_name(m, b, o, n);
 }

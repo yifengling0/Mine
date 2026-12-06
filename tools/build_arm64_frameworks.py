@@ -24,7 +24,7 @@ _VERSION_A = {
     'IOKit', 'CoreVideo', 'CoreGraphics', 'CoreText', 'ApplicationServices',
     'Security', 'QuartzCore', 'ScriptingBridge', 'SystemConfiguration',
     'CoreAudio', 'OpenGL', 'AVFoundation', 'AVFAudio', 'WebKit', 'CoreMedia',
-    'VideoToolbox', 'IOSurface', 'AddressBook', 'AudioToolbox', 'AudioUnit',
+    'VideoToolbox', 'VideoDecodeAcceleration', 'IOSurface', 'AddressBook', 'AudioToolbox', 'AudioUnit',
     'Metal', 'MetalKit', 'MetalPerformanceShaders', 'UniformTypeIdentifiers',
     'NaturalLanguage', 'SoundAnalysis', 'StoreKit', 'MLCompute', 'CoreML',
     'Vision', 'iTunesLibrary', 'AVKit', 'ServiceManagement', 'LocalAuthentication', 'CoreBluetooth', 'IOBluetooth', 'CoreMIDI', 'MediaAccessibility', 'MediaPlayer', 'SecurityInterface', 'ForceFeedback', 'CryptoTokenKit',
@@ -36,12 +36,12 @@ _VERSION_A_EXTRA = {
     'CoreWLAN', 'CoreAudioKit', 'ImageCaptureCore', 'Accelerate', 'OpenDirectory',
     'DiskArbitration', 'MediaToolbox', 'CoreMediaIO', 'ImageIO', 'CoreImage',
     'Cinematic', 'MetalPerformanceShadersGraph', 'ColorSync', 'GameController',
-    'MultipeerConnectivity', 'UserNotifications', 'CloudKit',
+    'MultipeerConnectivity', 'UserNotifications', 'CloudKit', 'FinderSync',
     'AuthenticationServices', 'SafariServices',
     'DeviceCheck', 'Speech', 'OSLog', 'MetalFX', 'ScreenCaptureKit', 'BackgroundAssets',
     'EventKit', 'Contacts', 'MapKit', 'VisionKit',
     'Hypervisor', 'SpriteKit', 'GameplayKit', 'ModelIO',
-    'MetricKit', 'FileProvider', 'CoreHaptics',
+    'MetricKit', 'FileProvider', 'CoreHaptics', 'ExceptionHandling', 'Kerberos', 'NetFS', 'Network',
 }
 
 
@@ -84,18 +84,21 @@ def build_arm64_frameworks(*, root, runtime, objects, compile, link, host_stub,
                            libxml2_include=None, zlib_source=None, sqlite_include=None,
                            lcms_include=None, dispatch_include=None,
                            framework_tables=None, text_include=None,
-                           metal_include=None, mbedtls_source=None, bootstrap=None, log=print):
+                           metal_include=None, mbedtls_source=None, bootstrap=None, stage_coredata=False, log=print):
     """Compile and strictly link `framework_names` in dependency order."""
     dest = runtime / 'System/Library/Frameworks'
     private_dest = runtime / 'System/Library/PrivateFrameworks'
     images = {}
     built = []
+    staged = {"Foundation", "CoreGraphics", "AppKit"}
+    if stage_coredata:
+        staged.add("CoreData")
 
     for name in framework_names:
         sources, dependencies = FRAMEWORKS[name]
         private = name in PRIVATE_FRAMEWORKS
         directory = private_dest if private else dest
-        if bootstrap is not None and name in ("Foundation", "CoreGraphics"):
+        if bootstrap is not None and name in staged:
             directory = bootstrap / "System/Library/Frameworks"
         letter = framework_version_letter(name)
         bundle = directory / f'{name}.framework'
@@ -116,9 +119,10 @@ def build_arm64_frameworks(*, root, runtime, objects, compile, link, host_stub,
                     'CoreText', 'NaturalLanguage'):
             if icu_common and icu_i18n:
                 flags += ['-DU_DISABLE_RENAMING=1', '-I', str(icu_common), '-I', str(icu_i18n)]
-        if name == 'Foundation':
+        if name in ('Foundation', 'WebKit'):
             if libxml2_include:
                 flags += ['-I', str(objects / 'guest-libxml2'), '-I', str(libxml2_include)]
+        if name == 'Foundation':
             if framework_tables:
                 flags += ['-I', str(framework_tables)]
         if name in ('CoreText', 'NaturalLanguage'):
@@ -167,6 +171,8 @@ def build_arm64_frameworks(*, root, runtime, objects, compile, link, host_stub,
                 compiled.append(compile(path, f'{name}-{Path(actual).stem}', extra, cxx))
 
         arguments = list(compiled)
+        if name == 'WebKit':
+            arguments += [str(runtime / 'usr/lib/libxml2.2.dylib')]
         if name in ('QuickLook', 'QuickLookUI', 'Quartz', 'GLUT', 'MediaPlayer', 'Vision', 'AuthenticationServices',
                     'CoreLocation', '_LocationEssentials', 'CoreWLAN', 'ImageCaptureCore'):
             arguments += ['-compatibility_version', '1.0']
@@ -227,6 +233,9 @@ def build_arm64_frameworks(*, root, runtime, objects, compile, link, host_stub,
         if name == 'PackageKit':
             write_packagekit_resources(bundle, version)
         images[name] = image
+        if name == 'Network':
+            path = 'usr/lib/libnetwork.dylib'
+            link('/' + path, runtime / path, ['-reexport_library', image])
         built.append((name, image))
         log(f'  ARM64 framework {name}: {image}')
 

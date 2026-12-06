@@ -53,6 +53,9 @@
     "library/ssl_client.c"
   ],
   "mine_sources": [
+    "SecWordCompat.m",
+    "SecAccess.m",
+    "CSSMAsymmetric.m",
     "TransformKeys.m",
     "CSSMCertificate.c",
     "CSSMOIDs.c",

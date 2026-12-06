@@ -3,6 +3,7 @@
 #import "../Foundation/FoundationPrivate.h"
 
 @implementation NSPathComponentCell
+@synthesize attributedStringValue = _attributedStringValue;
 - (void)setAttributedStringValue:(NSAttributedString *)value {
     NSAttributedString *copy=[value copy];[_attributedStringValue release];_attributedStringValue=copy;
     if (value) [super setStringValue:value.string];

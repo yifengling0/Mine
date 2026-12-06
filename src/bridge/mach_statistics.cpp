@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "vm.hpp"
+#include "ipc.hpp"
 #include "../system/threads.hpp"
 #include <algorithm>
 #include <atomic>
@@ -197,6 +198,54 @@ kern_return_t hostStatistics64(host_t host, host_flavor_t flavor, host_info64_t 
                                mach_msg_type_number_t *count) {
     return hostStatisticsForPageSize(host, flavor, out, count, page_size(), true);
 }
+kern_return_t hostProcessorInfo(host_t host, int flavor, cpu_type_t cpu, cpu_subtype_t subtype,
+                                natural_t *outCpus, integer_t *outBuffer, mach_msg_type_number_t *outWords) {
+    if (!guest_host_port_valid(host)) return KERN_INVALID_HOST;
+    if (!outCpus || !outWords) return KERN_INVALID_ARGUMENT;
+    if (flavor != 1 && flavor != 2) return KERN_INVALID_ARGUMENT; // PROCESSOR_BASIC_INFO=1, PROCESSOR_CPU_LOAD_INFO=2
+    const long online = std::max<long>(1, sysconf(_SC_NPROCESSORS_ONLN));
+    const unsigned stride = flavor == 2 ? 4u : 5u;
+    if (!outBuffer) {
+        *outCpus = static_cast<natural_t>(online);
+        *outWords = static_cast<mach_msg_type_number_t>(online * stride);
+        return KERN_SUCCESS;
+    }
+    const unsigned maxCpus = std::min<unsigned>(static_cast<unsigned>(online), *outWords / stride);
+    std::memset(outBuffer, 0, maxCpus * stride * sizeof(integer_t));
+    if (flavor == 1) {
+        for (unsigned i = 0; i < maxCpus; ++i) {
+            integer_t *slot = outBuffer + i * 5;
+            slot[0] = cpu;
+            slot[1] = subtype;
+            slot[2] = 1; // running
+            slot[3] = static_cast<integer_t>(i);
+            slot[4] = i == 0 ? 1 : 0; // is_master
+        }
+    } else {
+        std::ifstream input("/proc/stat");
+        std::string line;
+        while (std::getline(input, line)) {
+            if (line.size() < 4 || line.compare(0, 3, "cpu") != 0 || !std::isdigit(static_cast<unsigned char>(line[3])))
+                continue;
+            std::istringstream ss(line);
+            std::string label;
+            uint64_t user = 0, nice = 0, system = 0, idle = 0, io = 0, irq = 0, softirq = 0;
+            if (!(ss >> label >> user >> nice >> system >> idle)) continue;
+            ss >> io >> irq >> softirq;
+            unsigned idx = 0;
+            if (std::from_chars(label.data() + 3, label.data() + label.size(), idx).ec != std::errc{} || idx >= maxCpus)
+                continue;
+            auto *ticks = reinterpret_cast<natural_t *>(outBuffer + idx * 4);
+            ticks[CPU_STATE_USER] = narrowCounter(user);
+            ticks[CPU_STATE_SYSTEM] = narrowCounter(system + irq + softirq);
+            ticks[CPU_STATE_IDLE] = narrowCounter(idle + io);
+            ticks[CPU_STATE_NICE] = narrowCounter(nice);
+        }
+    }
+    *outCpus = maxCpus;
+    *outWords = maxCpus * stride;
+    return KERN_SUCCESS;
+}
 struct CpuTimes { uint64_t user = 0, system = 0; };
 bool read_times(const std::string &path, CpuTimes &times) {
     std::ifstream input(path);
@@ -243,6 +292,8 @@ uint64_t peak(std::atomic<uint64_t> &observed, uint64_t now) {
 kern_return_t taskInfo(task_t task, task_flavor_t flavor, task_info_t out, mach_msg_type_number_t *count) {
     if (task != current_task_port) return KERN_INVALID_TASK;
     if (!out || !count) return KERN_INVALID_ARGUMENT;
+    if (flavor == TASK_AUDIT_TOKEN)
+        return copy_info(ipc_self_audit_token(), TASK_AUDIT_TOKEN_COUNT, out, count);
     if (flavor == TASK_THREAD_TIMES_INFO) {
         task_thread_times_info_data_t value{};
         if (!task_times(true, value.user_time, value.system_time)) return KERN_FAILURE;
@@ -299,6 +350,7 @@ uintptr_t mach_statistics_symbol(const std::string &name) {
     if (name == "_mine_host_host_statistics_for_page_size")
         return reinterpret_cast<uintptr_t>(&hostStatisticsForPageSize);
     if (name == "_mine_host_task_info") return reinterpret_cast<uintptr_t>(&taskInfo);
+    if (name == "_mine_host_host_processor_info") return reinterpret_cast<uintptr_t>(&hostProcessorInfo);
     return 0;
 }
 } // namespace mine

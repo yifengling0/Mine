@@ -29,7 +29,9 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
 }
 @end
 @implementation NSTextFieldCell
-@synthesize allowsEditingTextAttributes=_allowsEditingTextAttributes;
+@synthesize allowsEditingTextAttributes=_allowsEditingTextAttributes,
+            usesSingleLineMode=_usesSingleLineMode, lineBreakMode=_lineBreakMode,
+            selectable=_selectable, wraps=_wraps;
 @dynamic editable, bezeled, bordered, font, alignment;
 - (instancetype)init {
     if ((self = [super init])) {
@@ -48,7 +50,11 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
     if ((self = [super initWithCoder:c])) {
         if ([c containsValueForKey:@"NSCellFlags"]) {
             NSUInteger flags = [c decodeIntegerForKey:@"NSCellFlags"];
-            self.bordered = (flags & 0x00800000U) != 0;
+            BOOL bordered = (flags & 0x00800000U) != 0;
+            BOOL bezeled = (flags & 0x00400000U) != 0;
+            if (bordered) self.bordered = YES;
+            else if (bezeled) self.bezeled = YES;
+            else self.bordered = NO;
             self.selectable = (flags & 0x00200000U) != 0;
             self.usesSingleLineMode = (flags & 0x00000400U) != 0;
         }
@@ -84,6 +90,16 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
     if (!b)
         [super setEditable:NO];
 }
+- (void)setScrollable:(BOOL)scrollable {
+    [super setScrollable:scrollable];
+    if (scrollable)
+        _wraps = NO;
+}
+- (void)setWraps:(BOOL)wraps {
+    if (wraps)
+        [super setScrollable:NO];
+    _wraps = wraps;
+}
 - (NSString *)stringValue {
     id obj = self.objectValue;
     return [obj isKindOfClass:NSAttributedString.class] ? [obj string] : [super stringValue];
@@ -92,7 +108,7 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
     id o = self.objectValue;
     return [o isKindOfClass:NSAttributedString.class]
                ? o
-               : [[[NSAttributedString alloc] initWithString:self.stringValue] autorelease];
+               : [[[NSAttributedString alloc] initWithString:self.stringValue ?: @""] autorelease];
 }
 - (void)setAttributedStringValue:(NSAttributedString *)s {
     self.objectValue = [[s copy] autorelease];
@@ -144,7 +160,7 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
     NSUInteger position = 0;
     NSInteger max = _usesSingleLineMode ? 1 : _maximumNumberOfLines;
     BOOL truncating = _lineBreakMode >= NSLineBreakByTruncatingHead;
-    BOOL wrap = !_usesSingleLineMode && !truncating && (_wraps || _lineBreakMode == NSLineBreakByWordWrapping ||
+    BOOL wrap = !self.scrollable && !_usesSingleLineMode && !truncating && (_wraps || _lineBreakMode == NSLineBreakByWordWrapping ||
                 _lineBreakMode == NSLineBreakByCharWrapping);
     while (position < s.length) {
         NSUInteger end = position, lastBreak = position;
@@ -224,6 +240,24 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
 - (NSSize)cellSize {
     return [self mineCellSizeWithTextSize:[self mineDisplay].size];
 }
+- (NSSize)cellSizeForBounds:(NSRect)bounds {
+    if (self.usesSingleLineMode || !self.wraps) return [self cellSize];
+    CGFloat width = [self drawingRectForBounds:bounds].size.width;
+    NSAttributedString *text = [self mineDisplay];
+    NSArray *lines = [self mineLines:text width:width];
+    CGFloat lineHeight = [self mineCellSizeWithTextSize:NSZeroSize].height -
+        (self.bezeled ? 5 : self.bordered ? 4 : 0);
+    NSSize size = NSZeroSize;
+    for (NSAttributedString *line in lines) {
+        NSSize measured = line.size;
+        size.width = MAX(size.width, measured.width);
+        size.height += MAX(lineHeight, measured.height);
+    }
+    if (text.length && mineTextHardBreak([text.string characterAtIndex:text.length - 1]) &&
+        (self.maximumNumberOfLines <= 0 || (NSInteger)lines.count < self.maximumNumberOfLines))
+        size.height += lineHeight;
+    return [self mineCellSizeWithTextSize:size];
+}
 - (BOOL)mineObjectValueAffectsIntrinsicContentSizeFrom:(id)previous {
     NSTextField *field = (id)self.controlView;
     id current = self.objectValue;
@@ -269,9 +303,10 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
                                        xRadius:MAX(0, radius - 1)
                                        yRadius:MAX(0, radius - 1)] fill];
     } else {
-        if (_drawsBackground) {
+        if (_drawsBackground && _backgroundColor && _backgroundColor.alphaComponent > 0) {
             [_backgroundColor setFill];
-            NSRectFill(b);
+            if (_backgroundColor.alphaComponent >= 1) NSRectFill(b);
+            else NSRectFillUsingOperation(b, NSCompositeSourceOver);
         }
         if (self.bordered || self.bezeled) {
             [NSColor.grayColor setFill];
@@ -284,7 +319,8 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
 }
 - (void)mineDrawTextInBounds:(NSRect)bounds inView:(NSView *)v {
     if (NSIsEmptyRect(bounds)) return;
-    NSArray *lines = [self mineLines:[self mineDisplay] width:bounds.size.width];
+    NSAttributedString *display = [self mineDisplay];
+    NSArray *lines = [self mineLines:display width:bounds.size.width];
     [NSGraphicsContext saveGraphicsState];
     @try {
         NSRectClip(bounds);
@@ -348,15 +384,34 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
     [super dealloc];
 }
 @end
+@interface NSCell (MineTextFieldCellCompat)
+@property BOOL truncatesLastVisibleLine;
+@property BOOL importsGraphics;
+@end
+@interface NSControl (MineTextFieldControlCompat)
+- (BOOL)refusesFirstResponder;
+@end
 @implementation NSTextField {
     __weak id<NSTextFieldDelegate> _fieldDelegate;
     __weak NSTextView *_editor;
     BOOL _discard, _pendingEndEditingAction;
+    BOOL _forwardsMouseSequence;
+    BOOL _allowsDefaultTighteningForTruncation;
+    BOOL _allowsCharacterPickerTouchBarItem;
+    CGFloat _preferredMaxLayoutWidth;
     NSTextMovement _endingMovement;
 }
 + (void)initialize {
     if (self == NSTextField.class)
         [self setCellClass:NSTextFieldCell.class];
+}
+- (NSString *)mineToolTipAtWindowPoint:(NSPoint)point {
+    NSString *toolTip = [super mineToolTipAtWindowPoint:point];
+    if (toolTip.length || !self.allowsExpansionToolTips || _editor)
+        return toolTip;
+    if (![self mouse:[self convertPoint:point fromView:nil] inRect:self.bounds])
+        return nil;
+    return self.cell.cellSize.width > NSWidth(self.bounds) ? self.stringValue : nil;
 }
 + (instancetype)textFieldWithString:(NSString *)s {
     NSTextField *f = [[[self alloc] initWithFrame:NSZeroRect] autorelease];
@@ -381,6 +436,15 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
     f.lineBreakMode = NSLineBreakByWordWrapping;
     return f;
 }
++ (instancetype)labelWithAttributedString:(NSAttributedString *)attributedStringValue {
+    NSTextField *f = [self labelWithString:@""];
+    if (attributedStringValue)
+        f.attributedStringValue = attributedStringValue;
+    f.allowsEditingTextAttributes = YES;
+    f.selectable = YES;
+    [f sizeToFit];
+    return f;
+}
 - (id<NSTextFieldDelegate>)delegate {
     return _fieldDelegate;
 }
@@ -399,28 +463,39 @@ NSNotificationName const NSControlTextDidBeginEditingNotification =
         return self.mineCell.prop;                                                                 \
     }                                                                                              \
     -(void)set##Name : (T)v {                                                                      \
+        if (self.mineCell.prop == v) return;                                                       \
         self.mineCell.prop = v;                                                                    \
         [self setNeedsDisplay:YES];                                                                \
         [self invalidateIntrinsicContentSize];                                                     \
     }
 // Selection painters temporarily change and restore text colors. Those edits
 // affect pixels, not text metrics, and must not schedule another layout solve.
-#define TEXT_PAINT_PROP(T, get, Name, prop)                                                        \
+#define TEXT_PAINT_PROP(T, get, Name, prop, equal)                                                 \
     -(T)get { return self.mineCell.prop; }                                                        \
     -(void)set##Name : (T)v {                                                                     \
+        T previous = self.mineCell.prop;                                                         \
+        if (equal) return;                                                                       \
         self.mineCell.prop = v;                                                                  \
         [self setNeedsDisplay:YES];                                                              \
     }
-TEXT_PAINT_PROP(NSColor *, textColor, TextColor, textColor)
-TEXT_PAINT_PROP(NSColor *, backgroundColor, BackgroundColor, backgroundColor)
-TEXT_PAINT_PROP(BOOL, drawsBackground, DrawsBackground, drawsBackground)
+TEXT_PAINT_PROP(NSColor *, textColor, TextColor, textColor, previous == v || [previous isEqual:v])
+TEXT_PAINT_PROP(NSColor *, backgroundColor, BackgroundColor, backgroundColor, previous == v || [previous isEqual:v])
+TEXT_PAINT_PROP(BOOL, drawsBackground, DrawsBackground, drawsBackground, previous == v)
 #undef TEXT_PAINT_PROP
+- (NSTextAlignment)alignment {
+    return self.mineCell.alignment;
+}
+- (void)setAlignment:(NSTextAlignment)alignment {
+    NSTextFieldCell *cell = self.mineCell;
+    if (cell.alignment == alignment) return;
+    cell.alignment = alignment;
+    [self setNeedsDisplay:YES];
+}
 TEXT_PROP(NSFont *, font, Font, font)
                 TEXT_PROP(BOOL, isBordered, Bordered, bordered) TEXT_PROP(BOOL, isBezeled, Bezeled,
                                                                           bezeled)
                     TEXT_PROP(NSTextFieldBezelStyle, bezelStyle, BezelStyle, bezelStyle)
-                        TEXT_PROP(NSTextAlignment, alignment, Alignment, alignment)
-                            TEXT_PROP(NSLineBreakMode, lineBreakMode, LineBreakMode, lineBreakMode)
+                        TEXT_PROP(NSLineBreakMode, lineBreakMode, LineBreakMode, lineBreakMode)
                                 TEXT_PROP(NSInteger, maximumNumberOfLines, MaximumNumberOfLines,
                                           maximumNumberOfLines) TEXT_PROP(BOOL, wraps, Wraps, wraps)
                                     TEXT_PROP(BOOL, usesSingleLineMode, UsesSingleLineMode,
@@ -438,6 +513,18 @@ TEXT_PROP(NSFont *, font, Font, font)
 - (void)setAllowsEditingTextAttributes:(BOOL)allow {
     self.mineCell.allowsEditingTextAttributes=allow;
     if(_editor)_editor.richText=allow&&!self.formatter;
+}
+- (BOOL)importsGraphics { return self.mineCell.importsGraphics; }
+- (void)setImportsGraphics:(BOOL)flag { self.mineCell.importsGraphics = flag; }
+- (BOOL)allowsDefaultTighteningForTruncation { return _allowsDefaultTighteningForTruncation; }
+- (void)setAllowsDefaultTighteningForTruncation:(BOOL)flag { _allowsDefaultTighteningForTruncation = !!flag; [self setNeedsDisplay:YES]; }
+- (BOOL)allowsCharacterPickerTouchBarItem { return _allowsCharacterPickerTouchBarItem; }
+- (void)setAllowsCharacterPickerTouchBarItem:(BOOL)flag { _allowsCharacterPickerTouchBarItem = !!flag; }
+- (CGFloat)preferredMaxLayoutWidth { return _preferredMaxLayoutWidth; }
+- (void)setPreferredMaxLayoutWidth:(CGFloat)width {
+    if (_preferredMaxLayoutWidth == width) return;
+    _preferredMaxLayoutWidth = width;
+    [self invalidateIntrinsicContentSize];
 }
 - (id)mineEditedValue:(NSTextView *)editor {
     return self.allowsEditingTextAttributes&&!self.formatter ?
@@ -471,7 +558,7 @@ TEXT_PROP(NSFont *, font, Font, font)
     return line-self.font.ascender+padding;
 }
 - (BOOL)acceptsFirstResponder {
-    return self.enabled && (self.editable || self.selectable);
+    return self.enabled && ![self refusesFirstResponder] && (self.editable || self.selectable);
 }
 - (NSText *)currentEditor {
     return _editor;
@@ -638,8 +725,9 @@ TEXT_PROP(NSFont *, font, Font, font)
 }
 - (void)mouseDown:(NSEvent *)e {
     if([self mineHandleIgnoredMultiClick:e])return;
-    // A label inside a table row must leave selection to the responder chain.
-    if (!self.editable && !self.selectable) {
+    _forwardsMouseSequence = (!self.editable && !self.selectable) ||
+        ![self validateProposedFirstResponder:self forEvent:e];
+    if (_forwardsMouseSequence) {
         [super mouseDown:e];
         return;
     }
@@ -648,10 +736,14 @@ TEXT_PROP(NSFont *, font, Font, font)
 }
 - (void)mouseDragged:(NSEvent *)e {
     if([self mineHandleIgnoredMultiClick:e])return;
-    [_editor mouseDragged:e];
+    if (_forwardsMouseSequence) [super mouseDragged:e];
+    else [_editor mouseDragged:e];
 }
 - (void)mouseUp:(NSEvent *)e {
     if([self mineHandleIgnoredMultiClick:e])return;
-    [_editor mouseUp:e];
+    if (_forwardsMouseSequence) {
+        _forwardsMouseSequence = NO;
+        [super mouseUp:e];
+    } else [_editor mouseUp:e];
 }
 @end

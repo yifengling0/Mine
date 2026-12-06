@@ -7,7 +7,9 @@
 #include "allocation.hpp"
 #include "namespace_path.hpp"
 #include "diagnostics.hpp"
+#include "darwin_errno.hpp"
 #include "loader.hpp"
+#include "native_tls.hpp"
 #include "ipc.hpp"
 #include "kqueue.hpp"
 #include "sockets.hpp"
@@ -94,129 +96,6 @@ uintptr_t secret_symbol(const std::string &name);
 uintptr_t trust_symbol(const std::string &name);
 uintptr_t markdown_symbol(const std::string &name);
 uintptr_t ui_gpu_bridge_symbol(const std::string &name);
-int darwin_errno(int e) {
-    switch (e) {
-    case 0:
-        return 0;
-    case EPERM:
-        return 1;
-    case ENOENT:
-        return 2;
-    case ESRCH:
-        return 3;
-    case EINTR:
-        return 4;
-    case EIO:
-        return 5;
-    case ENXIO:
-        return 6;
-    case E2BIG:
-        return 7;
-    case ENOEXEC:
-        return 8;
-    case EBADF:
-        return 9;
-    case ECHILD:
-        return 10;
-    case EDEADLK:
-        return 11;
-    case ENOMEM:
-        return 12;
-    case EACCES:
-        return 13;
-    case EFAULT:
-        return 14;
-    case EBUSY:
-        return 16;
-    case EEXIST:
-        return 17;
-    case EXDEV:
-        return 18;
-    case ENODEV:
-        return 19;
-    case ENOTDIR:
-        return 20;
-    case EISDIR:
-        return 21;
-    case EINVAL:
-        return 22;
-    case ENFILE:
-        return 23;
-    case EMFILE:
-        return 24;
-    case ENOTTY:
-        return 25;
-    case EFBIG:
-        return 27;
-    case ENOSPC:
-        return 28;
-    case ESPIPE:
-        return 29;
-    case EROFS:
-        return 30;
-    case EMLINK:
-        return 31;
-    case EPIPE:
-        return 32;
-    case EDOM:
-        return 33;
-    case ERANGE:
-        return 34;
-    case EAGAIN:
-        return 35;
-    case EINPROGRESS:
-        return 36;
-    case EALREADY:
-        return 37;
-    case ENOTSOCK:
-        return 38;
-    case EMSGSIZE:
-        return 40;
-    case ENOPROTOOPT:
-        return 42;
-    case EPROTONOSUPPORT:
-        return 43;
-    case ENOTSUP:
-        return 45;
-    case EADDRINUSE:
-        return 48;
-    case EADDRNOTAVAIL:
-        return 49;
-    case ENETDOWN:
-        return 50;
-    case ENETUNREACH:
-        return 51;
-    case ECONNRESET:
-        return 54;
-    case ENOBUFS:
-        return 55;
-    case EISCONN:
-        return 56;
-    case ENOTCONN:
-        return 57;
-    case ETIMEDOUT:
-        return 60;
-    case ECONNREFUSED:
-        return 61;
-    case ELOOP:
-        return 62;
-    case ENAMETOOLONG:
-        return 63;
-    case ENOTEMPTY:
-        return 66;
-    case ENOSYS:
-        return 78;
-    case EILSEQ:
-        return 92;
-    case EOVERFLOW:
-        return 84;
-    case ECANCELED:
-        return 89;
-    default:
-        return 5; // An unmapped Linux error is reported as Darwin EIO, never success.
-    }
-}
-thread_local int guest_errno = 0;
 static long result(long v) {
     return v < 0 ? -darwin_errno(errno) : v;
 }
@@ -253,6 +132,13 @@ static_assert(sizeof(winsize) == 8 && offsetof(winsize, ws_col) == 2);
 static int host_winsize(int fd, void *out) { return result(::ioctl(fd, TIOCGWINSZ, out)); }
 static int host_close(int fd) {
     return int(result(socket_aware_close(fd)));
+}
+static int host_guarded_close(int fd, const uint64_t *guard) {
+    return int(result(guarded_close(fd, guard)));
+}
+static int host_change_fdguard(int fd, const uint64_t *oldGuard, unsigned oldFlags,
+                               const uint64_t *newGuard, unsigned newFlags, int *fdFlags) {
+    return int(result(change_fdguard(fd, oldGuard, oldFlags, newGuard, newFlags, fdFlags)));
 }
 static int *host_error() {
     return &guest_errno;
@@ -316,9 +202,9 @@ static void *host_dlopen(const char *name, int mode, const void *caller) {
         return nullptr;
     }
 }
-static void *host_dlsym(void *handle, const char *name) {
+static void *host_dlsym(void *handle, const char *name, const void *caller) {
     try {
-        return active_loader->symbol(handle, name);
+        return active_loader->symbol(handle, name, false, reinterpret_cast<uintptr_t>(caller));
     } catch (const std::exception &e) {
         dl_message = e.what();
         return nullptr;
@@ -362,66 +248,6 @@ static int host_dladdr(const void *address, GuestDlInfo *info) {
     *info = {image->file.path.c_str(), reinterpret_cast<void *>(image->header), name,
              reinterpret_cast<void *>(target)};
     return 1;
-}
-struct TlsTemplate {
-    std::vector<uint8_t> bytes;
-    size_t alignment;
-    std::vector<uintptr_t> initializers;
-};
-struct TlsBlock {
-    std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
-    size_t size;
-};
-static std::mutex tls_mutex;
-static std::vector<TlsTemplate> tls_templates(1);
-thread_local std::unordered_map<uint64_t, TlsBlock> tls_blocks;
-void clear_thread_tls() {
-    tls_blocks.clear();
-}
-void register_tls(Image &image, uint64_t address, uint64_t size, size_t alignment,
-                  std::vector<uintptr_t> initializers) {
-    std::lock_guard lock(tls_mutex);
-    auto p = image.address(address, size);
-    image.tls_key = tls_templates.size();
-    tls_templates.push_back({{p, p + size}, alignment, std::move(initializers)});
-}
-void *tls_address(uint64_t key, uint64_t offset) {
-    auto it = tls_blocks.find(key);
-    if (it == tls_blocks.end()) {
-        std::vector<uintptr_t> initializers;
-        {
-            std::lock_guard lock(tls_mutex);
-            if (!key || key >= tls_templates.size())
-                ::_exit(125);
-            const auto &source = tls_templates[key];
-            void *memory = nullptr;
-            if (posix_memalign(&memory, source.alignment, source.bytes.size()))
-                ::_exit(125);
-            TlsBlock block{{static_cast<uint8_t *>(memory), &std::free}, source.bytes.size()};
-            std::memcpy(memory, source.bytes.data(), block.size);
-            it = tls_blocks.emplace(key, std::move(block)).first;
-            initializers = source.initializers;
-        }
-        // Run Mach-O S_THREAD_LOCAL_INIT_FUNCTION_POINTERS after inserting the
-        // thread's TLS block so initializers can resolve their own TLV slots
-        // without re-entering initialization.
-        for (uintptr_t fn : initializers) {
-            if (fn) reinterpret_cast<void (*)()>(fn)();
-        }
-        it = tls_blocks.find(key);
-        if (it == tls_blocks.end())
-            ::_exit(125);
-    }
-    if (offset >= it->second.size)
-        ::_exit(125);
-    return it->second.data.get() + offset;
-}
-extern "C" void *mine_tlv_resolve(uint64_t *descriptor) {
-    try {
-        return tls_address(descriptor[1], descriptor[2]);
-    } catch (...) {
-        ::_exit(125);
-    }
 }
 static unsigned host_image_count() {
     std::lock_guard lock(active_loader->mutex);
@@ -568,6 +394,8 @@ uintptr_t bridge_symbol(const std::string &name) {
     BRIDGE("write", host_write);
     BRIDGE("read", host_read);
     BRIDGE("close", host_close);
+    BRIDGE("guarded_close_np", host_guarded_close);
+    BRIDGE("change_fdguard_np", host_change_fdguard);
     BRIDGE("openlog", host_openlog);
     BRIDGE("closelog", host_closelog);
     BRIDGE("setlogmask", ::setlogmask);
@@ -673,7 +501,7 @@ uintptr_t bridge_symbol(const std::string &name) {
     if (name.starts_with("_mine_host_midi_")) return midi_symbol(name);
     if (name.starts_with("_mine_host_ff_")) return force_feedback_symbol(name);
     if (name=="_mine_host_sandbox_profile") return sandbox_symbol(name);
-    if (name=="_mine_host_terminal") return terminal_symbol(name);
+    if (name=="_mine_host_terminal" || name=="_mine_host_terminal_control") return terminal_symbol(name);
     if (name.starts_with("_mine_host_gamepad")) return gamepad_symbol(name);
     if (name=="_mine_host_spelling") return spelling_symbol(name);
     if (name=="_mine_host_token_snapshot") return token_watcher_symbol(name);

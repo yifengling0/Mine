@@ -16,6 +16,8 @@ enum { errSecCSInvalidObjectRef=-67071, errSecCSNoSuchCode=-67065, errSecCSUnsig
        errSecCSSignatureFailed=-67061, errSecCSBadObjectFormat=-67049, errSecCSNotSupported=-67037 };
 enum { errSecCSInvalidFlags=-67070, errSecCSReqInvalid=-67052,
        errSecCSReqUnsupported=-67051, errSecCSReqFailed=-67050 };
+enum { errSecCSUnsupportedGuestAttributes=-67067, errSecCSInvalidAttributeValues=-67066,
+       errSecCSNotAHost=-67046 };
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,14 +30,20 @@ extern const CFStringRef kSecCodeSignerIdentity;
 extern const CFStringRef kSecCodeSignerFlags;
 extern const CFStringRef kSecCodeInfoPList;
 extern const CFStringRef kSecGuestAttributePid;
+extern const CFStringRef kSecGuestAttributeAudit;
+extern const CFStringRef kSecGuestAttributeDynamicCode;
+extern const CFStringRef kSecGuestAttributeDynamicCodeInfoPlist;
 extern const CFStringRef kSecCFErrorResourceMissing;
 extern const CFStringRef kSecCFErrorResourceAltered;
 extern const CFStringRef kSecCodeInfoCertificates;
 CFTypeID SecCodeGetTypeID(void);
 CFTypeID SecStaticCodeGetTypeID(void);
 OSStatus SecCodeCopySelf(SecCSFlags, SecCodeRef *);
+OSStatus SecCodeCopyGuestWithAttributes(SecCodeRef, CFDictionaryRef, SecCSFlags, SecCodeRef *);
+OSStatus SecCodeCopyDesignatedRequirement(SecCodeRef, SecCSFlags, SecRequirementRef *);
 OSStatus SecCodeCopySigningInformation(SecStaticCodeRef, SecCSFlags, CFDictionaryRef *);
 OSStatus SecCodeCheckValidity(SecCodeRef, SecCSFlags, SecRequirementRef);
+OSStatus SecCodeCheckValidityWithErrors(SecCodeRef, SecCSFlags, SecRequirementRef, CFErrorRef *);
 OSStatus SecStaticCodeCreateWithPath(CFURLRef, SecCSFlags, SecStaticCodeRef *);
 OSStatus SecRequirementCreateWithString(CFStringRef, SecCSFlags, SecRequirementRef *);
 CFTypeID SecRequirementGetTypeID(void);

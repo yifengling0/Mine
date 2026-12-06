@@ -5,7 +5,7 @@
 @class NSString, NSDictionary;
 @class NSCoder;
 typedef NSInteger NSLayoutAttribute, NSLayoutRelation, NSLayoutConstraintOrientation;
-typedef float NSLayoutPriority;
+typedef float NSLayoutPriority __attribute__((swift_wrapper(struct)));
 enum {
     NSLayoutAttributeNotAnAttribute = 0,
     NSLayoutAttributeLeft = 1,
@@ -86,8 +86,14 @@ enum {
                                                  constant:(CGFloat)constant;
 @end
 @interface NSLayoutXAxisAnchor : NSLayoutAnchor
+- (NSLayoutConstraint *)constraintEqualToSystemSpacingAfterAnchor:(NSLayoutXAxisAnchor *)anchor multiplier:(CGFloat)multiplier;
+- (NSLayoutConstraint *)constraintGreaterThanOrEqualToSystemSpacingAfterAnchor:(NSLayoutXAxisAnchor *)anchor multiplier:(CGFloat)multiplier;
+- (NSLayoutConstraint *)constraintLessThanOrEqualToSystemSpacingAfterAnchor:(NSLayoutXAxisAnchor *)anchor multiplier:(CGFloat)multiplier;
 @end
 @interface NSLayoutYAxisAnchor : NSLayoutAnchor
+- (NSLayoutConstraint *)constraintEqualToSystemSpacingBelowAnchor:(NSLayoutYAxisAnchor *)anchor multiplier:(CGFloat)multiplier;
+- (NSLayoutConstraint *)constraintGreaterThanOrEqualToSystemSpacingBelowAnchor:(NSLayoutYAxisAnchor *)anchor multiplier:(CGFloat)multiplier;
+- (NSLayoutConstraint *)constraintLessThanOrEqualToSystemSpacingBelowAnchor:(NSLayoutYAxisAnchor *)anchor multiplier:(CGFloat)multiplier;
 @end
 @interface NSLayoutDimension : NSLayoutAnchor
 - (NSLayoutConstraint *)constraintEqualToConstant:(CGFloat)constant;
@@ -100,8 +106,14 @@ enum {
                                        constant:(CGFloat)constant;
 - (NSLayoutConstraint *)constraintGreaterThanOrEqualToAnchor:(NSLayoutDimension *)anchor
                                                   multiplier:(CGFloat)multiplier;
+- (NSLayoutConstraint *)constraintGreaterThanOrEqualToAnchor:(NSLayoutDimension *)anchor
+                                                  multiplier:(CGFloat)multiplier
+                                                    constant:(CGFloat)constant;
 - (NSLayoutConstraint *)constraintLessThanOrEqualToAnchor:(NSLayoutDimension *)anchor
                                                multiplier:(CGFloat)multiplier;
+- (NSLayoutConstraint *)constraintLessThanOrEqualToAnchor:(NSLayoutDimension *)anchor
+                                               multiplier:(CGFloat)multiplier
+                                                 constant:(CGFloat)constant;
 @end
 
 FOUNDATION_EXPORT NSDictionary *_NSDictionaryOfVariableBindings(NSString *names, id firstValue, ...);

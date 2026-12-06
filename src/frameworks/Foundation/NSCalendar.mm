@@ -2,6 +2,7 @@
 #import "MineICU.hpp"
 #import <Foundation/NSCalendar.h>
 #import <Foundation/NSDateComponents.h>
+#import <Foundation/NSDateFormatter.h>
 #include <memory>
 #include <cmath>
 #include <cstring>
@@ -23,6 +24,9 @@ NSCalendarIdentifier const NSCalendarIdentifierJapanese=@"japanese";
 NSCalendarIdentifier const NSCalendarIdentifierPersian=@"persian";
 NSCalendarIdentifier const NSCalendarIdentifierRepublicOfChina=@"roc";
 NSString *const NSGregorianCalendar=@"gregorian";
+NSString *const NSChineseCalendar=@"chinese";
+NSString *const NSCalendarDayChangedNotification = @"NSCalendarDayChangedNotification";
+NSString *const NSSystemClockDidChangeNotification = @"NSSystemClockDidChangeNotification";
 namespace {
 NSInteger nanoseconds(NSDate *date) {
     double seconds = date.timeIntervalSinceReferenceDate;
@@ -88,6 +92,9 @@ UCalendarDateFields field(NSCalendarUnit unit) {
 + (NSCalendar *)currentCalendar {
     NSString *identifier=[NSLocale.currentLocale objectForKey:NSLocaleCalendarIdentifier];
     return [self calendarWithIdentifier:identifier ?: NSCalendarIdentifierGregorian];
+}
++ (NSCalendar *)autoupdatingCurrentCalendar {
+    return [self currentCalendar];
 }
 + (NSCalendar *)calendarWithIdentifier:(NSCalendarIdentifier)identifier {
     return [[[self alloc] initWithCalendarIdentifier:identifier] autorelease];
@@ -156,6 +163,92 @@ UCalendarDateFields field(NSCalendarUnit unit) {
     double ms=ucal_getMillis(cal.get(),&error);
     return U_SUCCESS(error)?[NSDate dateWithTimeIntervalSince1970:ms/1000.0]:nil;
 }
+- (NSDate *)dateBySettingUnit:(NSCalendarUnit)unit value:(NSInteger)value ofDate:(NSDate *)date {
+    if (!date || value < INT32_MIN || value > INT32_MAX) return nil;
+    const NSInteger current = [self component:unit fromDate:date];
+    if (current == NSNotFound) return nil;
+    if (current == value) return date;
+    if (unit == NSCalendarUnitNanosecond) {
+        if (value < 0 || value >= 1000000000) return nil;
+        const double second = std::floor(date.timeIntervalSince1970) + (value < current);
+        return [NSDate dateWithTimeIntervalSince1970:second + value / 1e9];
+    }
+
+    auto base = calendar(self, date);
+    if (!base) return nil;
+    UCalendarDateFields target = field(unit), period;
+    switch (unit) {
+    case NSCalendarUnitQuarter:
+        if (value < 1 || value > 4) return nil;
+        target = UCAL_MONTH;
+        value = (value - 1) * 3;
+        period = UCAL_YEAR;
+        break;
+    case NSCalendarUnitMonth:
+        if (value < 1) return nil;
+        --value;
+        period = UCAL_YEAR;
+        break;
+    case NSCalendarUnitEra: period = UCAL_FIELD_COUNT; break;
+    case NSCalendarUnitYear: period = UCAL_FIELD_COUNT; break;
+    case NSCalendarUnitYearForWeekOfYear: period = UCAL_FIELD_COUNT; break;
+    case NSCalendarUnitWeekOfYear:
+    case NSWeekCalendarUnit: period = UCAL_YEAR_WOY; break;
+    case NSCalendarUnitWeekOfMonth:
+    case NSCalendarUnitWeekdayOrdinal:
+    case NSCalendarUnitDay: period = UCAL_MONTH; break;
+    case NSCalendarUnitWeekday: period = UCAL_WEEK_OF_YEAR; break;
+    case NSCalendarUnitHour: period = UCAL_DATE; break;
+    case NSCalendarUnitMinute: period = UCAL_HOUR_OF_DAY; break;
+    case NSCalendarUnitSecond: period = UCAL_MINUTE; break;
+    case (1u << 16): period = UCAL_YEAR; break;
+    default: return nil;
+    }
+    if (target == UCAL_FIELD_COUNT) return nil;
+    UErrorCode error = U_ZERO_ERROR;
+    if (value < ucal_getLimit(base.get(), target, UCAL_MINIMUM, &error) ||
+        value > ucal_getLimit(base.get(), target, UCAL_MAXIMUM, &error) || U_FAILURE(error)) return nil;
+    const double initial = date.timeIntervalSince1970 * 1000.0;
+    ucal_setAttribute(base.get(), UCAL_SKIPPED_WALL_TIME, UCAL_WALLTIME_NEXT_VALID);
+    ucal_setAttribute(base.get(), UCAL_REPEATED_WALL_TIME, UCAL_WALLTIME_FIRST);
+    // Use a fresh copy in each enclosing period so ICU's normalization of an
+    // invalid day, leap month or skipped local time cannot alter the search.
+    for (unsigned attempt = 0; attempt < 24; ++attempt) {
+        Calendar candidate(ucal_clone(base.get(), &error), ucal_close);
+        if (!candidate || U_FAILURE(error)) return nil;
+        auto c = candidate.get();
+        ucal_set(c, UCAL_MILLISECOND, 0);
+        if (target != UCAL_SECOND) ucal_set(c, UCAL_SECOND, 0);
+        if (target != UCAL_SECOND && target != UCAL_MINUTE) ucal_set(c, UCAL_MINUTE, 0);
+        if (target != UCAL_SECOND && target != UCAL_MINUTE && target != UCAL_HOUR_OF_DAY)
+            ucal_set(c, UCAL_HOUR_OF_DAY, 0);
+        switch (target) {
+        case UCAL_ERA:
+            ucal_set(c, UCAL_YEAR, 1);
+            [[fallthrough]];
+        case UCAL_YEAR: ucal_set(c, UCAL_MONTH, 0); [[fallthrough]];
+        case UCAL_MONTH: ucal_set(c, UCAL_DATE, 1); break;
+        case UCAL_YEAR_WOY: ucal_set(c, UCAL_WEEK_OF_YEAR, 1); [[fallthrough]];
+        case UCAL_WEEK_OF_YEAR:
+        case UCAL_WEEK_OF_MONTH:
+        case UCAL_DAY_OF_WEEK_IN_MONTH:
+            ucal_set(c, UCAL_DAY_OF_WEEK, (int32_t)self.firstWeekday); break;
+        default: break;
+        }
+        ucal_set(c, target, (int32_t)value);
+        const double result = ucal_getMillis(c, &error);
+        if (U_FAILURE(error)) return nil;
+        int32_t normalized = ucal_get(c, target, &error);
+        if ((normalized == value || target == UCAL_HOUR_OF_DAY) &&
+            U_SUCCESS(error) && result > initial)
+            return [NSDate dateWithTimeIntervalSince1970:result / 1000.0];
+        if (period == UCAL_FIELD_COUNT) return nil;
+        ucal_add(base.get(), period, 1, &error);
+        if (U_FAILURE(error)) return nil;
+    }
+    return nil;
+}
+
 - (NSInteger)component:(NSCalendarUnit)unit fromDate:(NSDate *)date {
     if(!date)return NSNotFound;
     if(unit==NSCalendarUnitNanosecond)return nanoseconds(date);
@@ -292,6 +385,110 @@ UCalendarDateFields field(NSCalendarUnit unit) {
     else if(smaller==NSCalendarUnitWeekday && (larger==NSCalendarUnitWeekOfYear || larger==NSWeekCalendarUnit))
         value=(ucal_get(cal.get(),UCAL_DAY_OF_WEEK,&error)+7-(NSInteger)_firstWeekday)%7+1;
     return U_SUCCESS(error) ? value : NSNotFound;
+}
+- (NSDateFormatter *)mineSymbolFormatter {
+    NSDateFormatter *f = [[[NSDateFormatter alloc] init] autorelease];
+    f.calendar = self;
+    f.locale = _locale ?: NSLocale.currentLocale;
+    return f;
+}
+- (NSString *)AMSymbol { return [self mineSymbolFormatter].AMSymbol; }
+- (NSString *)PMSymbol { return [self mineSymbolFormatter].PMSymbol; }
+- (NSArray *)eraSymbols { return [[self mineSymbolFormatter] performSelector:@selector(eraSymbols)]; }
+- (NSArray *)longEraSymbols { return [[self mineSymbolFormatter] performSelector:@selector(longEraSymbols)]; }
+- (NSArray *)monthSymbols { return [self mineSymbolFormatter].monthSymbols; }
+- (NSArray *)shortMonthSymbols { return [self mineSymbolFormatter].shortMonthSymbols; }
+- (NSArray *)veryShortMonthSymbols { return [self mineSymbolFormatter].veryShortMonthSymbols; }
+- (NSArray *)standaloneMonthSymbols { return [self mineSymbolFormatter].standaloneMonthSymbols; }
+- (NSArray *)shortStandaloneMonthSymbols { return [self mineSymbolFormatter].shortStandaloneMonthSymbols; }
+- (NSArray *)veryShortStandaloneMonthSymbols { return [self mineSymbolFormatter].veryShortStandaloneMonthSymbols; }
+- (NSArray *)weekdaySymbols { return [self mineSymbolFormatter].weekdaySymbols; }
+- (NSArray *)shortWeekdaySymbols { return [self mineSymbolFormatter].shortWeekdaySymbols; }
+- (NSArray *)veryShortWeekdaySymbols { return [self mineSymbolFormatter].veryShortWeekdaySymbols; }
+- (NSArray *)standaloneWeekdaySymbols { return [self mineSymbolFormatter].standaloneWeekdaySymbols; }
+- (NSArray *)shortStandaloneWeekdaySymbols { return [self mineSymbolFormatter].shortStandaloneWeekdaySymbols; }
+- (NSArray *)veryShortStandaloneWeekdaySymbols { return [self mineSymbolFormatter].veryShortStandaloneWeekdaySymbols; }
+- (NSArray *)quarterSymbols { return [[self mineSymbolFormatter] performSelector:@selector(quarterSymbols)]; }
+- (NSArray *)shortQuarterSymbols { return [[self mineSymbolFormatter] performSelector:@selector(shortQuarterSymbols)]; }
+- (NSArray *)standaloneQuarterSymbols { return [[self mineSymbolFormatter] performSelector:@selector(standaloneQuarterSymbols)]; }
+- (NSArray *)shortStandaloneQuarterSymbols { return [[self mineSymbolFormatter] performSelector:@selector(shortStandaloneQuarterSymbols)]; }
+- (NSDate *)dateByAddingComponents:(NSDateComponents *)comps toDate:(NSDate *)date options:(NSUInteger)options {
+    if (!date || !comps) return nil;
+    NSDate *result = date;
+    const NSCalendarUnit units[] = {
+        NSCalendarUnitEra, NSCalendarUnitYear, NSCalendarUnitQuarter, NSCalendarUnitMonth,
+        NSCalendarUnitWeekOfYear, NSCalendarUnitWeekOfMonth, NSCalendarUnitDay,
+        NSCalendarUnitHour, NSCalendarUnitMinute, NSCalendarUnitSecond, NSCalendarUnitNanosecond
+    };
+    for (NSCalendarUnit u : units) {
+        NSInteger v = [comps valueForComponent:u];
+        if (v != NSDateComponentUndefined && v != 0) {
+            result = [self dateByAddingUnit:u value:v toDate:result options:options];
+            if (!result) return nil;
+        }
+    }
+    return result;
+}
+- (NSRange)maximumRangeOfUnit:(NSCalendarUnit)unit {
+    auto cal = calendar(self, nil);
+    if (!cal) return NSMakeRange(NSNotFound, 0);
+    if (unit == NSCalendarUnitQuarter) return NSMakeRange(1, 4);
+    if (unit == NSCalendarUnitNanosecond) return NSMakeRange(0, 1000000000);
+    UCalendarDateFields f = field(unit);
+    if (f == UCAL_FIELD_COUNT) return NSMakeRange(NSNotFound, 0);
+    UErrorCode err = U_ZERO_ERROR;
+    int32_t lo = ucal_getLimit(cal.get(), f, UCAL_MINIMUM, &err);
+    int32_t hi = ucal_getLimit(cal.get(), f, UCAL_MAXIMUM, &err);
+    if (U_FAILURE(err)) return NSMakeRange(NSNotFound, 0);
+    if (unit == NSCalendarUnitMonth) { ++lo; ++hi; }
+    return NSMakeRange((NSUInteger)lo, (NSUInteger)(hi - lo + 1));
+}
+- (NSRange)minimumRangeOfUnit:(NSCalendarUnit)unit {
+    auto cal = calendar(self, nil);
+    if (!cal) return NSMakeRange(NSNotFound, 0);
+    if (unit == NSCalendarUnitQuarter) return NSMakeRange(1, 4);
+    if (unit == NSCalendarUnitNanosecond) return NSMakeRange(0, 1000000000);
+    UCalendarDateFields f = field(unit);
+    if (f == UCAL_FIELD_COUNT) return NSMakeRange(NSNotFound, 0);
+    UErrorCode err = U_ZERO_ERROR;
+    int32_t lo = ucal_getLimit(cal.get(), f, UCAL_GREATEST_MINIMUM, &err);
+    int32_t hi = ucal_getLimit(cal.get(), f, UCAL_LEAST_MAXIMUM, &err);
+    if (U_FAILURE(err)) return NSMakeRange(NSNotFound, 0);
+    if (unit == NSCalendarUnitMonth) { ++lo; ++hi; }
+    return NSMakeRange((NSUInteger)lo, (NSUInteger)(hi - lo + 1));
+}
+- (NSRange)rangeOfUnit:(NSCalendarUnit)smaller inUnit:(NSCalendarUnit)larger forDate:(NSDate *)date {
+    (void)larger;
+    if (!date) return NSMakeRange(NSNotFound, 0);
+    auto cal = calendar(self, date);
+    if (!cal) return NSMakeRange(NSNotFound, 0);
+    if (smaller == NSCalendarUnitQuarter) return NSMakeRange(1, 4);
+    if (smaller == NSCalendarUnitNanosecond) return NSMakeRange(0, 1000000000);
+    UCalendarDateFields f = field(smaller);
+    if (f == UCAL_FIELD_COUNT) return NSMakeRange(NSNotFound, 0);
+    UErrorCode err = U_ZERO_ERROR;
+    int32_t lo = ucal_getLimit(cal.get(), f, UCAL_ACTUAL_MINIMUM, &err);
+    int32_t hi = ucal_getLimit(cal.get(), f, UCAL_ACTUAL_MAXIMUM, &err);
+    if (U_FAILURE(err)) return NSMakeRange(NSNotFound, 0);
+    if (smaller == NSCalendarUnitMonth) { ++lo; ++hi; }
+    return NSMakeRange((NSUInteger)lo, (NSUInteger)(hi - lo + 1));
+}
+- (BOOL)isDate:(NSDate *)d1 inSameDayAsDate:(NSDate *)d2 {
+    if (!d1 || !d2) return NO;
+    return [[self startOfDayForDate:d1] isEqualToDate:[self startOfDayForDate:d2]];
+}
+- (BOOL)isDateInToday:(NSDate *)date { return [self isDate:date inSameDayAsDate:[NSDate date]]; }
+- (BOOL)isDateInYesterday:(NSDate *)date {
+    NSDate *y = [self dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:[NSDate date] options:0];
+    return [self isDate:date inSameDayAsDate:y];
+}
+- (BOOL)isDateInTomorrow:(NSDate *)date {
+    NSDate *t = [self dateByAddingUnit:NSCalendarUnitDay value:1 toDate:[NSDate date] options:0];
+    return [self isDate:date inSameDayAsDate:t];
+}
+- (BOOL)isDateInWeekend:(NSDate *)date {
+    NSInteger wd = [self component:NSCalendarUnitWeekday fromDate:date];
+    return wd == 1 || wd == 7;
 }
 - (id)copyWithZone:(NSZone *)zone {
     NSCalendar *copy=[[[self class] alloc] initWithCalendarIdentifier:_identifier];

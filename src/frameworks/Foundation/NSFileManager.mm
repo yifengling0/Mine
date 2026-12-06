@@ -2,6 +2,7 @@
 #import "FoundationPrivate.h"
 #import <Foundation/NSDate.h>
 #import <Foundation/NSFileManager.h>
+#import <Foundation/NSUUID.h>
 #include <Block.h>
 #import <Security/SecTask.h>
 #include <dispatch/dispatch.h>
@@ -14,10 +15,13 @@
 #include <fcntl.h>
 #include <mine/workspace_abi.h>
 #include <mine/file_abi.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <grp.h>
 #include <pwd.h>
 #include <removefile.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -58,6 +62,7 @@ FILE_KEY(NSFileHFSCreatorCode);
 FILE_KEY(NSFileHFSTypeCode);
 FILE_KEY(NSFileExtensionHidden);
 FILE_KEY(NSFileImmutable);
+FILE_KEY(NSFileBusy);
 FILE_KEY(NSFileReferenceCount);
 FILE_KEY(NSFileSystemFileNumber);
 FILE_KEY(NSFileSystemNumber);
@@ -74,6 +79,7 @@ FILE_KEY(NSFileTypeSocket);
 FILE_KEY(NSFileTypeUnknown);
 #undef FILE_KEY
 namespace {
+constexpr char fileBusyAttribute[] = "org.mine.file-busy.v1";
 // Security uses Foundation; resolve its public task APIs only for group lookup.
 // The process's signed entitlements are immutable for its lifetime.
 BOOL authorizedApplicationGroup(NSString *identifier) {
@@ -126,6 +132,48 @@ BOOL result(int status, NSString *p, NSError **error, bool write) {
 }
 NSString *local(NSURL *u) {
     return u.fileSystemRepresentation ? u.path : nil;
+}
+NSURL *replacementDirectory(NSURL *item, BOOL create, NSError **error) {
+    NSString *target = local(item);
+    NSString *parent = target.stringByDeletingLastPathComponent;
+    struct stat destination = {};
+    const char *parentPath = parent.fileSystemRepresentation;
+    int status = EINVAL;
+    if (parent.length && parentPath)
+        status = stat(parentPath, &destination) < 0 ? errno : (S_ISDIR(destination.st_mode) ? 0 : ENOTDIR);
+    if (status) {
+        result(status, target, error, true);
+        return nil;
+    }
+
+    NSString *temporary = NSTemporaryDirectory();
+    struct stat temporaryStat = {};
+    BOOL sameVolume = temporary.length && stat(temporary.fileSystemRepresentation, &temporaryStat) == 0
+        && S_ISDIR(temporaryStat.st_mode) && temporaryStat.st_dev == destination.st_dev;
+    NSString *base = sameVolume ? temporary : parent;
+    if (!create) {
+        NSString *name = [@".mine-replacement-" stringByAppendingString:NSUUID.UUID.UUIDString];
+        return [NSURL fileURLWithPath:[base stringByAppendingPathComponent:name] isDirectory:YES];
+    }
+    for (NSString *candidate in sameVolume ? @[base, parent] : @[parent]) {
+        NSString *pattern = [candidate stringByAppendingPathComponent:@".mine-replacement-XXXXXX"];
+        const char *bytes = pattern.fileSystemRepresentation;
+        if (!bytes) {
+            status = EINVAL;
+            continue;
+        }
+        std::vector<char> storage(bytes, bytes + strlen(bytes) + 1);
+        if (mkdtemp(storage.data())) {
+            NSString *path = [NSString stringWithUTF8String:storage.data()];
+            if (path) return [NSURL fileURLWithPath:path isDirectory:YES];
+            rmdir(storage.data());
+            status = EILSEQ;
+            continue;
+        }
+        status = errno;
+    }
+    result(status, target, error, true);
+    return nil;
 }
 NSString *type(mode_t m) {
     switch (m & S_IFMT) {
@@ -185,7 +233,7 @@ int makeDirectory(NSString *p, bool parents, mode_t mode) {
 bool special(const char *name) {
     return !strcmp(name, ".") || !strcmp(name, "..");
 }
-int removeTree(NSString *path) {
+int removeTree(NSString *path, removefile_state_t state = nullptr) {
     NSString *leaf = path.lastPathComponent, *parent = path.stringByDeletingLastPathComponent;
     const char *name = leaf.fileSystemRepresentation;
     if (!path.fileSystemRepresentation || !name || !*name || special(name) || strchr(name, '/'))
@@ -194,7 +242,7 @@ int removeTree(NSString *path) {
     int fd = dir ? open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
     if (fd < 0)
         return dir ? errno : EINVAL;
-    int err = removefileat(fd,name,NULL,REMOVEFILE_RECURSIVE|REMOVEFILE_CROSS_MOUNT) ? errno : 0;
+    int err = removefileat(fd,name,state,REMOVEFILE_RECURSIVE|REMOVEFILE_CROSS_MOUNT) ? errno : 0;
     close(fd);
     return err;
 }
@@ -265,7 +313,67 @@ int subpaths(NSString *root, NSString *relative, NSMutableArray *list) {
     }
     return status;
 }
-int copyTree(NSString *source, NSString *dest, const struct stat *copyRoot) {
+enum class TransferKind { Copy, Move, Link };
+
+struct FileTransferDelegate {
+    NSFileManager *manager;
+    id<NSFileManagerDelegate> delegate;
+    bool useURLs;
+    SEL filter;
+    SEL recover;
+    NSError *failure = nil;
+
+    FileTransferDelegate(NSFileManager *owner, TransferKind kind, bool urls)
+        : manager(owner), delegate(owner.delegate), useURLs(urls) {
+        switch (kind) {
+        case TransferKind::Copy:
+            filter = urls ? @selector(fileManager:shouldCopyItemAtURL:toURL:)
+                          : @selector(fileManager:shouldCopyItemAtPath:toPath:);
+            recover = urls ? @selector(fileManager:shouldProceedAfterError:copyingItemAtURL:toURL:)
+                           : @selector(fileManager:shouldProceedAfterError:copyingItemAtPath:toPath:);
+            break;
+        case TransferKind::Move:
+            filter = urls ? @selector(fileManager:shouldMoveItemAtURL:toURL:)
+                          : @selector(fileManager:shouldMoveItemAtPath:toPath:);
+            recover = urls ? @selector(fileManager:shouldProceedAfterError:movingItemAtURL:toURL:)
+                           : @selector(fileManager:shouldProceedAfterError:movingItemAtPath:toPath:);
+            break;
+        case TransferKind::Link:
+            filter = urls ? @selector(fileManager:shouldLinkItemAtURL:toURL:)
+                          : @selector(fileManager:shouldLinkItemAtPath:toPath:);
+            recover = urls ? @selector(fileManager:shouldProceedAfterError:linkingItemAtURL:toURL:)
+                           : @selector(fileManager:shouldProceedAfterError:linkingItemAtPath:toPath:);
+            break;
+        }
+    }
+
+    id argument(NSString *path) const {
+        return useURLs ? (path ? [NSURL fileURLWithPath:path] : nil) : (id)path;
+    }
+
+    bool allows(NSString *source, NSString *dest) const {
+        if (![delegate respondsToSelector:filter]) return true;
+        return ((BOOL (*)(id, SEL, NSFileManager *, id, id))objc_msgSend)(
+            delegate, filter, manager, argument(source), argument(dest));
+    }
+
+    int handle(int status, NSString *source, NSString *dest) {
+        if (!status || failure) return status;
+        NSError *error = nil;
+        mineFileError(&error, dest, status, true);
+        if ([delegate respondsToSelector:recover] &&
+            ((BOOL (*)(id, SEL, NSFileManager *, NSError *, id, id))objc_msgSend)(
+                delegate, recover, manager, error, argument(source), argument(dest)))
+            return 0;
+        failure = error;
+        return status;
+    }
+};
+
+int copyTree(NSString *, NSString *, const struct stat *, FileTransferDelegate *, bool);
+
+int copyTreeItem(NSString *source, NSString *dest, const struct stat *copyRoot,
+                 FileTransferDelegate *operation, bool linkFiles) {
     const char *from = source.fileSystemRepresentation, *to = dest.fileSystemRepresentation;
     if (!from || !to)
         return EINVAL;
@@ -274,6 +382,8 @@ int copyTree(NSString *source, NSString *dest, const struct stat *copyRoot) {
         return errno;
     if (copyRoot && st.st_dev == copyRoot->st_dev && st.st_ino == copyRoot->st_ino)
         return EINVAL;
+    if (linkFiles && !S_ISDIR(st.st_mode))
+        return link(from, to) ? errno : 0;
     int status = 0;
     if (S_ISLNK(st.st_mode)) {
         NSString *target = linkTarget(source, &status);
@@ -313,7 +423,7 @@ int copyTree(NSString *source, NSString *dest, const struct stat *copyRoot) {
     if (!status)
         for (NSString *name in children(source, &status)) {
             status = copyTree([source stringByAppendingPathComponent:name],
-                              [dest stringByAppendingPathComponent:name], copyRoot);
+                              [dest stringByAppendingPathComponent:name], copyRoot, operation, linkFiles);
             if (status)
                 break;
         }
@@ -323,6 +433,80 @@ int copyTree(NSString *source, NSString *dest, const struct stat *copyRoot) {
         removeTree(dest);
     return status;
 }
+
+int copyTree(NSString *source, NSString *dest, const struct stat *copyRoot,
+             FileTransferDelegate *operation, bool linkFiles) {
+    if (operation && !operation->allows(source, dest)) return 0;
+    int status = copyTreeItem(source, dest, copyRoot, operation, linkFiles);
+    return operation ? operation->handle(status, source, dest) : status;
+}
+
+struct FileRemovalDelegate {
+    NSFileManager *manager;
+    id<NSFileManagerDelegate> delegate;
+    NSString *parent;
+    NSMutableSet *skippedAncestors;
+    bool useURLs;
+    NSError *failure = nil;
+    id exception = nil;
+
+    NSString *absolutePath(const char *name) const {
+        NSString *relative = [NSString stringWithUTF8String:name];
+        return parent.length ? [parent stringByAppendingPathComponent:relative] : relative;
+    }
+
+    int confirmPath(NSString *path) {
+        BOOL skip = useURLs
+            ? [delegate respondsToSelector:@selector(fileManager:shouldRemoveItemAtURL:)] &&
+              ![delegate fileManager:manager shouldRemoveItemAtURL:[NSURL fileURLWithPath:path]]
+            : [delegate respondsToSelector:@selector(fileManager:shouldRemoveItemAtPath:)] &&
+              ![delegate fileManager:manager shouldRemoveItemAtPath:path];
+        if (!skip) return REMOVEFILE_PROCEED;
+        for (NSString *ancestor = path.stringByDeletingLastPathComponent;
+             ancestor.length && ![ancestor isEqual:parent];) {
+            [skippedAncestors addObject:ancestor];
+            NSString *next = ancestor.stringByDeletingLastPathComponent;
+            if ([next isEqual:ancestor]) break;
+            ancestor = next;
+        }
+        return REMOVEFILE_SKIP;
+    }
+
+    static int confirm(removefile_state_t, const char *name, void *context) {
+        auto &request = *static_cast<FileRemovalDelegate *>(context);
+        @try {
+            return request.confirmPath(request.absolutePath(name));
+        } @catch (id exception) {
+            request.exception = [[exception retain] autorelease];
+            return REMOVEFILE_STOP;
+        }
+    }
+
+    bool recovered(int status, NSString *path) {
+        if (status == ENOTEMPTY && [skippedAncestors containsObject:path]) return true;
+        NSError *error = nil;
+        mineFileError(&error, path, status, true);
+        BOOL proceed = useURLs
+            ? [delegate respondsToSelector:@selector(fileManager:shouldProceedAfterError:removingItemAtURL:)] &&
+              [delegate fileManager:manager shouldProceedAfterError:error removingItemAtURL:[NSURL fileURLWithPath:path]]
+            : [delegate respondsToSelector:@selector(fileManager:shouldProceedAfterError:removingItemAtPath:)] &&
+              [delegate fileManager:manager shouldProceedAfterError:error removingItemAtPath:path];
+        if (!proceed) failure = error;
+        return proceed;
+    }
+
+    static int error(removefile_state_t state, const char *name, void *context) {
+        auto &request = *static_cast<FileRemovalDelegate *>(context);
+        int status;
+        removefile_state_get(state, REMOVEFILE_STATE_ERRNO, &status);
+        @try {
+            return request.recovered(status, request.absolutePath(name)) ? REMOVEFILE_PROCEED : REMOVEFILE_STOP;
+        } @catch (id exception) {
+            request.exception = [[exception retain] autorelease];
+            return REMOVEFILE_STOP;
+        }
+    }
+};
 bool sameFile(const char *a, const char *b) {
     int lhs = open(a, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (lhs < 0)
@@ -377,7 +561,15 @@ struct DirFrame {
                  handler:(BOOL (^)(NSURL *, NSError *))handler
                     urls:(BOOL)urls;
 @end
-@implementation NSFileManager
+@implementation NSFileManager {
+    id _delegate;
+}
+- (id<NSFileManagerDelegate>)delegate { return objc_loadWeak(&_delegate); }
+- (void)setDelegate:(id<NSFileManagerDelegate>)delegate { objc_storeWeak(&_delegate, delegate); }
+- (void)dealloc {
+    objc_storeWeak(&_delegate, nil);
+    [super dealloc];
+}
 - (NSArray *)mountedVolumeURLsIncludingResourceValuesForKeys:(NSArray *)keys
                                                     options:(NSVolumeEnumerationOptions)options {
     if (options & ~NSVolumeEnumerationSkipHiddenVolumes) {
@@ -503,6 +695,15 @@ struct DirFrame {
         } else if ([key isEqual:NSFileExtensionHidden]) {
             NSURL *url = [NSURL fileURLWithPath:p];
             if (![url setResourceValue:value forKey:NSURLHasHiddenExtensionKey error:error]) return NO;
+        } else if ([key isEqual:NSFileBusy]) {
+            if (![value isKindOfClass:NSNumber.class]) return result(EINVAL, p, error, true);
+            if ([value boolValue]) {
+                const uint8_t busy = 1;
+                rc = mine_file_write_attribute(path, fileBusyAttribute, &busy, sizeof(busy), 1);
+            } else {
+                rc = mine_file_remove_attribute(path, fileBusyAttribute, 1);
+                if (rc && errno == ENOATTR) rc = 0;
+            }
         } else if ([key isEqual:NSFileHFSCreatorCode] || [key isEqual:NSFileHFSTypeCode]) {
             struct stat current;
             if (lstat(path, &current)) return result(errno, p, error, true);
@@ -547,26 +748,67 @@ struct DirFrame {
                                                               ofItemAtPath:p
                                                                      error:e]);
 }
+- (BOOL)mineRemoveItem:(NSString *)path useURLs:(BOOL)useURLs error:(NSError **)error {
+    id<NSFileManagerDelegate> delegate = self.delegate;
+    if (!delegate) return result(removeTree(path), path, error, true);
+    FileRemovalDelegate operation{self, delegate, path.stringByDeletingLastPathComponent,
+                                  [NSMutableSet set], bool(useURLs)};
+    removefile_state_t state = removefile_state_alloc();
+    if (!state) return result(ENOMEM, path, error, true);
+    int status;
+    @try {
+        removefile_state_set(state, REMOVEFILE_STATE_CONFIRM_CALLBACK,
+                             reinterpret_cast<const void *>(&FileRemovalDelegate::confirm));
+        removefile_state_set(state, REMOVEFILE_STATE_CONFIRM_CONTEXT, &operation);
+        removefile_state_set(state, REMOVEFILE_STATE_ERROR_CALLBACK,
+                             reinterpret_cast<const void *>(&FileRemovalDelegate::error));
+        removefile_state_set(state, REMOVEFILE_STATE_ERROR_CONTEXT, &operation);
+        status = removeTree(path, state);
+    } @finally {
+        removefile_state_free(state);
+    }
+    if (operation.exception) @throw operation.exception;
+    if (!status || (!operation.failure && operation.recovered(status, path))) return YES;
+    if (error) *error = operation.failure;
+    return NO;
+}
+- (BOOL)mineTransferItem:(NSString *)source to:(NSString *)destination kind:(TransferKind)kind
+                  useURLs:(BOOL)useURLs error:(NSError **)error {
+    FileTransferDelegate operation(self, kind, useURLs);
+    int status = 0;
+    if (kind == TransferKind::Move) {
+        if (!operation.allows(source, destination)) return YES;
+        const char *from = source.fileSystemRepresentation, *to = destination.fileSystemRepresentation;
+        status = !from || !to ? EINVAL : renamex_np(from, to, RENAME_EXCL) ? errno : 0;
+        if (status == EXDEV) {
+            if (!operation.delegate)
+                return [self copyItemAtPath:source toPath:destination error:error] &&
+                       [self removeItemAtPath:source error:error];
+            status = copyTree(source, destination, nullptr, nullptr, false);
+            if (!status) status = removeTree(source);
+        }
+        status = operation.handle(status, source, destination);
+    } else {
+        status = copyTree(source, destination, nullptr, operation.delegate ? &operation : nullptr,
+                          kind == TransferKind::Link);
+    }
+    if (status && operation.failure) {
+        if (error) *error = operation.failure;
+        return NO;
+    }
+    return result(status, destination, error, true);
+}
 - (BOOL)removeItemAtPath:(NSString *)p error:(NSError **)e {
-    return result(removeTree(p), p, e, true);
+    return [self mineRemoveItem:p useURLs:NO error:e];
 }
 - (BOOL)copyItemAtPath:(NSString *)a toPath:(NSString *)b error:(NSError **)e {
-    return result(copyTree(a, b, NULL), b, e, true);
+    return [self mineTransferItem:a to:b kind:TransferKind::Copy useURLs:NO error:e];
 }
 - (BOOL)moveItemAtPath:(NSString *)a toPath:(NSString *)b error:(NSError **)e {
-    const char *from = a.fileSystemRepresentation, *to = b.fileSystemRepresentation;
-    if (!from || !to)
-        return result(EINVAL, b, e, true);
-    if (!renamex_np(from, to, RENAME_EXCL))
-        return YES;
-    int status = errno;
-    if (status != EXDEV)
-        return result(status, b, e, true);
-    return [self copyItemAtPath:a toPath:b error:e] && [self removeItemAtPath:a error:e];
+    return [self mineTransferItem:a to:b kind:TransferKind::Move useURLs:NO error:e];
 }
 - (BOOL)linkItemAtPath:(NSString *)a toPath:(NSString *)b error:(NSError **)e {
-    const char *from = a.fileSystemRepresentation, *to = b.fileSystemRepresentation;
-    return result(!from || !to ? EINVAL : link(from, to) ? errno : 0, b, e, true);
+    return [self mineTransferItem:a to:b kind:TransferKind::Link useURLs:NO error:e];
 }
 - (NSString *)destinationOfSymbolicLinkAtPath:(NSString *)p error:(NSError **)e {
     int status = 0;
@@ -640,6 +882,18 @@ struct DirFrame {
 - (NSString *)displayNameAtPath:(NSString *)p {
     return p.lastPathComponent;
 }
+- (NSArray<NSString *> *)componentsToDisplayForPath:(NSString *)path {
+    if (![self fileExistsAtPath:path])
+        return nil;
+    NSArray<NSString *> *components = path.pathComponents;
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:components.count];
+    NSString *prefix = nil;
+    for (NSString *component in components) {
+        prefix = prefix ? [prefix stringByAppendingPathComponent:component] : component;
+        [names addObject:[self displayNameAtPath:prefix] ?: component];
+    }
+    return [[names copy] autorelease];
+}
 - (NSString *)stringWithFileSystemRepresentation:(const char *)s length:(NSUInteger)n {
     return [[[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] autorelease];
 }
@@ -683,6 +937,10 @@ struct DirFrame {
     } else {
         attributes[NSFileExtensionHidden] = @NO;
     }
+    uint8_t busy = 0;
+    long size = mine_file_read_attribute(path, fileBusyAttribute, &busy, sizeof(busy), 1);
+    if (size == sizeof(busy) || (size < 0 && (errno == ENOATTR || errno == ENOTSUP)))
+        attributes[NSFileBusy] = @((BOOL)(size == sizeof(busy) && busy == 1));
     return [attributes autorelease];
 }
 - (NSDictionary *)attributesOfFileSystemForPath:(NSString *)p error:(NSError **)e {
@@ -733,7 +991,8 @@ struct DirFrame {
                                  error:e];
 }
 - (BOOL)removeItemAtURL:(NSURL *)u error:(NSError **)e {
-    return [self removeItemAtPath:local(u) error:e];
+    if (!self.delegate) return [self removeItemAtPath:local(u) error:e];
+    return [self mineRemoveItem:local(u) useURLs:YES error:e];
 }
 - (BOOL)trashItemAtURL:(NSURL *)url resultingItemURL:(NSURL **)resultingURL error:(NSError **)error {
     if (resultingURL) *resultingURL=nil;
@@ -753,10 +1012,16 @@ struct DirFrame {
     return result(status,path,error,true);
 }
 - (BOOL)copyItemAtURL:(NSURL *)a toURL:(NSURL *)b error:(NSError **)e {
-    return [self copyItemAtPath:local(a) toPath:local(b) error:e];
+    if (!self.delegate) return [self copyItemAtPath:local(a) toPath:local(b) error:e];
+    return [self mineTransferItem:local(a) to:local(b) kind:TransferKind::Copy useURLs:YES error:e];
 }
 - (BOOL)moveItemAtURL:(NSURL *)a toURL:(NSURL *)b error:(NSError **)e {
-    return [self moveItemAtPath:local(a) toPath:local(b) error:e];
+    if (!self.delegate) return [self moveItemAtPath:local(a) toPath:local(b) error:e];
+    return [self mineTransferItem:local(a) to:local(b) kind:TransferKind::Move useURLs:YES error:e];
+}
+- (BOOL)linkItemAtURL:(NSURL *)a toURL:(NSURL *)b error:(NSError **)e {
+    if (!self.delegate) return [self linkItemAtPath:local(a) toPath:local(b) error:e];
+    return [self mineTransferItem:local(a) to:local(b) kind:TransferKind::Link useURLs:YES error:e];
 }
 - (NSURL *)containerURLForSecurityApplicationGroupIdentifier:(NSString *)identifier {
     NSString *root=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Group Containers"];
@@ -770,17 +1035,27 @@ struct DirFrame {
         if(!provisionApplicationGroupDirectory(self,[path stringByAppendingPathComponent:subdirectory]))return url;
     return url;
 }
-- (NSArray *)URLsForDirectory:(NSUInteger)dir inDomains:(NSUInteger)domains {
+- (NSArray *)URLsForDirectory:(NSSearchPathDirectory)dir inDomains:(NSSearchPathDomainMask)domains {
     NSMutableArray *urls = [NSMutableArray array];
     for (NSString *p in NSSearchPathForDirectoriesInDomains(dir, domains, YES))
         [urls addObject:[NSURL fileURLWithPath:p isDirectory:YES]];
     return [[urls copy] autorelease];
 }
-- (NSURL *)URLForDirectory:(NSUInteger)dir
-                  inDomain:(NSUInteger)domain
+- (NSURL *)URLForDirectory:(NSSearchPathDirectory)dir
+                  inDomain:(NSSearchPathDomainMask)domain
          appropriateForURL:(NSURL *)u
                     create:(BOOL)create
                      error:(NSError **)e {
+    if (domain != NSUserDomainMask && domain != NSLocalDomainMask &&
+        domain != NSNetworkDomainMask && domain != NSSystemDomainMask) {
+        result(EINVAL, local(u), e, true);
+        return nil;
+    }
+    if (dir == NSItemReplacementDirectory) {
+        if (domain == NSUserDomainMask) return replacementDirectory(u, create, e);
+        result(EINVAL, local(u), e, true);
+        return nil;
+    }
     NSURL *dest = [[self URLsForDirectory:dir inDomains:domain] firstObject];
     if (!dest) {
         result(ENOTSUP, nil, e, true);

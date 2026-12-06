@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 #import "cocoa_check.h"
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CFBundle.h>
+#include <string.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL localizationOnly = argc == 2 && !strcmp(argv[1], "--localization-only");
         CHECK([NSFileTypeForHFSTypeCode('MooV') isEqual:@"'MooV'"]);
         CHECK([NSFileTypeForHFSTypeCode(0x80424320) isEqual:@"'ÄBC '"]);
-        if (argc == 2) {
+        if (argc == 2 && !localizationOnly) {
             NSBundle *plugin = [NSBundle bundleWithPath:[NSString stringWithUTF8String:argv[1]]];
             CHECK(plugin && !plugin.loaded && NSClassFromString(@"MinePlugin") == Nil);
             __block int notices = 0;
@@ -60,12 +63,37 @@ int main(int argc, char **argv) {
              atomically:YES
                encoding:NSUTF16StringEncoding
                   error:NULL]);
+        NSString *german = [resources stringByAppendingPathComponent:@"de.lproj"];
+        CHECK([fm createDirectoryAtPath:german withIntermediateDirectories:YES attributes:nil error:NULL]);
+        CHECK([@"\"hello\" = \"Hallo\";" writeToFile:[german stringByAppendingPathComponent:@"Localizable.strings"]
+            atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        NSDictionary *plural = @{@"files" : @{
+            @"NSStringLocalizedFormatKey" : @"%#@count@",
+            @"count" : @{@"NSStringFormatSpecTypeKey" : @"NSStringPluralRuleType",
+                         @"NSStringFormatValueTypeKey" : @"d", @"one" : @"%d Datei", @"other" : @"%d Dateien"}
+        }};
+        CHECK([plural writeToFile:[german stringByAppendingPathComponent:@"Localizable.stringsdict"] atomically:YES]);
         NSBundle *bundle = [NSBundle bundleWithPath:path];
         CHECK(bundle && [bundle.infoDictionary isEqual:info] &&
               bundle == [NSBundle bundleWithURL:bundle.bundleURL]);
         CHECK([[bundle localizedStringForKey:@"hello" value:nil table:nil] isEqual:@"Bonjour"] &&
               [[bundle localizedStringForKey:@"other" value:@"fallback"
                                        table:nil] isEqual:@"fallback"]);
+        CHECK(([[bundle localizedStringForKey:@"hello" value:nil table:nil localizations:@[@"de-AT", @"fr"]]
+            isEqual:@"Hallo"]));
+        CHECK(([[bundle localizedStringForKey:@"hello" value:nil table:nil localizations:@[@"es", @"fr-CA"]]
+            isEqual:@"Bonjour"]));
+        CHECK([[bundle localizedStringForKey:@"hello" value:@"empty" table:nil localizations:@[]] isEqual:@"empty"]);
+        NSString *files = [bundle localizedStringForKey:@"files" value:nil table:nil localizations:@[@"de"]];
+        CHECK(([[NSString localizedStringWithFormat:files, 2] isEqual:@"2 Dateien"]));
+        CFStringRef translated = CFBundleCopyLocalizedStringForLocalizations(
+            (__bridge CFBundleRef)bundle, CFSTR("hello"), NULL, NULL, (__bridge CFArrayRef)@[@"de"]);
+        CHECK([(__bridge_transfer NSString *)translated isEqual:@"Hallo"]);
+        if (localizationOnly) {
+            CHECK([fm removeItemAtPath:root error:NULL]);
+            puts("foundation-bundle: explicit localization, fallback, plural and CF ownership");
+            return 0;
+        }
         CHECK([NSBundle bundleWithIdentifier:@"test.mine.bundle"] == bundle &&
               [bundle URLForResource:@"Localizable" withExtension:@"strings"].isFileURL);
         CHECK(NSBundle.mainBundle.loaded &&

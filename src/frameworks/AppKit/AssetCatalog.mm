@@ -268,8 +268,7 @@ NSImage *bitmapImage(const Rendition &);
             if (!atlas) return nil;
             [_atlases setObject:atlas forKey:identifier cost:NSUInteger(atlas.size.width)*NSUInteger(atlas.size.height)*4];
         }
-        if (uint64_t(x)+width>atlas.size.width || uint64_t(y)+height>atlas.size.height) return nil;
-        return [atlas mineBitmapCropAtX:x y:y width:width height:height];
+        return [atlas mineAtlasImageAtX:x bottom:y width:width height:height];
     }
 }
 - (void)dealloc {
@@ -360,6 +359,91 @@ bool decodePredictedTile(Bytes data, unsigned w, unsigned h, unsigned channels, 
     }
     return true;
 }
+bool decodeLegacySegment(Bytes segment, size_t expected, std::vector<uint8_t> &tile) {
+    if (segment.empty()) return false;
+    // A legacy segment may contain only the LZVN block payload. libcompression
+    // accepts it inside the standard LZFSE block framing.
+    std::vector<uint8_t> framed;
+    if (segment.size()<4 || memcmp(segment.data(),"bvx",3)!=0) {
+        framed.resize(segment.size()+16);
+        memcpy(framed.data(),"bvxn",4);
+        for (unsigned i=0;i<4;++i) {
+            framed[4+i]=uint8_t(expected>>(8*i));
+            framed[8+i]=uint8_t(segment.size()>>(8*i));
+        }
+        memcpy(framed.data()+12,segment.data(),segment.size());
+        memcpy(framed.data()+12+segment.size(),"bvx$",4);
+        segment=framed;
+    }
+    tile.resize(expected+1);
+    if (compression_decode_buffer(tile.data(),tile.size(),segment.data(),segment.size(),
+                                  nullptr,COMPRESSION_LZFSE)!=expected) return false;
+    tile.resize(expected);
+    return true;
+}
+
+// Encoding 10 (dmap) uses fixed 256-pixel tiles and puts the first segment
+// length in the header. Encoding 11 (dmp2) has its own tile geometry.
+bool legacyDeepmapPixels(Bytes wrapped,unsigned width,unsigned height,unsigned channels,uint32_t *output) {
+    if (wrapped.size()<28 || le32(wrapped.data()+8)!=wrapped.size()-16 ||
+        le32(wrapped.data()+12)!=0 || !tag(wrapped.subspan(16),"dmap") || wrapped[23]!=channels)
+        return false;
+    unsigned method=wrapped[20];
+    uint32_t word=le32(wrapped.data()+24);
+    Bytes body=wrapped.subspan(28);
+    if (method==1) {
+        if (body.size()!=size_t(width)*height*channels) return false;
+        for (unsigned y=0;y<height;++y)
+            copyBitmapRow(body.data()+size_t(y)*width*channels,output+size_t(y)*width,width,channels,false);
+        return true;
+    }
+    if (method<2 || method>4) return false;
+    Bytes palette;
+    unsigned paletteChannels=0;
+    if (method==4) {
+        unsigned entries=word & 0xffff;
+        paletteChannels=word>>16;
+        if (!paletteChannels) paletteChannels=channels-1;
+        if (!entries || entries>256 || paletteChannels>channels || body.size()<entries*channels+4)
+            return false;
+        palette=body.first(entries*channels);
+        body=body.subspan(palette.size());
+        word=le32(body.data());
+        body=body.subspan(4);
+    }
+    std::vector<uint8_t> tile;
+    for (unsigned top=0;top<height;top+=256) for (unsigned left=0;left<width;left+=256) {
+        unsigned w=std::min(256u,width-left),h=std::min(256u,height-top);
+        size_t count=size_t(w)*h;
+        unsigned separate=channels-paletteChannels;
+        size_t expected=method==4 ? count*(1+separate) : count*channels;
+        if (method==2) expected=(count*(2*channels-1)+h+7)&~size_t(7);
+        if (word>body.size() || !decodeLegacySegment(body.first(word),expected,tile)) return false;
+        body=body.subspan(word);
+        auto *dest=output+size_t(top)*width+left;
+        if (method==2) {
+            if (!decodePredictedTile(tile,w,h,channels,1,dest,width)) return false;
+        } else if (method==3) {
+            for (unsigned y=0;y<h;++y)
+                copyBitmapRow(tile.data()+size_t(y)*w*channels,dest+size_t(y)*width,w,channels,false);
+        } else {
+            for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+                size_t i=size_t(y)*w+x, index=tile[separate*count+i];
+                if (index>=palette.size()/channels) return false;
+                uint8_t pixel[4];
+                memcpy(pixel,palette.data()+index*channels,paletteChannels);
+                for (unsigned c=0;c<separate;++c) pixel[paletteChannels+c]=tile[c*count+i];
+                copyBitmapRow(pixel,dest+size_t(y)*width+x,1,channels,false);
+            }
+        }
+        if (left+w<width || top+h<height) {
+            if (body.size()<4) return false;
+            word=le32(body.data());
+            body=body.subspan(4);
+        }
+    }
+    return body.empty();
+}
 bool deepmapPixels(Bytes wrapped,unsigned width,unsigned height,unsigned channels,uint32_t *output) {
     if (wrapped.size()<32 || le32(wrapped.data())!=1 || le32(wrapped.data()+12)!=0 ||
         le32(wrapped.data()+8)!=wrapped.size()-16) return false;
@@ -429,7 +513,7 @@ NSImage *bitmapImage(const Rendition &item) {
         offset+=8+data.size();
     }
     const uint32_t flags=le32(payload.data()+4), encoding=le32(payload.data()+8), length=le32(payload.data()+12);
-    if ((encoding!=0 && encoding!=4 && encoding!=8 && encoding!=11) || stride<size_t(width)*channels || stride>MINE_PDF_MAX_BYTES/height) return nil;
+    if ((encoding!=0 && encoding!=4 && encoding!=8 && encoding!=10 && encoding!=11) || stride<size_t(width)*channels || stride>MINE_PDF_MAX_BYTES/height) return nil;
     const bool chunked=flags&1, opaque=flags&2;
     std::vector<uint32_t> pixels(size_t(width)*height);
     size_t offset=16;
@@ -446,7 +530,9 @@ NSImage *bitmapImage(const Rendition &item) {
         const auto compressed=slice(payload,offset,size);
         if (!rows || rows>height-y || compressed.empty()) return nil;
         uint32_t *out=pixels.data()+size_t(y)*width;
-        if (encoding==11) {
+        if (encoding==10) {
+            if (!legacyDeepmapPixels(compressed,width,rows,channels,out)) return nil;
+        } else if (encoding==11) {
             if (!deepmapPixels(compressed,width,rows,channels,out)) return nil;
         } else if (encoding==8) {
             if (!palettePixels(compressed,width,rows,opaque,out)) return nil;

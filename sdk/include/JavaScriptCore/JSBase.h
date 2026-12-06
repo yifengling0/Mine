@@ -6,6 +6,7 @@
 
 typedef const struct OpaqueJSContext *JSContextRef;
 typedef struct OpaqueJSContext *JSGlobalContextRef;
+typedef const struct OpaqueJSContextGroup *JSContextGroupRef;
 typedef struct OpaqueJSClass *JSClassRef;
 typedef struct OpaqueJSString *JSStringRef;
 typedef const struct OpaqueJSValue *JSValueRef;

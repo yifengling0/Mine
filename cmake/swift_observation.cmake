@@ -14,6 +14,7 @@ if(TARGET mine_swift_concurrency)
     DEPENDS "${CMAKE_BINARY_DIR}/guest.stamp" "${MINE_SWIFT_BUILD}/build-record.json"
       "${SWIFT_CONCURRENCY_RECORD}" "${SWIFT_CONCURRENCY_IMAGE}" "${SWIFT_CONCURRENCY_MODULE}"
       tools/build_swift_observation.py tools/build_swift_runtime.py third_party/swift-observation.lock.json
+      third_party/swift-observation/Observations.swift
       third_party/swift-runtime.lock.json "${MINE_GUEST_CLANG}" "${MINE_GUEST_LD}" VERBATIM)
   add_custom_target(mine_swift_observation ALL DEPENDS
     "${SWIFT_OBSERVATION_RECORD}" "${SWIFT_OBSERVATION_IMAGE}" "${SWIFT_OBSERVATION_MODULE}")

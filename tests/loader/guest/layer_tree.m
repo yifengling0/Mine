@@ -4,10 +4,22 @@
 #import <QuartzCore/QuartzCore.h>
 @interface LayerProbe : NSObject
 @end
-static int displays;
+static int displays, actionRequests;
 @implementation LayerProbe
 - (void)displayLayer:(CALayer *)layer {
     ++displays;
+}
+- (id<CAAction>)actionForLayer:(CALayer *)layer forKey:(NSString *)key {
+    ++actionRequests;
+    return nil;
+}
+@end
+@interface DrawLayerProbe : NSObject
+@end
+@implementation DrawLayerProbe
+- (void)drawLayer:(CALayer *)layer inContext:(CGContextRef)context {
+    CGContextSetRGBFillColor(context, 1, 0, 0, 1);
+    CGContextFillRect(context, layer.bounds);
 }
 @end
 @interface FlippedLayerView : NSView @end
@@ -79,6 +91,17 @@ int main(void) {
               child.position.x == 9);
         LayerProbe *probe = [[[LayerProbe alloc] init] autorelease];
         child.delegate = probe;
+        [root layoutIfNeeded];
+        view.needsDisplay = NO;
+        child.position = child.position;
+        child.transform = child.transform;
+        child.opacity = child.opacity;
+        child.hidden = child.hidden;
+        child.cornerRadius = child.cornerRadius;
+        root.sublayers = @[child];
+        CHECK(!view.needsDisplay && !root.needsLayout && !actionRequests);
+        child.position = CGPointMake(10, 6);
+        CHECK(view.needsDisplay && actionRequests == 1);
         [CATransaction begin];
         [CATransaction begin];
         [child setNeedsDisplay];
@@ -89,6 +112,21 @@ int main(void) {
         CHECK(!child.needsDisplay && displays == 1);
         [child removeFromSuperlayer];
         CHECK(!child.superlayer && !root.sublayers.count);
+        DrawLayerProbe *drawer = [[[DrawLayerProbe alloc] init] autorelease];
+        child.delegate = drawer;
+        child.bounds = CGRectMake(3, 5, 4, 3);
+        child.contentsScale = 2;
+        root.geometryFlipped = YES;
+        [root addSublayer:child];
+        CHECK(child.contentsAreFlipped);
+        [child setNeedsDisplay];
+        [child displayIfNeeded];
+        CGImageRef image = (CGImageRef)child.contents;
+        CHECK(image && CGImageGetWidth(image) == 8 && CGImageGetHeight(image) == 6);
+        NSData *rgba = (NSData *)CGDataProviderCopyData(CGImageGetDataProvider(image));
+        CHECK(rgba.length >= 4 && ((const uint32_t *)rgba.bytes)[0] == 0xffff0000);
+        [rgba release];
+        [child removeFromSuperlayer];
         view.wantsLayer = NO;
         CHECK(!view.layer);
     }

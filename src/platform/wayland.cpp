@@ -18,7 +18,14 @@
 #endif
 #include "window_gl.hpp"
 #include "screen_window.hpp"
+#ifdef __OHOS__
+#include "display_uuid.hpp"
+#include "iokit.hpp"
+#include "native_drawable.h"
+extern "C" void mine_gfx_peer_wake_request(mine_gfx_peer_wake *) __attribute__((weak));
+#else
 #include <mine_gfx.h>
+#endif
 #include "keyboard_layout.hpp"
 #include "input_queue_time.hpp"
 #include <algorithm>
@@ -30,6 +37,12 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#ifdef __OHOS__
+namespace {
+std::string mineWindowApplicationId;
+}
+void mine::ohos::SetWindowApplicationId(std::string appId) { mineWindowApplicationId = std::move(appId); }
+#endif
 #include <cstdlib>
 #include <ctime>
 #include <cstddef>
@@ -49,8 +62,11 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifndef __OHOS__
 #include "../launcher/native_arena.h"
+#endif
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <wayland-client.h>
@@ -73,8 +89,10 @@ namespace {
 uint64_t host_nanoseconds(clockid_t clock) {
     timespec ts{};
     // On inclusive SUD the host vDSO and libc can run without interception.
+#ifndef __OHOS__
     if (mine_arena_inclusive() ||
         mine_native_bridge_syscall(SYS_clock_gettime, clock, reinterpret_cast<long>(&ts), 0, 0, 0, 0))
+#endif
         clock_gettime(clock, &ts);
     return uint64_t(ts.tv_sec) * 1000000000 + uint64_t(ts.tv_nsec);
 }
@@ -107,6 +125,7 @@ struct Window {
     bool spaceAssigned=false;
     int width, height, requestedWidth = 0, requestedHeight = 0;
     int lastConfigureWidth=0,lastConfigureHeight=0;
+    uint32_t configureSerial=0;
     bool activated=false,pendingActivated=false;
     bool hasNonActivationState=false,pendingHasNonActivationState=false;
     int pixelWidth=0,pixelHeight=0,bufferScale=1,appliedScale=1;
@@ -159,6 +178,7 @@ struct Buffer {
     size_t bytes = 0;
     bool busy = false;
     bool retired = false;
+    uint32_t format = WL_SHM_FORMAT_ARGB8888;
     void destroyMapping() {
         if (mapping) {
             munmap(mapping, bytes);
@@ -282,6 +302,7 @@ struct Connection {
     uint32_t modifiers = 0;
     std::unordered_map<int64_t, std::unique_ptr<Window>> windows;
     std::vector<int64_t> popupStack;
+    std::unordered_set<int64_t> dismissedPopups;
     std::unordered_map<wl_output *,Output> outputs;
     std::list<Buffer> buffers;
     std::deque<QueuedInput> events;
@@ -650,7 +671,7 @@ static void backingChanged(Window &window) {
 }
 static void outputChanged(uint32_t id) {
     for (auto &[number, window] : display.windows)
-        if (std::ranges::find(window->outputs,id)!=window->outputs.end())
+        if (std::find(window->outputs.begin(), window->outputs.end(), id) != window->outputs.end())
             backingChanged(*window);
 }
 static const wl_output_listener outputListener = {
@@ -692,7 +713,8 @@ static void transferKeyboardFocus() {
         for (const auto &[number,owner]:display.windows) {
             if (owner->closing || owner->contentEmpty || owner->peerProducers.empty() || documentWindow(owner.get())!=document) continue;
             for (auto &producer:owner->peerProducers)
-                if (auto signal=producer.lock()) mine_gfx_peer_wake_request(signal.get());
+                if (auto signal=producer.lock(); signal && mine_gfx_peer_wake_request)
+                    mine_gfx_peer_wake_request(signal.get());
         }
     }
     if(next){auto event=input(next,MINE_WIN_FOCUS);event.pressed=1;display.events.push_back(event);}
@@ -748,7 +770,7 @@ static void endWindowCapture(Window &window) {
     source->changed.notify_all();
 }
 static bool hasIndependentGLSurface(const Window &window) {
-    return std::ranges::any_of(window.glChildren, [](const auto &entry) {
+    return std::any_of(window.glChildren.begin(), window.glChildren.end(), [](const auto &entry) {
         auto child = entry.lock();
         return child && child->alive.load();
     });
@@ -789,12 +811,17 @@ static void released(void *data, wl_buffer *buffer) {
 }
 static const wl_buffer_listener bufferListener = {released};
 static Buffer *acquireShmBuffer(Window &w, size_t bytes) {
+#ifdef __OHOS__
+    const uint32_t format = w.opaque ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888;
+#else
+    const uint32_t format = WL_SHM_FORMAT_ARGB8888;
+#endif
     // Reuse a released SHM slot with matching dimensions to avoid per-frame
     // memfd_create + ftruncate + mmap + wl_shm_create_pool syscalls.
     for (auto it = display.buffers.begin(); it != display.buffers.end();) {
         if (it->window == w.number && !it->busy) {
             if (!it->retired && it->width == w.pixelWidth && it->height == w.pixelHeight &&
-                it->bytes == bytes && it->mapping) {
+                it->bytes == bytes && it->format == format && it->mapping) {
                 return &(*it);
             }
             wl_buffer_destroy(it->buffer);
@@ -824,29 +851,110 @@ static Buffer *acquireShmBuffer(Window &w, size_t bytes) {
         return nullptr;
     }
     wl_buffer *buffer =
-        wl_shm_pool_create_buffer(pool,0,w.pixelWidth,w.pixelHeight,w.pixelWidth*4,WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_create_buffer(pool,0,w.pixelWidth,w.pixelHeight,w.pixelWidth*4,format);
     wl_shm_pool_destroy(pool);
     if (!buffer) {
         munmap(mapping, bytes);
         return nullptr;
     }
-    display.buffers.push_back({buffer, w.number, mapping, w.pixelWidth, w.pixelHeight, bytes, false, false});
+    display.buffers.push_back({buffer, w.number, mapping, w.pixelWidth, w.pixelHeight, bytes, false, false, format});
     wl_buffer_add_listener(buffer, &bufferListener, &display.buffers.back());
     return &display.buffers.back();
+}
+static bool validWindowGeometry(const Window &w, int width, int height) {
+    if (w.fullscreen)
+        return (!w.lastConfigureWidth || width <= w.lastConfigureWidth) &&
+               (!w.lastConfigureHeight || height <= w.lastConfigureHeight);
+    if (w.maximized)
+        return (!w.lastConfigureWidth || width == w.lastConfigureWidth) &&
+               (!w.lastConfigureHeight || height == w.lastConfigureHeight);
+    return true;
+}
+static void applyWindowGeometry(Window &w, int width, int height) {
+    if (!w.shell)
+        return;
+    if (w.configureSerial) {
+        xdg_surface_ack_configure(w.shell, w.configureSerial);
+        w.configureSerial = 0;
+    }
+    // The window frame excludes independently resized GL subsurfaces.
+    xdg_surface_set_window_geometry(w.shell, 0, 0, width, height);
+}
+struct PixelDamage {
+    int left, top, right, bottom;
+};
+static PixelDamage changedPixels(const Window &w) {
+    const Buffer *previous = w.lastShm;
+    if (!previous || previous->width != w.pixelWidth || previous->height != w.pixelHeight ||
+        w.presentedWidth != w.width || w.presentedHeight != w.height || w.appliedScale != w.bufferScale)
+        return {0, 0, w.pixelWidth, w.pixelHeight};
+
+    const auto *oldRow = static_cast<const uint32_t *>(previous->mapping);
+    const auto *newRow = w.pixels.data();
+    const size_t rowBytes = w.pixelWidth * sizeof(*newRow);
+    PixelDamage damage{w.pixelWidth, w.pixelHeight, 0, 0};
+    // Compare full scanlines first. On changed rows, skip matching cache lines
+    // at each edge; a small overestimate of the damaged area is harmless.
+    constexpr int block = 16;
+    for (int y = 0; y < w.pixelHeight; ++y, oldRow += w.pixelWidth, newRow += w.pixelWidth) {
+        if (std::memcmp(oldRow, newRow, rowBytes) == 0) continue;
+        int left = 0, right = w.pixelWidth;
+        while (left + block <= right && !std::memcmp(oldRow + left, newRow + left, block * sizeof(*newRow)))
+            left += block;
+        while (right - block >= left && !std::memcmp(oldRow + right - block, newRow + right - block,
+                                                       block * sizeof(*newRow)))
+            right -= block;
+        damage.left = std::min(damage.left, left);
+        damage.right = std::max(damage.right, right);
+        damage.top = std::min(damage.top, y);
+        damage.bottom = y + 1;
+    }
+    return damage;
 }
 static int attach(Window &w) {
     if (w.closing || w.gpuUI || !w.configured || !w.dirty || w.inFlight >= 2 || w.pixels.empty())
         return 0;
+    if (!validWindowGeometry(w, w.width, w.height))
+        return 0;
+    PixelDamage damage = changedPixels(w);
+    bool needsFeedbackBuffer = false;
+#ifdef MINE_HAVE_PRESENTATION_TIME
+    needsFeedbackBuffer = display.presentation &&
+        (w.pendingInputTrace.sequence ||
+         presentationDemand.load(std::memory_order_relaxed) > host_nanoseconds(CLOCK_MONOTONIC_RAW));
+#endif
+    if (damage.right <= damage.left) {
+        if (!needsFeedbackBuffer) {
+            applyWindowGeometry(w, w.width, w.height);
+            // The existing buffer remains current. Commit pending child state and callbacks.
+            wl_surface_commit(w.surface);
+            release_pending_children(w, w.childStateSerial);
+            w.dirty = false;
+            return flush();
+        }
+        // A presentation timing request needs a buffer the compositor can present.
+        damage = {0, 0, 1, 1};
+    }
     size_t bytes = w.pixels.size() * sizeof(uint32_t);
     Buffer *slot = acquireShmBuffer(w, bytes);
     if (!slot)
         return -1;
-    std::memcpy(slot->mapping, w.pixels.data(), bytes);
+    // A different writable slot may still hold an older frame. The damage
+    // sent to the compositor is relative to its last commit, not to that slot.
+    if (slot != w.lastShm || (damage.left == 0 && damage.right == w.pixelWidth &&
+                              damage.top == 0 && damage.bottom == w.pixelHeight)) {
+        std::memcpy(slot->mapping, w.pixels.data(), bytes);
+    } else {
+        for (int y = damage.top; y < damage.bottom; ++y) {
+            size_t start = size_t(y) * w.pixelWidth + damage.left;
+            std::memcpy(static_cast<uint32_t *>(slot->mapping) + start, w.pixels.data() + start,
+                        (damage.right - damage.left) * sizeof(uint32_t));
+        }
+    }
     slot->busy = true;
     wl_buffer *buffer = slot->buffer;
     if(w.appliedScale!=w.bufferScale){wl_surface_set_buffer_scale(w.surface,w.bufferScale);w.appliedScale=w.bufferScale;}
-    // The window frame excludes independently resized GL subsurfaces.
-    if(w.shell)xdg_surface_set_window_geometry(w.shell,0,0,w.width,w.height);
+    applyWindowGeometry(w, w.width, w.height);
     if(!w.spaceAssigned) {
         w.creationSpace=active_workspace_token();
         w.spaceAssigned=true;
@@ -871,7 +979,12 @@ static int attach(Window &w) {
     }
     wl_surface_set_opaque_region(w.surface,opaque);
     if(opaque)wl_region_destroy(opaque);
-    wl_surface_damage_buffer(w.surface, 0, 0, w.pixelWidth, w.pixelHeight);
+    if (wl_surface_get_version(w.surface) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION) {
+        wl_surface_damage_buffer(w.surface, damage.left, damage.top, damage.right - damage.left,
+                                 damage.bottom - damage.top);
+    } else {
+        wl_surface_damage(w.surface, 0, 0, w.width, w.height);
+    }
 #ifdef MINE_HAVE_PRESENTATION_TIME
     requestPresentation(w.surface, &w, "shm");
 #endif
@@ -886,8 +999,16 @@ static int attach(Window &w) {
 static void configured(void *data, xdg_surface *s, uint32_t serial) {
     auto &w = *static_cast<Window *>(data);
     bool wasConfigured=w.configured;
-    xdg_surface_ack_configure(s, serial);
     w.configured = true;
+    // A maximized/fullscreen configure describes a buffer we may still be
+    // drawing. Buffer release and surface property commits can run first.
+    // Acknowledge it with the frame that supplies the configured geometry.
+    if (w.pendingMaximized || w.pendingFullscreen) {
+        w.configureSerial = serial;
+    } else {
+        xdg_surface_ack_configure(s, serial);
+        w.configureSerial = 0;
+    }
     if (w.popup && w.popupConfigurePending) {
         w.popupConfigurePending = false;
         int width = w.requestedWidth, height = w.requestedHeight;
@@ -927,6 +1048,7 @@ static void configured(void *data, xdg_surface *s, uint32_t serial) {
     if (stateChanged || w.width!=width || w.height!=height) {
         auto ev = input(&w, MINE_WIN_RESIZE);
         ev.flags=(w.fullscreen ? MINE_WINDOW_FLAG_FULLSCREEN : 0) |
+            (w.maximized ? MINE_WINDOW_FLAG_MAXIMIZED : 0) |
             (w.resizing ? MINE_WINDOW_FLAG_RESIZING : 0);
         ev.width = width;
         ev.height = height;
@@ -946,7 +1068,9 @@ static void popupDone(void *p, xdg_popup *) {
     auto &w = *static_cast<Window *>(p);
     if (w.popupDone) return;
     w.popupDone = true; w.closing = true;
-    push(&w, MINE_WIN_CLOSE);
+    auto event = input(&w, MINE_WIN_CLOSE);
+    event.flags = MINE_WINDOW_FLAG_POPUP;
+    display.events.push_back(event);
 }
 static const xdg_popup_listener popupListener = {
     .configure=popupConfigure, .popup_done=popupDone, .repositioned=nullptr
@@ -1449,7 +1573,13 @@ static void keymap(void *, wl_keyboard *, uint32_t format, int fd, uint32_t size
         if (p != MAP_FAILED) {
             size_t len = strnlen(static_cast<const char *>(p), size);
             if (!display.context)
+#ifdef __OHOS__
+                // The compositor sends a complete compiled keymap. The app
+                // sandbox has no system XKB include tree.
+                display.context = xkb_context_new(XKB_CONTEXT_NO_DEFAULT_INCLUDES);
+#else
                 display.context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+#endif
             if (display.context && !display.composeTable) {
                 display.composeTable = keyboard_layout::composeTable(display.context);
                 if (display.composeTable)
@@ -1841,7 +1971,8 @@ static const wl_surface_listener enteredOutputs = {
     .enter=[](void *p,wl_surface *,wl_output *output){
         auto &window=*static_cast<Window *>(p);
         auto it=display.outputs.find(output);
-        if (it!=display.outputs.end() && std::ranges::find(window.outputs,it->second.id)==window.outputs.end()) {
+        if (it!=display.outputs.end() &&
+            std::find(window.outputs.begin(), window.outputs.end(), it->second.id) == window.outputs.end()) {
             window.outputs.push_back(it->second.id);
             backingChanged(window);
         }
@@ -1872,7 +2003,7 @@ static int windowBackingScale(int64_t id) {
         if (window->preferredScale) return window->preferredScale;
         int scale=0;
         for (const auto &[native, output]:display.outputs)
-            if (std::ranges::find(window->outputs,output.id)!=window->outputs.end())
+            if (std::find(window->outputs.begin(), window->outputs.end(), output.id) != window->outputs.end())
                 scale=std::max(scale,output.scale);
         if (scale>0 && scale<=8) return scale;
     }
@@ -1880,8 +2011,15 @@ static int windowBackingScale(int64_t id) {
 }
 static int openWindow(int64_t id, int32_t w, int32_t h, const char *title) {
     std::lock_guard guard(connectionMutex);
-    if (!validSize(w, h) || windowFor(id) || connectDisplay())
+    if (!validSize(w, h) || windowFor(id) || display.dismissedPopups.contains(id)) {
+        std::fprintf(stderr, "mine: Wayland window rejected id=%lld size=%dx%d existing=%d dismissed=%d\n",
+                     static_cast<long long>(id), w, h, windowFor(id) != nullptr, display.dismissedPopups.contains(id));
         return -1;
+    }
+    if (connectDisplay()) {
+        std::fprintf(stderr, "mine: Wayland window display unavailable (errno=%d)\n", errno);
+        return -1;
+    }
     auto window = std::make_unique<Window>();
     window->number = id;
     window->creationSpace = active_workspace_token();
@@ -1897,10 +2035,17 @@ static int openWindow(int64_t id, int32_t w, int32_t h, const char *title) {
     window->top = xdg_surface_get_toplevel(window->shell);
     xdg_toplevel_add_listener(window->top, &topListener, window.get());
     xdg_toplevel_set_title(window->top, title ? title : "");
+#ifdef __OHOS__
+    xdg_toplevel_set_app_id(window->top, mineWindowApplicationId.empty() ? "mine.appkit" : mineWindowApplicationId.c_str());
+#else
     xdg_toplevel_set_app_id(window->top, "mine.appkit");
+#endif
     wl_surface_commit(window->surface);
     display.windows.emplace(id, std::move(window));
-    return flush();
+    int status = flush();
+    if (status)
+        std::fprintf(stderr, "mine: Wayland window flush failed (errno=%d)\n", errno);
+    return status;
 }
 static_assert(sizeof(mine_window_popup_options) == 52);
 static_assert(offsetof(mine_window_popup_options, width) == 16);
@@ -1912,7 +2057,7 @@ static int openPopup(int64_t id, int64_t parent, const mine_window_popup_options
     auto *owner = windowFor(parent);int sheetX=0,sheetY=0;
     auto *protocolOwner=documentWindow(owner,&sheetX,&sheetY);
     if (!o || !owner || owner->closing || !protocolOwner || protocolOwner->closing || !protocolOwner->configured || !protocolOwner->shell ||
-        id == parent || windowFor(id) || !validSize(o->width, o->height) ||
+        id == parent || windowFor(id) || display.dismissedPopups.contains(id) || !validSize(o->width, o->height) ||
         o->anchor_width <= 0 || o->anchor_height <= 0 || o->anchor_x < 0 || o->anchor_y < 0 ||
         int64_t(o->anchor_x) + o->anchor_width > owner->width ||
         int64_t(o->anchor_y) + o->anchor_height > owner->height ||
@@ -1979,13 +2124,25 @@ static void closeWindow(int64_t id) {
     std::vector<int64_t> sheetChildren;
     {
         std::lock_guard guard(connectionMutex);
-        auto *w=windowFor(id);if(!w)return;w->closing=true;
+        auto *w = windowFor(id);
+        if (!w) {
+            if (display.dismissedPopups.erase(id))
+                std::erase_if(display.events, [id](const auto &event) { return event.window == id; });
+            return;
+        }
+        w->closing = true;
         endWindowCapture(*w);
         // The xdg protocol requires destruction from the topmost popup down.
         for (auto it=display.popupStack.rbegin();it!=display.popupStack.rend();++it) {
             auto *candidate=windowFor(*it);
             for (auto *ancestor=candidate;ancestor && ancestor->popup;ancestor=windowFor(ancestor->popupParent))
-                if (ancestor->popupParent==id) { popupChildren.push_back(input(candidate,MINE_WIN_CLOSE)); break; }
+                if (ancestor->popupParent == id) {
+                    auto event = input(candidate, MINE_WIN_CLOSE);
+                    event.flags = MINE_WINDOW_FLAG_POPUP;
+                    display.dismissedPopups.insert(event.window);
+                    popupChildren.push_back(event);
+                    break;
+                }
         }
         for(auto &[number,child]:display.windows)if(child->sheetRole && child->sheetParent==id)sheetChildren.push_back(number);
         for(auto &entry:w->glChildren)if(auto child=entry.lock())children.push_back(std::move(child));
@@ -2055,8 +2212,11 @@ static void closeWindow(int64_t id) {
     display.windows.erase(id);
     std::erase(display.popupStack,id);
     transferKeyboardFocus();
-    // Notify guest popup objects if their owner was closed directly.
-    for (const auto &event:popupChildren) display.events.push_back(event);
+    // Their Wayland roles are already destroyed. Keep accepting late draws
+    // until AppKit handles the close and acknowledges it with closeWindow.
+    for (const auto &event : popupChildren) {
+        display.events.push_back(event);
+    }
     flush();
 }
 static int displayFD() {
@@ -2073,7 +2233,11 @@ static int readEvents() {
         if (wl_display_dispatch_pending(display.display) < 0)
             return -1;
     pollfd fd = {displayFD(), POLLIN, 0};
+#ifdef __OHOS__
+    int n = poll(&fd, 1, 0);
+#else
     int n = int(mine_native_bridge_syscall(SYS_poll, reinterpret_cast<long>(&fd), 1, 0, 0, 0, 0));
+#endif
     if (n <= 0) {
         wl_display_cancel_read(display.display);
         return n < 0 && errno != EINTR ? -1 : flush();
@@ -2089,7 +2253,7 @@ static int nextEvent(mine_window_event *out) {
         return 0;
     if (!display.events.front().prepared) {
         auto &events = display.events;
-        if (std::ranges::any_of(events, [](auto &e) { return e.wire.id != 0; })) {
+        if (std::any_of(events.begin(), events.end(), [](auto &e) { return e.wire.id != 0; })) {
             const auto &first = display.firstReceipt;
             auto sample = events.size() == 1 && events.front().hasReceipt ? first : clockSample();
             display.clock.prepare(events, sample);
@@ -2172,8 +2336,13 @@ static int setSizeLimits(int64_t id,int32_t width,int32_t height,int32_t maxWidt
 }
 static int setOpaque(int64_t id,int value) {
     std::lock_guard guard(connectionMutex);
-    auto *window=windowFor(id);if(!window)return -1;
-    window->opaque=value!=0;return 0;
+    auto *window = windowFor(id);
+    if (!window) return -1;
+    if (window->opaque != (value != 0)) {
+        window->opaque = value != 0;
+        window->lastShm = nullptr;
+    }
+    return 0;
 }
 static int setIgnoresMouse(int64_t id,int value) {
     std::lock_guard guard(connectionMutex);
@@ -2236,7 +2405,7 @@ static int sheetSizeMatches(int64_t id,int32_t width,int32_t height) {
 }
 static int openSheet(int64_t id,int64_t parent,int32_t x,int32_t y,int32_t width,int32_t height) {
     std::lock_guard guard(connectionMutex);auto *owner=windowFor(parent);
-    if(!owner||owner->closing||!display.subcompositor||windowFor(id)||id==parent||!validSize(width,height))return -1;
+    if(!owner||owner->closing||!display.subcompositor||windowFor(id)||display.dismissedPopups.contains(id)||id==parent||!validSize(width,height))return -1;
     auto child=std::make_unique<Window>();child->number=id;child->width=width;child->height=height;child->configured=true;
     child->surface=wl_compositor_create_surface(display.compositor);if(!child->surface)return -1;
     wl_surface_add_listener(child->surface,&enteredOutputs,child.get());
@@ -2273,7 +2442,7 @@ static int positionChild(Window &child,Window &owner,int32_t x,int32_t y,int64_t
 }
 static int openChild(int64_t id,int64_t parent,int32_t x,int32_t y,int32_t width,int32_t height,int above) {
     std::lock_guard guard(connectionMutex);auto *owner=windowFor(parent);
-    if(!owner || owner->closing || !display.subcompositor || windowFor(id) || id==parent || !validSize(width,height))return -1;
+    if(!owner || owner->closing || !display.subcompositor || windowFor(id) || display.dismissedPopups.contains(id) || id==parent || !validSize(width,height))return -1;
     auto child=std::make_unique<Window>();child->number=id;child->width=width;child->height=height;child->configured=true;child->ordinaryChild=true;
     child->surface=wl_compositor_create_surface(display.compositor);if(!child->surface)return -1;
     wl_surface_add_listener(child->surface,&enteredOutputs,child.get());
@@ -2350,7 +2519,10 @@ static int placeChild(int64_t id,int64_t parent,int32_t x,int32_t y,int64_t sibl
     if(child->shell)xdg_surface_destroy(child->shell);
     destroySurface(child->surface);
     child->surface=replacement;child->sheetRole=role;child->shell=shell;child->top=top;
+    child->lastShm=nullptr;
     child->ordinaryChild=owner!=nullptr;child->sheetParent=parent;child->configured=owner!=nullptr;child->outputs.clear();child->preferredScale=0;child->appliedScale=1;
+    child->configureSerial=0;
+    child->fullscreen=child->maximized=child->pendingFullscreen=child->pendingMaximized=false;
     child->presentedWidth=child->presentedHeight=0;child->dirty=!child->pixels.empty();
     if(owner)positionChild(*child,*owner,x,y,sibling,above!=0);else wl_surface_commit(replacement);
     transferKeyboardFocus();return flush();
@@ -2371,13 +2543,17 @@ static int setParent(int64_t id, int64_t parent) {
 static int presentScaled(int64_t id,int32_t width,int32_t height,int32_t scale,const uint32_t *pixels) {
     std::lock_guard guard(connectionMutex);
     auto *w = windowFor(id);
+    // A configure round-trip during drawing can dismiss a popup before
+    // AppKit has dispatched its queued close event. Drop that late frame.
+    if ((w && w->popupDone) || display.dismissedPopups.contains(id))
+        return 0;
     if(w&&!w->closing&&width==0&&height==0&&!pixels&&scale>=1&&scale<=8) {
         if(!w->uiDrawable.expired())return -1;
         if(w->sheetRole)wl_subsurface_set_sync(w->sheetRole);
         wl_surface_attach(w->surface,nullptr,0,0);wl_surface_commit(w->surface);
         // xdg-shell unmapping resets its initial configure handshake. Prime a
         // new empty commit now; later positive content waits for its ack.
-        if(w->shell){w->configured=false;wl_surface_commit(w->surface);}
+        if(w->shell){w->configured=false;w->configureSerial=0;wl_surface_commit(w->surface);}
         w->pixels.clear();w->dirty=false;w->contentEmpty=true;w->presentedWidth=w->presentedHeight=0;
         w->lastShm=nullptr;
         w->activeChild=0;
@@ -2388,12 +2564,20 @@ static int presentScaled(int64_t id,int32_t width,int32_t height,int32_t scale,c
         }
         transferKeyboardFocus();return flush();
     }
-    if(!w || w->closing || width<=0 || height<=0 || scale<1 || scale>8 || width>INT_MAX/scale || height>INT_MAX/scale || !validSize(width*scale,height*scale) || !pixels || (scale!=1 && wl_surface_get_version(w->surface)<3))
+    if (!w || w->closing || width <= 0 || height <= 0 || scale < 1 || scale > 8 ||
+        width > INT_MAX/scale || height > INT_MAX/scale || !validSize(width*scale,height*scale) ||
+        !pixels || (scale != 1 && wl_surface_get_version(w->surface) < 3)) {
+        const char *reason = !w ? "no host surface" : w->closing ? "host surface closing" : "invalid frame";
+        std::fprintf(stderr, "mine: Wayland bitmap window=%lld size=%dx%d scale=%d: %s\n",
+                     static_cast<long long>(id), width, height, scale, reason);
         return -1;
+    }
     int pixelWidth=width*scale,pixelHeight=height*scale;
     try {
         w->pixels.assign(pixels,pixels+size_t(pixelWidth)*pixelHeight);
     } catch (const std::bad_alloc &) {
+        std::fprintf(stderr, "mine: Wayland bitmap window=%lld size=%dx%d scale=%d: staging allocation failed\n",
+                     static_cast<long long>(id), width, height, scale);
         return -1;
     }
     w->contentEmpty=false;
@@ -2401,7 +2585,18 @@ static int presentScaled(int64_t id,int32_t width,int32_t height,int32_t scale,c
     w->height = height;
     w->pixelWidth=pixelWidth;w->pixelHeight=pixelHeight;w->bufferScale=scale;
     w->dirty = true;
-    return attach(*w);
+    if (!attach(*w)) return 0;
+    const int systemError = errno;
+    const int displayError = wl_display_get_error(display.display);
+    const wl_interface *interface = nullptr;
+    uint32_t object = 0;
+    const uint32_t protocolError = wl_display_get_protocol_error(display.display, &interface, &object);
+    std::fprintf(stderr,
+                 "mine: Wayland bitmap window=%lld size=%dx%d scale=%d: SHM submit failed "
+                 "errno=%d display=%d protocol=%u object=%s@%u\n",
+                 static_cast<long long>(id), width, height, scale, systemError, displayError,
+                 protocolError, interface ? interface->name : "none", object);
+    return -1;
 }
 static int present(int64_t id,int32_t width,int32_t height,const uint32_t *pixels) {
     return presentScaled(id,width,height,1,pixels);
@@ -2431,6 +2626,23 @@ void wayland_publish_window_frame(const std::shared_ptr<WindowCaptureSource> &so
     source->changed.notify_all();
 }
 void wayland_close_window(int64_t id) { closeWindow(id); }
+#ifdef __OHOS__
+uint32_t wayland_native_drawable_surface(int64_t id) {
+    std::lock_guard guard(connectionMutex);
+    auto *window = windowFor(id);
+    return window && !window->closing && !window->popupDone && window->top && window->surface
+        ? wl_proxy_get_id(reinterpret_cast<wl_proxy *>(window->surface)) : 0;
+}
+
+bool wayland_native_drawable_commit(int64_t id) {
+    std::lock_guard guard(connectionMutex);
+    auto *window = windowFor(id);
+    if (!window || window->closing || !window->surface || !window->top) return false;
+    wl_surface_damage(window->surface, 0, 0, 1, 1);
+    wl_surface_commit(window->surface);
+    return flush() >= 0;
+}
+#endif
 void WaylandGLWindow::hideVideo() {
     if(videoSurface && videoVisible){wl_surface_attach(videoSurface,nullptr,0,0);wl_surface_commit(videoSurface);videoVisible=false;}
 }
@@ -2464,12 +2676,11 @@ std::shared_ptr<WaylandUIWindow> wayland_ui_create(int64_t parent,int width,int 
     if(!drawable->window)return {};
     drawable->width=width;drawable->height=height;drawable->scale=scale;
     owner->width=width;owner->height=height;owner->bufferScale=scale;
-    if(owner->shell)xdg_surface_set_window_geometry(owner->shell,0,0,width,height);
-    if(owner->appliedScale!=scale){wl_surface_set_buffer_scale(owner->surface,scale);owner->appliedScale=scale;}
     // UI frames may contain the clear area through which the video child is
     // visible. Never assert an opaque region for that RGBA EGL parent.
     wl_surface_set_opaque_region(owner->surface,nullptr);
     owner->gpuUI=true;owner->dirty=false;owner->pixels.clear();owner->uiDrawable=drawable;
+    owner->lastShm=nullptr;
     flush();return drawable;
 }
 void wayland_ui_remember_peer(const std::shared_ptr<WaylandUIWindow>& drawable,const std::shared_ptr<mine_gfx_peer_wake>& wake) {
@@ -2498,16 +2709,13 @@ bool wayland_ui_update(const std::shared_ptr<WaylandUIWindow>& drawable,int widt
     std::lock_guard guard(drawable->mutex);std::lock_guard connectionGuard(connectionMutex);
     auto *owner=windowFor(drawable->parent);if(!drawable->alive || !owner || owner->closing)return false;
     const bool resize=width!=drawable->width || height!=drawable->height || scale!=drawable->scale;
-    if(!resize && owner->width==width && owner->height==height &&
-       owner->bufferScale==scale && owner->appliedScale==scale)return true;
+    if(!resize && owner->width==width && owner->height==height && owner->bufferScale==scale)return true;
     if(resize) {
         wl_egl_window_resize(drawable->window,width*scale,height*scale,0,0);
         drawable->width=width;drawable->height=height;drawable->scale=scale;
     }
     owner->width=width;owner->height=height;owner->bufferScale=scale;
-    if(owner->shell)xdg_surface_set_window_geometry(owner->shell,0,0,width,height);
-    if(owner->appliedScale!=scale){wl_surface_set_buffer_scale(owner->surface,scale);owner->appliedScale=scale;}
-    return flush()==0;
+    return true;
 }
 bool wayland_ui_before_present(const std::shared_ptr<WaylandUIWindow>& drawable, uint64_t *serial,
                                std::shared_ptr<WaylandUISwapTrace> *trace) {
@@ -2515,6 +2723,13 @@ bool wayland_ui_before_present(const std::shared_ptr<WaylandUIWindow>& drawable,
     std::lock_guard guard(connectionMutex);
     auto *owner=windowFor(drawable->parent);
     if(!drawable->alive || !owner || owner->closing || owner->uiDrawable.lock()!=drawable)return false;
+    if (!validWindowGeometry(*owner, drawable->width, drawable->height))
+        return false;
+    if (owner->appliedScale != drawable->scale) {
+        wl_surface_set_buffer_scale(owner->surface, drawable->scale);
+        owner->appliedScale = drawable->scale;
+    }
+    applyWindowGeometry(*owner, drawable->width, drawable->height);
     if(!owner->spaceAssigned) {
         owner->creationSpace=active_workspace_token();
         owner->spaceAssigned=true;
@@ -2678,6 +2893,7 @@ bool wayland_gl_update(const std::shared_ptr<WaylandGLWindow>& child,int x,int y
         flush();
     }return true;
 }
+uint32_t wayland_window_output(int64_t id) { return windowOutput(id); }
 uintptr_t window_symbol(const std::string &symbol) {
 #define ENTRY(name, fn)                                                                            \
     if (symbol == "_mine_host_window_" #name)                                                      \
@@ -2724,4 +2940,105 @@ uintptr_t window_symbol(const std::string &symbol) {
 #undef ENTRY
     return 0;
 }
+
+#ifdef __OHOS__
+int wayland_visit_displays(mine_display_visitor visitor, void *context) {
+    if (!visitor) return -1;
+    std::vector<mine_display_info> outputs;
+    {
+        std::lock_guard guard(connectionMutex);
+        if (connectDisplay() || wl_display_roundtrip(display.display) < 0) return -1;
+        for (const auto &[native, output] : display.outputs) {
+            if (output.modeWidth <= 0 || output.modeHeight <= 0) continue;
+            mine_display_info info{};
+            info.id = output.id;
+            info.scale = std::max(1, output.scale);
+            info.width = output.modeWidth / info.scale;
+            info.height = output.modeHeight / info.scale;
+            info.refresh_millihz = output.refresh;
+            std::snprintf(info.name, sizeof(info.name), "HarmonyOS");
+            outputs.push_back(info);
+        }
+    }
+    for (const auto &output : outputs) visitor(&output, context);
+    return 0;
+}
+
+static std::optional<DisplayUuid> harmonyDisplayUuid(uint32_t id) {
+    return displayUuidForName("mine:harmony-wayland-output:registry:" + std::to_string(id));
+}
+
+int wayland_copy_display_uuid(uint32_t id, uint8_t *bytes) {
+    if (!bytes) return -1;
+    struct Query { uint32_t id; uint8_t *bytes; bool found; } query{id, bytes, false};
+    const int status = wayland_visit_displays([](const mine_display_info *output, void *context) {
+        auto &query = *static_cast<Query *>(context);
+        if (query.found || (query.id && query.id != output->id)) return;
+        const auto uuid = harmonyDisplayUuid(output->id);
+        if (!uuid) return;
+        std::memcpy(query.bytes, uuid->data(), uuid->size());
+        query.found = true;
+    }, &query);
+    return status == 0 && query.found ? 0 : -1;
+}
+
+uint32_t wayland_find_display_uuid(const uint8_t *bytes) {
+    if (!bytes) return 0;
+    struct Query { const uint8_t *bytes; uint32_t id; } query{bytes, 0};
+    const int status = wayland_visit_displays([](const mine_display_info *output, void *context) {
+        auto &query = *static_cast<Query *>(context);
+        const auto uuid = harmonyDisplayUuid(output->id);
+        if (uuid && std::equal(uuid->begin(), uuid->end(), query.bytes)) query.id = output->id;
+    }, &query);
+    return status == 0 ? query.id : 0;
+}
+
+int wayland_display_mode(uint32_t id, mine_display_mode_info *out) {
+    if (!out || !id) return -1;
+    const auto size = out->struct_size;
+    if (size != sizeof(*out) && size != MINE_DISPLAY_MODE_INFO_V1_SIZE) return -1;
+    std::lock_guard guard(connectionMutex);
+    if (connectDisplay() || wl_display_roundtrip(display.display) < 0) return -1;
+    for (const auto &[native, output] : display.outputs) {
+        if (output.id != id || output.modeWidth <= 0 || output.modeHeight <= 0) continue;
+        mine_display_mode_info mode{};
+        mode.struct_size = size;
+        mode.id = id;
+        mode.pixel_width = output.modeWidth;
+        mode.pixel_height = output.modeHeight;
+        mode.refresh_millihz = output.refresh;
+        std::memcpy(out, &mode, size);
+        return 0;
+    }
+    return -1;
+}
+
+bool display_registry_lookup(uint32_t id, mine_iokit_display_info &out, std::filesystem::path &connector) {
+    mine_display_mode_info mode{};
+    mode.struct_size = sizeof(mode);
+    if (wayland_display_mode(id, &mode)) return false;
+    connector.clear();
+    out = {};
+    out.id = mode.id;
+    out.pixel_width = mode.pixel_width;
+    out.pixel_height = mode.pixel_height;
+    out.refresh_millihz = mode.refresh_millihz;
+    std::snprintf(out.name, sizeof(out.name), "HarmonyOS");
+    return true;
+}
+
+int wayland_visit_display_timings(uint32_t id, mine_display_timing_visitor visitor, void *context) {
+    if (!visitor) return -1;
+    mine_display_mode_info mode{};
+    mode.struct_size = sizeof(mode);
+    if (wayland_display_mode(id, &mode)) return -1;
+    mine_display_timing timing{};
+    timing.pixel_width = timing.logical_width = mode.pixel_width;
+    timing.pixel_height = timing.logical_height = mode.pixel_height;
+    timing.refresh_millihz = mode.refresh_millihz;
+    timing.current = 1;
+    visitor(&timing, context);
+    return 0;
+}
+#endif
 } // namespace mine

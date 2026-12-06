@@ -4,6 +4,7 @@
 #import <Foundation/NSOperation.h>
 #import <Foundation/NSURLResponse.h>
 @class NSURLSession, NSURLSessionTask, NSURLSessionDataTask, NSURLSessionDownloadTask;
+FOUNDATION_EXPORT const int64_t NSURLSessionTransferSizeUnknown;
 typedef NSInteger NSURLSessionTaskState;
 enum {
     NSURLSessionTaskStateRunning = 0,
@@ -68,10 +69,14 @@ FOUNDATION_EXPORT NSString *const NSURLSessionDownloadTaskResumeData;
 + (NSURLSessionConfiguration *)ephemeralSessionConfiguration;
 @property NSTimeInterval timeoutIntervalForRequest, timeoutIntervalForResource;
 @property BOOL HTTPShouldSetCookies;
+@property BOOL HTTPShouldUsePipelining;
+@property NSHTTPCookieAcceptPolicy HTTPCookieAcceptPolicy;
+@property NSInteger HTTPMaximumConnectionsPerHost;
 @property BOOL allowsCellularAccess;
 @property(retain) NSHTTPCookieStorage *HTTPCookieStorage;
 @property(copy) NSDictionary *HTTPAdditionalHeaders;
 @property(copy) NSDictionary *connectionProxyDictionary;
+@property(copy) NSArray<Class> *protocolClasses;
 @property NSURLRequestCachePolicy requestCachePolicy;
 @end
 @interface NSURLSession : NSObject
@@ -124,7 +129,30 @@ FOUNDATION_EXPORT const float NSURLSessionTaskPriorityLow, NSURLSessionTaskPrior
 @interface NSURLSessionDownloadTask : NSURLSessionTask
 - (void)cancelByProducingResumeData:(void (^)(NSData *))completion;
 @end
+@class NSURLConnection, NSRunLoop;
+@protocol NSURLConnectionDelegate <NSObject>
+@optional
+- (void)connection:(NSURLConnection *)connection didFailWithError:(NSError *)error;
+@end
+@protocol NSURLConnectionDataDelegate <NSURLConnectionDelegate>
+@optional
+- (void)connection:(NSURLConnection *)connection didReceiveResponse:(NSURLResponse *)response;
+- (void)connection:(NSURLConnection *)connection didReceiveData:(NSData *)data;
+- (void)connectionDidFinishLoading:(NSURLConnection *)connection;
+@end
 @interface NSURLConnection : NSObject
+@property(readonly, copy) NSURLRequest *originalRequest, *currentRequest;
++ (BOOL)canHandleRequest:(NSURLRequest *)request;
++ (instancetype)connectionWithRequest:(NSURLRequest *)request delegate:(id)delegate;
+- (instancetype)initWithRequest:(NSURLRequest *)request delegate:(id)delegate;
+- (instancetype)initWithRequest:(NSURLRequest *)request delegate:(id)delegate startImmediately:(BOOL)start;
+- (void)setDelegateQueue:(NSOperationQueue *)queue;
+- (void)scheduleInRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode;
+- (void)unscheduleFromRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode;
+- (void)start;
+- (void)cancel;
++ (void)sendAsynchronousRequest:(NSURLRequest *)request queue:(NSOperationQueue *)queue
+              completionHandler:(void (^)(NSURLResponse *, NSData *, NSError *))handler;
 + (NSData *)sendSynchronousRequest:(NSURLRequest *)request
                  returningResponse:(NSURLResponse **)response
                              error:(NSError **)error;

@@ -381,6 +381,9 @@ void DASessionUnscheduleFromRunLoop(DASessionRef ref,CFRunLoopRef loop,CFStringR
         if (!owner->schedules.count) [owner discardPendingSnapshot];
     }
 }
+void DASessionSetDispatchQueue(DASessionRef ref, dispatch_queue_t queue) {
+    (void)ref; (void)queue;
+}
 static void registerCallback(DASessionRef ref,CFDictionaryRef match,CFArrayRef watch,unsigned kind,DADiskAppearedCallback diskCallback,DADiskDescriptionChangedCallback change,void *context) {
     MineDASession *owner=sessionValue(ref);if(!owner||(!diskCallback&&!change)||(match&&![(id)match isKindOfClass:NSDictionary.class])||(watch&&![(id)watch isKindOfClass:NSArray.class]))return;
     @synchronized(owner) {

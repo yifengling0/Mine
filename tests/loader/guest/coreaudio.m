@@ -15,6 +15,19 @@ int main(int argc, char **argv) {
     size = 2;
     CHECK(AudioObjectGetPropertyData(1, &output, 0, NULL, &size, &device) ==
           kAudioHardwareBadPropertySizeError);
+    size = 0;
+    settable = 1;
+    CHECK(!AudioHardwareGetPropertyInfo(output.mSelector, &size, &settable) && size == 4 && !settable);
+    CHECK(!AudioHardwareGetPropertyInfo(output.mSelector, NULL, NULL));
+    CHECK(AudioHardwareGetPropertyInfo(0, NULL, &settable) == kAudioHardwareUnknownPropertyError);
+    size = 2;
+    CHECK(AudioHardwareGetProperty(output.mSelector, &size, &device) == kAudioHardwareBadPropertySizeError);
+    CHECK(AudioHardwareSetProperty(output.mSelector, sizeof(device), &device) == kAudioHardwareIllegalOperationError);
+    const void *runLoop = NULL;
+    CHECK(!AudioHardwareGetPropertyInfo(kAudioHardwarePropertyRunLoop, &size, &settable) &&
+          size == sizeof(runLoop) && settable);
+    CHECK(!AudioHardwareSetProperty(kAudioHardwarePropertyRunLoop, sizeof(runLoop), &runLoop));
+    CHECK(!AudioHardwareGetProperty(kAudioHardwarePropertyRunLoop, &size, &runLoop) && !runLoop);
     if (argc > 1) {
         size = 4;
         if (!strcmp(argv[1], "private-sink")) {

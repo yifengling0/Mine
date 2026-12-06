@@ -11,6 +11,53 @@
     return YES;
 }
 @end
+@interface FrameObservingView : NSView
+@property NSUInteger originCalls, sizeCalls;
+@end
+@implementation FrameObservingView
+- (void)setFrameOrigin:(NSPoint)origin {
+    ++_originCalls;
+    [super setFrameOrigin:origin];
+}
+- (void)setFrameSize:(NSSize)size {
+    ++_sizeCalls;
+    [super setFrameSize:size];
+    [self.subviews.firstObject setFrameSize:size];
+}
+@end
+static void checkFrameSetters(void) {
+    FrameObservingView *view = [[FrameObservingView alloc] initWithFrame:NSZeroRect];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    __block NSUInteger notifications = 0;
+    id token = [center addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil
+                              usingBlock:^(NSNotification *note) { ++notifications; }];
+    NSRect frame = NSMakeRect(4, 7, 120, 80);
+    view.frame = frame;
+    CHECK(NSEqualRects(view.frame, frame) && view.originCalls == 1 && view.sizeCalls == 1);
+    CHECK(notifications == 1);
+    view.frame = frame;
+    CHECK(view.originCalls == 2 && view.sizeCalls == 2 && notifications == 1);
+    [view setFrameSize:NSMakeSize(100, 50)];
+    CHECK(view.originCalls == 2 && view.sizeCalls == 3 && notifications == 2);
+    [center removeObserver:token];
+}
+static void checkManuallySizedChild(void) {
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    FrameObservingView *container = [[FrameObservingView alloc] initWithFrame:NSZeroRect];
+    NSView *child = [[NSView alloc] initWithFrame:NSZeroRect];
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:container];
+    [container addSubview:child];
+    [NSLayoutConstraint activateConstraints:@[
+        [container.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [container.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [container.widthAnchor constraintEqualToConstant:120],
+        [container.heightAnchor constraintEqualToConstant:60],
+    ]];
+    [root layoutSubtreeIfNeeded];
+    CHECK(NSEqualSizes(container.frame.size, NSMakeSize(120, 60)));
+    CHECK(NSEqualSizes(child.frame.size, container.frame.size));
+}
 @interface Listener : NSObject <NSTabViewDelegate, NSSplitViewDelegate>
 @property BOOL veto;
 @property int items, will, did, downs, ups, actions;
@@ -99,6 +146,8 @@ static void splitAutosave(void) {
 int main(int argc, char **argv) {
     @try {
         @autoreleasepool {
+            checkFrameSetters();
+            checkManuallySizedChild();
             if (argc == 2) {
                 NSString *name = @"MineSplitCrossProcess";
                 NSSplitView *view = savedSplit(name,201,YES,YES);
@@ -190,6 +239,38 @@ int main(int argc, char **argv) {
             right.hidden = YES;
             [split adjustSubviews];
             CHECK([split isSubviewCollapsed:right] && NSWidth(left.frame) == 201);
+
+            NSSplitView *constrained = [[NSSplitView alloc] initWithFrame:NSMakeRect(0, 0, 300, 40)];
+            constrained.vertical = YES;
+            constrained.dividerStyle = NSSplitViewDividerStyleThin;
+            NSView *sidebar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 40)];
+            NSView *editor = [[NSView alloc] initWithFrame:NSMakeRect(101, 0, 199, 40)];
+            [constrained addSubview:sidebar];
+            [constrained addSubview:editor];
+            editor.translatesAutoresizingMaskIntoConstraints = NO;
+            [NSLayoutConstraint activateConstraints:@[
+                [sidebar.widthAnchor constraintEqualToConstant:100],
+                [editor.widthAnchor constraintEqualToAnchor:constrained.widthAnchor],
+            ]];
+            [constrained layoutSubtreeIfNeeded];
+            CHECK(NSEqualRects(sidebar.frame, NSMakeRect(0, 0, 100, 40)));
+            CHECK(NSEqualRects(editor.frame, NSMakeRect(101, 0, 199, 40)));
+            CHECK(!constrained.needsLayout);
+            [constrained setFrameSize:NSMakeSize(500, 60)];
+            [constrained layoutSubtreeIfNeeded];
+            CHECK(NSEqualRects(sidebar.frame, NSMakeRect(0, 0, 100, 60)));
+            CHECK(NSEqualRects(editor.frame, NSMakeRect(101, 0, 399, 60)));
+            CHECK(!constrained.needsLayout);
+
+            NSView *emptyContainer = [[NSView alloc] initWithFrame:NSMakeRect(12, 7, 0, 0)];
+            NSView *nested = [[NSView alloc] initWithFrame:NSMakeRect(3, 2, 40, 20)];
+            [emptyContainer addSubview:nested];
+            [w.contentView addSubview:emptyContainer];
+            NSPoint windowPoint = [nested convertPoint:NSMakePoint(5, 4) toView:nil];
+            CHECK(NSEqualPoints(windowPoint, [w.contentView convertPoint:NSMakePoint(20, 13) toView:nil]));
+            CHECK(NSEqualPoints([nested convertPoint:windowPoint fromView:nil], NSMakePoint(5, 4)));
+            CHECK(NSIsEmptyRect(nested.visibleRect));
+
             NSButtonCell *prototype = [NSButtonCell new];
             prototype.title = @"Radio";
             NSMatrix *matrix = [[NSMatrix alloc] initWithFrame:NSMakeRect(205, 20, 100, 60)

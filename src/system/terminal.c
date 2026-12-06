@@ -2,14 +2,18 @@
 #include <termios.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mine/terminal_abi.h>
 #include <netdb.h>
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
+#include <util.h>
 extern int mine_host_terminal(int,int,struct mine_terminal_attributes *);
+extern int mine_host_terminal_control(int, int, int);
 _Static_assert(sizeof(struct termios)==sizeof(struct mine_terminal_attributes),"Darwin terminal ABI");
 int tcgetattr(int fd,struct termios *tty){
     if(!tty){errno=EFAULT;return -1;}int e=mine_host_terminal(fd,-1,(struct mine_terminal_attributes *)tty);
@@ -21,6 +25,55 @@ int tcsetattr(int fd,int action,const struct termios *tty){
     struct mine_terminal_attributes wire;memcpy(&wire,tty,sizeof(wire));
     int e=mine_host_terminal(fd,action,&wire);if(e)errno=e;return e?-1:0;
 }
+
+static int terminal_control(int fd, enum mine_terminal_operation operation, int argument)
+{
+    int error = mine_host_terminal_control(fd, operation, argument);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    return 0;
+}
+
+int tcdrain(int fd) { return terminal_control(fd, MINE_TERMINAL_DRAIN, 0); }
+int tcflush(int fd, int queue) { return terminal_control(fd, MINE_TERMINAL_FLUSH, queue); }
+int tcflow(int fd, int action) { return terminal_control(fd, MINE_TERMINAL_FLOW, action); }
+int tcsendbreak(int fd, int duration) { return terminal_control(fd, MINE_TERMINAL_SEND_BREAK, duration); }
+
+int openpty(int *master, int *slave, char *name, struct termios *settings, struct winsize *window)
+{
+    if (!master || !slave || master == slave) {
+        errno = EINVAL;
+        return -1;
+    }
+    int controller = posix_openpt(O_RDWR | O_NOCTTY);
+    if (controller < 0) return -1;
+    int terminal = -1;
+    char path[PATH_MAX];
+    if (grantpt(controller) || unlockpt(controller)) goto failed;
+    int error = ptsname_r(controller, path, sizeof(path));
+    if (error) {
+        errno = error;
+        goto failed;
+    }
+    terminal = open(path, O_RDWR | O_NOCTTY);
+    if (terminal < 0 ||
+        (settings && tcsetattr(terminal, TCSANOW, settings)) ||
+        (window && ioctl(terminal, TIOCSWINSZ, window))) goto failed;
+    *master = controller;
+    *slave = terminal;
+    if (name) strcpy(name, path);
+    return 0;
+
+failed:
+    error = errno;
+    if (terminal >= 0) close(terminal);
+    close(controller);
+    errno = error;
+    return -1;
+}
+
 speed_t cfgetispeed(const struct termios *tty){return tty->c_ispeed;}
 speed_t cfgetospeed(const struct termios *tty){return tty->c_ospeed;}
 int cfsetispeed(struct termios *tty,speed_t speed){tty->c_ispeed=speed;return 0;}

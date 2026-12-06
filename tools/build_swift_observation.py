@@ -43,6 +43,9 @@ def main():
     checked(core, core_record['output_sha256'])
     for relative, digest in lock['files'].items():
         checked(source / relative, digest)
+    backport = lock['observations_backport']
+    backport_path = root / backport['path']
+    checked(backport_path, backport['sha256'])
     concurrency_record_path = args.concurrency_build / 'build-record.json'
     concurrency_record = json.loads(concurrency_record_path.read_text())
     for item in concurrency_record['outputs']:
@@ -56,6 +59,7 @@ def main():
         'concurrency_record_sha256': sha256(concurrency_record_path),
         'host_frontend_sha256': sha256(frontend),
         'source_files': lock['files'],
+        'observations_backport': backport,
         'commands': [],
     }
 
@@ -88,7 +92,9 @@ def main():
     for line in (source / 'utils/availability-macros.def').read_text().splitlines():
         if line.strip() and not line.startswith('#'):
             flags.extend(['-define-availability', line])
-    inputs = [observation / name for name in lock['swift_sources']]
+    flags.extend(['-define-availability',
+                  'SwiftStdlib 6.2:macOS 26.0, iOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0'])
+    inputs = [*(observation / name for name in lock['swift_sources']), backport_path]
     run('Observation-source', [*flags, '-emit-object', '-emit-module', '-emit-module-path', module,
                               '-module-name', 'Observation', '-module-link-name', 'swiftObservation',
                               *inputs, '-o', obj])

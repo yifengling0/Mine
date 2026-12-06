@@ -9,8 +9,6 @@
  */
 #include <errno.h>
 #include <limits.h>
-#include <mine/file_acl.h>
-#include <mine/file_security.h>
 #include <mine/distributed_abi.h>
 #include <mine/http_abi.h>
 #include <mine/netservice_abi.h>
@@ -19,7 +17,6 @@
 #include <mine/workspace_abi.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/acl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -42,6 +39,7 @@ int mine_workspace_volumes(struct mine_workspace_volume **out, size_t *count) {
 /* ---- task ------------------------------------------------------------ */
 
 extern int mine_host_arm64_waitpid(int32_t, int32_t *, int);
+extern int mine_host_arm64_waitid(int, unsigned int, siginfo_t *, int);
 extern int mine_host_arm64_task_launch(const char *, const char *const[], const char *const[],
                                        const char *, const int32_t[], struct mine_task_process *);
 extern int mine_host_arm64_task_launch_service(const char *, const char *const[],
@@ -56,6 +54,9 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     int32_t result = mine_host_arm64_waitpid((int32_t)pid, status ? &value : NULL, options);
     if (result > 0 && status) memcpy(status, &value, sizeof(value));
     return (pid_t)result;
+}
+int waitid(idtype_t type, id_t id, siginfo_t *info, int options) {
+    return mine_host_arm64_waitid((int)type, (unsigned int)id, info, options);
 }
 int mine_task_launch(const char *path, const char *const args[], const char *const env[],
                      const char *cwd, const int32_t io[3], struct mine_task_process *child) {
@@ -111,109 +112,6 @@ void mine_dnssd_cancel(uintptr_t operation) {
 }
 void mine_dnssd_close(uintptr_t operation) {
     mine_host_arm64_dnssd_close(operation);
-}
-
-/* ---- file security / access ACL -------------------------------------- */
-
-extern int mine_host_arm64_file_security_read(const char *, struct mine_file_security *, void *,
-                                              size_t, unsigned);
-extern int mine_host_arm64_file_security_write(const char *, const struct mine_file_security *,
-                                               const void *, unsigned);
-
-struct _acl {
-    uint32_t magic, size;
-    unsigned char bytes[];
-};
-enum { ACL_MAGIC = 0x4d41434c };
-
-acl_t mine_acl_from_bytes(const void *bytes, size_t size) {
-    if (size > MINE_SEC_ACL_MAX || (size && !bytes)) {
-        errno = EINVAL;
-        return NULL;
-    }
-    acl_t value = malloc(sizeof(*value) + size);
-    if (value) {
-        value->magic = ACL_MAGIC;
-        value->size = (uint32_t)size;
-        if (size) memcpy(value->bytes, bytes, size);
-    }
-    return value;
-}
-int mine_acl_bytes(acl_t acl, const void **bytes, size_t *size) {
-    if ((uintptr_t)acl <= 1 || acl->magic != ACL_MAGIC || acl->size > MINE_SEC_ACL_MAX || !bytes ||
-        !size) {
-        errno = EINVAL;
-        return -1;
-    }
-    *bytes = acl->bytes;
-    *size = acl->size;
-    return 0;
-}
-static int readACL(const char *path, acl_type_t type, unsigned nofollow, acl_t *result) {
-    if (!result) return EINVAL;
-    *result = NULL;
-    if (type != ACL_TYPE_EXTENDED && type != ACL_TYPE_ACCESS) return EINVAL;
-    struct mine_file_security info = {0};
-    unsigned char *buffer = malloc(MINE_SEC_ACL_MAX);
-    if (!buffer) return ENOMEM;
-    int error = mine_host_arm64_file_security_read(path, &info, buffer, MINE_SEC_ACL_MAX, nofollow);
-    if (!error) {
-        if (info.fields & MINE_SEC_ACL) *result = mine_acl_from_bytes(buffer, info.acl_size);
-        else error = ENOTSUP;
-    }
-    free(buffer);
-    return error;
-}
-static int writeACL(const char *path, acl_type_t type, acl_t acl, unsigned nofollow) {
-    if (type != ACL_TYPE_EXTENDED && type != ACL_TYPE_ACCESS) return EINVAL;
-    const void *bytes;
-    size_t size;
-    if (mine_acl_bytes(acl, &bytes, &size)) return errno;
-    struct mine_file_security info = {.fields = MINE_SEC_ACL, .acl_size = (uint32_t)size};
-    return mine_host_arm64_file_security_write(path, &info, bytes, nofollow);
-}
-/* Darwin returns NULL with errno on failure for the _np getters. */
-acl_t acl_get_file(const char *path, acl_type_t type) {
-    acl_t result = NULL;
-    int error = readACL(path, type, 0, &result);
-    if (error) {
-        errno = error;
-        return NULL;
-    }
-    return result;
-}
-acl_t acl_get_link_np(const char *path, acl_type_t type) {
-    acl_t result = NULL;
-    int error = readACL(path, type, 1, &result);
-    if (error) {
-        errno = error;
-        return NULL;
-    }
-    return result;
-}
-int acl_set_file(const char *path, acl_type_t type, acl_t acl) {
-    int error = writeACL(path, type, acl, 0);
-    if (error) {
-        errno = error;
-        return -1;
-    }
-    return 0;
-}
-int acl_set_link_np(const char *path, acl_type_t type, acl_t acl) {
-    int error = writeACL(path, type, acl, 1);
-    if (error) {
-        errno = error;
-        return -1;
-    }
-    return 0;
-}
-int mine_file_security_read(const char *path, struct mine_file_security *out, void *acl,
-                            size_t capacity) {
-    return mine_host_arm64_file_security_read(path, out, acl, capacity, 1);
-}
-int mine_file_security_write(const char *path, const struct mine_file_security *value,
-                             const void *acl) {
-    return mine_host_arm64_file_security_write(path, value, acl, 1);
 }
 
 /* ---- text language --------------------------------------------------- */

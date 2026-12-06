@@ -77,6 +77,7 @@
 #import <Foundation/NSPropertyList.h>
 #import <Foundation/NSProxy.h>
 #import <Foundation/NSRunLoop.h>
+#import <Foundation/NSPort.h>
 #import <Foundation/NSRegularExpression.h>
 #import <Foundation/NSTextCheckingResult.h>
 #import <Foundation/NSNetServices.h>

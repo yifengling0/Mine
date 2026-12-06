@@ -61,6 +61,12 @@ struct Symbol {
     uint16_t desc;
     uint64_t value;
 };
+struct MachOImport {
+    std::string name;
+    int ordinal;
+    bool weak;
+    int64_t addend;
+};
 struct LoadCommand {
     uint32_t type, size;
     uint64_t offset;
@@ -94,6 +100,9 @@ struct MachO {
         return Bytes{storage}.sub(slice_offset - storage_offset, slice_size);
     }
     Bytes range_bytes(Range range) const;
+    std::vector<MachOImport> chained_imports() const;
+    std::vector<MachOImport> legacy_imports() const;
+    std::optional<uint64_t> import_stub(std::string_view symbol) const;
     void retain_fixup_bytes();
     std::string inspect() const;
     static std::string architecture(uint32_t cpu);

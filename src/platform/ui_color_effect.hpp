@@ -22,7 +22,13 @@ bool validColorProgram(const mine_color_program &p) {
 }
 std::string colorShader(const mine_color_program &p) {
     std::string text=R"(#version 330 core
+#ifdef UI_GLES
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+#else
 #extension GL_ARB_shading_language_packing : require
+#endif
 uniform sampler2D source,clipMask;
 uniform int hasClip;
 uniform vec3 position0,position1;
@@ -88,7 +94,7 @@ void main(){
     }
     text+="result="+variable(p.result)+" * (hasClip==0?1.0:texelFetch(clipMask,ivec2(gl_FragCoord.xy),0).r);\n}";
     if (text.find("=fma(")!=std::string::npos || text.find("half4(fma(")!=std::string::npos)
-        text.insert(text.find('\n')+1,"#extension GL_ARB_gpu_shader5 : require\n");
+        text.insert(text.find('\n')+1,"#ifndef UI_GLES\n#extension GL_ARB_gpu_shader5 : require\n#endif\n");
     return text;
 }
 }

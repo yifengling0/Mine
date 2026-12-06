@@ -58,6 +58,43 @@ int terminal(int fd,int action,mine_terminal_attributes *out) {
     const int operations[]={TCSANOW,TCSADRAIN,TCSAFLUSH};
     return tcsetattr(fd,operations[action&~16],&tty)<0 ? darwin_errno(errno):0;
 }
+int terminal_control(int fd, int operation, int argument)
+{
+    int result;
+    switch (operation) {
+    case MINE_TERMINAL_DRAIN:
+        result = ::tcdrain(fd);
+        break;
+    case MINE_TERMINAL_FLUSH: {
+        constexpr int queues[] = {TCIFLUSH, TCOFLUSH, TCIOFLUSH};
+        if (argument < 1 || argument > 3)
+            return darwin_errno(EINVAL);
+        result = ::tcflush(fd, queues[argument - 1]);
+        break;
+    }
+    case MINE_TERMINAL_FLOW: {
+        constexpr int actions[] = {TCOOFF, TCOON, TCIOFF, TCION};
+        if (argument < 1 || argument > 4)
+            return darwin_errno(EINVAL);
+        result = ::tcflow(fd, actions[argument - 1]);
+        break;
+    }
+    case MINE_TERMINAL_SEND_BREAK:
+        result = ::tcsendbreak(fd, argument);
+        break;
+    default:
+        return darwin_errno(EINVAL);
+    }
+    return result < 0 ? darwin_errno(errno) : 0;
 }
-uintptr_t terminal_symbol(const std::string &name) {return name=="_mine_host_terminal" ? reinterpret_cast<uintptr_t>(&terminal):0;}
+}
+
+uintptr_t terminal_symbol(const std::string &name)
+{
+    if (name == "_mine_host_terminal")
+        return reinterpret_cast<uintptr_t>(&terminal);
+    if (name == "_mine_host_terminal_control")
+        return reinterpret_cast<uintptr_t>(&terminal_control);
+    return 0;
+}
 }

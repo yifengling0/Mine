@@ -20,6 +20,11 @@ FOUNDATION_EXPORT NSString *const NSPrintJobSavingURL, *const NSPrintOperationEx
 - (instancetype)initWithDictionary:(NSDictionary *)attributes;
 - (NSMutableDictionary *)dictionary;
 @property(readonly) NSMutableDictionary *printSettings;
+- (void *)PMPrintSession;
+- (void *)PMPageFormat;
+- (void *)PMPrintSettings;
+- (void)updateFromPMPageFormat;
+- (void)updateFromPMPrintSettings;
 @property(copy) NSString *paperName;
 @property NSSize paperSize;
 @property NSPaperOrientation orientation;

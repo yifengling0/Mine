@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #import <AVFoundation/AVFoundation.h>
 #import "MineAVAssetReaderInternal.h"
-#import "MineMovieBox.h"
+#import "MineMovieTransform.h"
 #include <fcntl.h>
 #include <math.h>
 #include <stdlib.h>
@@ -47,11 +47,6 @@ static BOOL writeAt(int fd,NSData *data,uint64_t position) {
         offset+=(size_t)count;
     }
     return YES;
-}
-static CGAffineTransform decodeTransform(const uint8_t *matrix) {
-    return CGAffineTransformMake((int32_t)big32(matrix)/65536.0,(int32_t)big32(matrix+4)/65536.0,
-        (int32_t)big32(matrix+12)/65536.0,(int32_t)big32(matrix+16)/65536.0,
-        (int32_t)big32(matrix+24)/65536.0,(int32_t)big32(matrix+28)/65536.0);
 }
 static BOOL canEncodeTransform(CGAffineTransform value) {
     const double fields[]={value.a,value.b,value.c,value.d,value.tx,value.ty};
@@ -141,7 +136,7 @@ static NSString *trackType(uint32_t code) {
     _timescale=scale;
     _naturalTimeScale=(CMTimeScale)natural;
     _range=CMTimeRangeMake(kCMTimeZero,CMTimeMake((int64_t)duration,scale));
-    _transform=decodeTransform(p+40+offset);
+    _transform=movieAffineTransform(p+40+offset);
     _volume=(int16_t)((uint16_t)p[36+offset]<<8|p[37+offset])/256.0f;
     _enabled=(p[3]&1)!=0;
     _size=CGSizeMake(big32(p+76+offset)/65536.0,big32(p+80+offset)/65536.0);
@@ -379,7 +374,7 @@ static NSData *referencedAtom(const uint8_t *bytes,MovieAtom atom,NSData *absolu
     _duration=CMTimeMake((int64_t)duration,(int32_t)scale);
     _preferredRate=(int32_t)big32(p+20+offset)/65536.0f;
     _preferredVolume=(int16_t)((uint16_t)p[24+offset]<<8|p[25+offset])/256.0f;
-    _preferredTransform=decodeTransform(p+36+offset);
+    _preferredTransform=movieAffineTransform(p+36+offset);
     _canContainMovieFragments=child(bytes,movie,'mvex',&fragment);
     if (_containsMovieFragments && _source) {
         CMTime measured=_source.duration;

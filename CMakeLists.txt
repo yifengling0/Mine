@@ -5,6 +5,10 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES 
 endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(MINE_SYSVIPC_INPUTS tools/build_sysvipc.py src/runtime/sysvipc/darwin.c
+  sdk/include/sys/ipc.h sdk/include/sys/sem.h sdk/include/sys/shm.h
+  third_party/hsl-sysvipc/sysvipc.c third_party/recipes/hsl-sysvipc.json
+  third_party/patches/hsl-sysvipc-darwin.patch third_party/licenses/HSL-SysV-LGPL-2.1.txt)
 set(MINE_CURL_SOURCE "${CMAKE_SOURCE_DIR}/.cache/sources/curl-8.23.0" CACHE PATH "Locked curl source")
 set(MINE_MBEDTLS_SOURCE "${CMAKE_SOURCE_DIR}/.cache/sources/mbedtls-3.6.7" CACHE PATH "Locked Mbed TLS source")
 set(MINE_LCMS_SOURCE "${CMAKE_SOURCE_DIR}/.cache/sources/Little-CMS-7717fce0d85447ef3b2df0cca2e99207c15eeecd" CACHE PATH "Locked Little CMS core source")
@@ -20,6 +24,8 @@ file(GLOB_RECURSE CURL_GUEST_INPUTS CONFIGURE_DEPENDS
   "${MINE_CURL_SOURCE}/lib/*" "${MINE_CURL_SOURCE}/include/*"
   "${CMAKE_SOURCE_DIR}/src/runtime/curl/*")
 include(cmake/network.cmake)
+file(GLOB MINE_NATPMP_INPUTS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/third_party/libnatpmp/*")
+file(GLOB MINE_GLOB_INPUTS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/third_party/apple-glob/*")
 include(cmake/pdf.cmake)
 mine_configure_transport()
 find_package(Threads REQUIRED)
@@ -86,15 +92,15 @@ if(EXISTS "${MINE_ACTIVATION_XML}")
     DEPENDS "${MINE_ACTIVATION_XML}" VERBATIM)
 endif()
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
-add_library(mine_core STATIC src/loader/macho.cpp src/loader/loader.cpp src/loader/commpage.cpp src/loader/fixups.cpp
+add_library(mine_core STATIC src/loader/macho.cpp src/loader/image.cpp src/loader/loader.cpp src/loader/commpage.cpp src/loader/fixups.cpp src/loader/native_tls.cpp
   src/loader/code_signing.cpp src/frameworks/Security/CodeSignature.c
   src/arm64/cpu.cpp src/arm64/jit.cpp src/arm64/runtime.cpp src/arm64/opengl.cpp
-  src/bridge/capture.cpp src/bridge/ipc.cpp src/bridge/host.cpp src/bridge/login_items.cpp src/bridge/tlv.S src/bridge/lazy_bind.S src/bridge/unixthread_start.S src/bridge/thread_entry.c src/bridge/format.cpp
-  src/bridge/locale.cpp src/bridge/characters.cpp src/bridge/multibyte.cpp src/bridge/filesystem.cpp src/bridge/sockets.cpp src/bridge/network_interfaces.cpp src/bridge/network_state.cpp src/bridge/wifi.cpp src/bridge/ifaddrs.cpp src/bridge/kernel_identity.cpp src/bridge/glob.cpp
+  src/bridge/capture.cpp src/bridge/ipc.cpp src/bridge/host.cpp src/bridge/darwin_errno.cpp src/bridge/login_items.cpp src/bridge/tlv.S src/bridge/lazy_bind.S src/bridge/unixthread_start.S src/bridge/thread_entry.c src/bridge/format.cpp
+  src/bridge/locale.cpp src/bridge/characters.cpp src/bridge/multibyte.cpp src/bridge/filesystem.cpp src/bridge/file_abi.cpp src/bridge/sockets.cpp src/bridge/network_interfaces.cpp src/bridge/network_state.cpp src/bridge/wifi.cpp src/bridge/ifaddrs.cpp src/bridge/kernel_identity.cpp src/bridge/glob.cpp
   src/bridge/streams.cpp src/bridge/calendar.cpp src/bridge/catalog.cpp src/bridge/catalog_search.cpp src/bridge/allocation.cpp src/bridge/vm.cpp
-  src/bridge/process.cpp src/bridge/spawn.cpp src/bridge/task.cpp src/bridge/mach_statistics.cpp src/bridge/guest_target.cpp src/bridge/accounts.cpp src/bridge/diagnostics.cpp src/bridge/signals.cpp src/bridge/dispatch_backend.cpp src/bridge/dispatch_proc.cpp src/bridge/dispatch_resource.cpp
+  src/bridge/process.cpp src/bridge/process_snapshot.cpp src/bridge/resource_limits.cpp src/bridge/hardware.cpp src/bridge/spawn.cpp src/bridge/task.cpp src/bridge/mach_statistics.cpp src/bridge/guest_target.cpp src/bridge/accounts.cpp src/bridge/diagnostics.cpp src/bridge/signals.cpp src/bridge/dispatch_backend.cpp src/bridge/dispatch_proc.cpp src/bridge/dispatch_resource.cpp
   src/bridge/kqueue.cpp
-  src/system/sync.cpp src/system/threads.cpp src/platform/wayland.cpp src/platform/fonts.cpp src/platform/http.cpp src/platform/pdf_bridge.cpp src/platform/web_frame.cpp src/platform/sound.cpp src/platform/app_discovery.cpp src/platform/xar.cpp
+  src/system/sync.cpp src/system/threads.cpp src/system/thread_info.cpp src/platform/wayland.cpp src/platform/fonts.cpp src/platform/http.cpp src/platform/pdf_bridge.cpp src/platform/web_frame.cpp src/platform/sound.cpp src/platform/app_discovery.cpp src/platform/xar.cpp
   src/platform/distributed.cpp src/platform/netservice.cpp src/platform/displays.cpp src/platform/status_bridge.cpp src/platform/pasteboard.cpp src/platform/workspace.cpp src/platform/xml.cpp src/platform/iokit.cpp src/platform/power.cpp src/platform/opengl.cpp src/platform/hypervisor_kvm.cpp "${MINE_CLIP_HEADER}" "${MINE_CLIP_CODE}" "${MINE_OUTPUT_HEADER}" "${MINE_OUTPUT_CODE}" "${MINE_XDG_HEADER}" "${MINE_XDG_CODE}")
 target_include_directories(mine_core PUBLIC src/loader)
 target_include_directories(mine_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -317,8 +323,17 @@ add_custom_command(OUTPUT "${MINE_ICU_DATA}" "${MINE_ICU_DATA_RECORD}"
 
 file(GLOB MINE_VISION_DETECTOR_INPUT CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/.cache/downloads/efficientdet_lite0_detection.tflite")
 option(MINE_BUILD_SWIFT_FOUNDATION "Build the bounded source Swift Foundation framework slice" OFF)
+option(MINE_BUILD_SWIFT_DISPATCH "Build the licensed Darwin Swift Dispatch overlay over real ObjC dispatch" ${MINE_BUILD_SWIFT_FOUNDATION})
 option(MINE_BUILD_SWIFT_ARM64_RUNTIME "Build source Swift for the ARM64 translated runtime" ON)
 option(MINE_BUILD_SWIFT_ARM64_FOUNDATION "Build source Swift Foundation/CoreGraphics for the ARM64 translated runtime" ON)
+option(MINE_BUILD_SWIFT_ARM64_SDK "Build the optional ARM Swift Dispatch and Combine providers" ON)
+option(MINE_BUILD_SWIFTUI "Build the bounded source SwiftUI AppKit hosting profile" OFF)
+option(MINE_BUILD_SWIFT_COMBINE "Build the real source Combine dataflow candidate; original Apple ABI unproved" OFF)
+set(MINE_SWIFT_ARM64_HOSTING_DEFAULT OFF)
+if(MINE_BUILD_SWIFTUI AND MINE_BUILD_SWIFT_COMBINE)
+  set(MINE_SWIFT_ARM64_HOSTING_DEFAULT ON)
+endif()
+option(MINE_BUILD_SWIFT_ARM64_SWIFTUI "Build the tested source ARM SwiftUI AppKit hosting profile" ${MINE_SWIFT_ARM64_HOSTING_DEFAULT})
 set(MINE_ARM64_CLANG "" CACHE FILEPATH "Clang with an ARM64 Mach-O target for the translated runtime")
 if(NOT MINE_ARM64_CLANG)
   find_program(MINE_ARM64_HOST_CLANG NAMES clang)
@@ -371,25 +386,39 @@ if(MINE_ARM64_CLANG)
     set(MINE_ARM64_BUILD_MANIFEST "${CMAKE_BINARY_DIR}/arm64-objects/build-manifest.json")
     if(MINE_BUILD_SWIFT_FOUNDATION AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND MINE_BUILD_SWIFT_ARM64_FOUNDATION)
       set(MINE_ARM64_SWIFT_ARGS --stage-swift-frameworks)
+      if(MINE_BUILD_SWIFT_ARM64_SWIFTUI)
+        list(APPEND MINE_ARM64_SWIFT_ARGS --stage-coredata)
+      endif()
+    endif()
+    set(MINE_ARM64_SWIFT_NETWORK OFF)
+    if(MINE_ARM64_SWIFT_ARGS AND MINE_BUILD_SWIFT_DISPATCH AND MINE_BUILD_SWIFT_ARM64_SDK)
+      set(MINE_ARM64_SWIFT_NETWORK ON)
+      list(APPEND MINE_ARM64_SWIFT_ARGS --swift-network)
     endif()
     set(arm_framework_globs)
     foreach(image IN LISTS arm_framework_images)
       get_filename_component(name "${image}" NAME)
-      if(MINE_ARM64_SWIFT_ARGS AND name MATCHES "^(Foundation|CoreGraphics)$")
+      if(MINE_ARM64_SWIFT_ARGS AND (name MATCHES "^(Foundation|CoreGraphics|AppKit)$" OR
+          (MINE_BUILD_SWIFT_ARM64_SWIFTUI AND name STREQUAL "CoreData")))
         set(output "${CMAKE_BINARY_DIR}/arm64-objects/guest-bootstrap${image}")
         list(APPEND MINE_ARM64_SWIFT_BOOTSTRAP "${output}")
       else()
         set(output "${MINE_ARM64_RUNTIME}${image}")
       endif()
-      list(APPEND MINE_ARM64_FRAMEWORK_OUTPUTS "${output}")
+      if(NOT (MINE_ARM64_SWIFT_NETWORK AND name STREQUAL "Network"))
+        list(APPEND MINE_ARM64_FRAMEWORK_OUTPUTS "${output}")
+      endif()
       list(APPEND arm_framework_globs "${CMAKE_SOURCE_DIR}/src/frameworks/${name}/*")
     endforeach()
     file(GLOB_RECURSE MINE_ARM64_FRAMEWORK_INPUTS CONFIGURE_DEPENDS ${arm_framework_globs}
       src/text/*.hpp experimental/metal/include/*.h third_party/unicode-graphemes/*)
+    set(MINE_ARM64_VECLIB "${MINE_ARM64_RUNTIME}/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A")
     set(MINE_ARM64_RUNTIME_OUTPUTS "${MINE_ARM64_LIBSYSTEM}" "${MINE_ARM64_COREFOUNDATION}"
+      "${MINE_ARM64_VECLIB}/libBLAS.dylib" "${MINE_ARM64_VECLIB}/libLAPACK.dylib"
       "${MINE_ARM64_BLOCKS}" "${MINE_ARM64_UNWIND}" "${MINE_ARM64_CXXABI}" "${MINE_ARM64_ICONV}"
       "${MINE_ARM64_OBJC}" "${MINE_ARM64_OBJC_TRAMPOLINES}" "${MINE_ARM64_CXX}" "${MINE_ARM64_DISPATCH}"
       "${MINE_ARM64_RUNTIME}/usr/lib/system/libxpc.dylib"
+      "${MINE_ARM64_RUNTIME}/usr/lib/libmine_sysvipc.dylib"
       "${MINE_ARM64_RUNTIME}/usr/lib/system/libsystem_trace.dylib"
       "${MINE_ARM64_RUNTIME}/usr/lib/libbsm.0.dylib"
       "${MINE_ARM64_RUNTIME}/usr/lib/libpmenergy.dylib"
@@ -402,6 +431,9 @@ if(MINE_ARM64_CLANG)
       "${MINE_ARM64_RUNTIME}/usr/bin/hdiutil" "${MINE_ARM64_RUNTIME}/usr/sbin/ioreg"
       "${MINE_ARM64_RUNTIME}/usr/bin/sw_vers"
       "${MINE_ARM64_BUILD_MANIFEST}" ${MINE_ARM64_FRAMEWORK_OUTPUTS})
+    if(NOT MINE_ARM64_SWIFT_NETWORK)
+      list(APPEND MINE_ARM64_RUNTIME_OUTPUTS "${MINE_ARM64_RUNTIME}/usr/lib/libnetwork.dylib")
+    endif()
     list(REMOVE_DUPLICATES MINE_ARM64_RUNTIME_OUTPUTS)
     add_custom_command(OUTPUT ${MINE_ARM64_RUNTIME_OUTPUTS}
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_arm64_runtime.py"
@@ -418,6 +450,8 @@ if(MINE_ARM64_CLANG)
         --icu-source "${MINE_PREPARED_ICU_SOURCE}" --icu-data "${MINE_ICU_DATA}"
         --libxml2-source "${MINE_LIBXML2_SOURCE}" --expat-source "${MINE_EXPAT_SOURCE}" ${MINE_ARM64_SWIFT_ARGS}
       DEPENDS tools/build_arm64_runtime.py tools/build_arm64_frameworks.py tools/build_frameworks.py
+        tools/build_guest_veclib.py
+        src/runtime/objc/block_callbacks_arm64.S third_party/patches/objc4-arm64-static-block-callbacks.patch
         tools/build_guest.py tools/guest_versions.py tools/prepare_objc.py tools/prepare_dispatch.py
         tools/prepare_vision_detector.py third_party/recipes/vision-efficientdet.json
         third_party/licenses/YAMNet-Apache-2.0.txt ${MINE_VISION_DETECTOR_INPUT}
@@ -429,33 +463,38 @@ if(MINE_ARM64_CLANG)
         src/runtime/tools/security.m
         src/runtime/tools/hdiutil.m src/runtime/tools/ioreg.m src/runtime/tools/sw_vers.c
         src/runtime/bsm/AuditToken.c src/runtime/pmenergy/MachTime.c src/runtime/pmsample/ProcessSample.c
-        src/runtime/math/darwin_fenv_arm64.c src/runtime/math/darwin_exp10.c
+        src/runtime/math/darwin_fenv_arm64.c src/runtime/math/darwin_exp10.c src/runtime/math/darwin_long_double.c
         third_party/recipes/openlibm.json ${MATH_INPUTS} third_party/recipes/bzip2.json ${BZIP2_INPUTS} third_party/recipes/zlib.json ${ZLIB_INPUTS} third_party/recipes/lzfse.json ${LZFSE_INPUTS}
         "${MINE_ICU_DATA}" "${MINE_ICU_DATA_RECORD}"
         tools/prepare_libxml2.py third_party/recipes/libxml2-guest.json third_party/licenses/libxml2.txt
         "${MINE_LIBXML2_SOURCE}/Copyright" ${LIBXML2_HEADERS} ${LIBXML2_SOURCES}
         third_party/recipes/expat.json third_party/licenses/Expat.txt "${MINE_EXPAT_SOURCE}/COPYING" ${EXPAT_INPUTS}
         third_party/recipes/sqlite.json ${SQLITE_INPUTS}
-        src/arm64/guest_libsystem.c src/arm64/guest_accounts.c src/arm64/guest_entry.S
+        src/arm64/guest_libsystem.c src/arm64/guest_accounts.c src/system/group_enum.c src/arm64/guest_entry.S
         src/blocks/atexit_blocks.c
-        src/arm64/guest_jump.S src/system/setjmp.c
+        src/arm64/guest_jump.S src/arm64/guest_context.c src/arm64/guest_context.S src/system/setjmp.c
         src/arm64/guest_calendar.c src/system/calendar_text.inc src/arm64/guest_directory.c
         src/arm64/guest_filesystem.c src/system/realpath_extended.c src/system/removefile.c src/system/thermal.c
         src/arm64/guest_xml.c src/system/xml.c
-        src/arm64/guest_corefoundation.c src/frameworks/CoreFoundation/CFEpoch.c src/arm64/guest_iconv.c
-        src/arm64/guest_pthread.c src/arm64/guest_stdio.cpp src/arm64/guest_mach.c src/arm64/guest_malloc.c
+        src/arm64/guest_corefoundation.c src/frameworks/CoreFoundation/CFEpoch.c src/runtime/iconv/iconv.c
+        src/arm64/guest_pthread.c src/arm64/guest_stdio.cpp src/arm64/guest_sort.cpp src/arm64/guest_mach.c src/arm64/guest_malloc.c
+        src/system/purgeable_malloc.c
         src/system/mach_error.inc src/system/mach_message.inc src/system/kqueue.c src/system/mig.c src/system/ndr.c
         sdk/include/mach/message.h
         src/system/host_exception.c src/system/scandir.c src/system/syscall.c
-        src/system/allocation_log.h src/system/allocation_log.inc
-        src/arm64/guest_sockets.c src/system/ifaddrs.c
+        src/system/allocation_log.h src/system/allocation_log.inc src/system/allocation_zone_snapshot.inc
+        src/arm64/guest_sockets.c src/system/ifaddrs.c src/system/host_errors.c
         src/arm64/guest_locale.c src/arm64/guest_schedule.c src/arm64/guest_platform.c
-        src/system/wide_ctype.inc
+        src/system/wide_ctype.inc src/system/wide_lines.c src/system/wide_printf.c
         src/arm64/guest_sysctl.c src/system/sysctl.c src/system/guest_identity.c
-        src/system/fortify.c src/system/stdlib_numeric.c src/system/random48.c src/system/dirname.c
+        src/system/fortify.c src/system/fmtcheck.c src/system/stdlib_numeric.c src/system/random48.c src/system/dirname.c
+        "${MINE_APPLE_LIBC_SOURCE}/gen/FreeBSD/fmtcheck.c"
         src/system/runes.c src/system/locale_queries.c src/system/mach_semaphore.c src/system/thread_switch.c
-        src/runtime/compression/compression.c src/runtime/xar/xar.c
-        src/arm64/guest_lines.c src/arm64/guest_workspace.c
+        src/system/mach_thread_control.c
+        src/runtime/compression/compression.c src/runtime/xar/xar.c ${MINE_SYSVIPC_INPUTS}
+        src/arm64/guest_lines.c src/arm64/guest_workspace.c src/system/exec_list.c
+        src/system/fgetln.c src/system/stream_line_buffer.h
+        src/system/mounts.c src/system/dnssd.c src/system/dnssd_nat.c ${MINE_NATPMP_INPUTS}
         src/arm64/guest_arch.c src/arm64/guest_mach_bootstrap.c
         ${arm_manifest_tools} ${MINE_ARM64_FRAMEWORK_INPUTS} tools/build_graphemes.py tools/build_suffixes.py
         third_party/recipes/unicode-graphemes.json third_party/recipes/public-suffix-list.json
@@ -471,20 +510,25 @@ if(MINE_ARM64_CLANG)
       sdk/include/xpc/xpc.h sdk/include/mine/xpc_transport.h
       sdk/include/mine/workspace_abi.h sdk/include/mine/task_abi.h
       sdk/include/mine/netservice_abi.h sdk/include/mine/file_acl.h
-      sdk/include/mine/file_security.h sdk/include/mine/distributed_abi.h
+      sdk/include/mine/file_security.h sdk/include/mine/acl_wire.h sdk/include/sys/acl.h
+      sdk/include/mine/distributed_abi.h src/system/acl.c src/system/file_security.c
       sdk/include/mine/network_state_abi.h sdk/include/mine/http_abi.h
         sdk/include/locale.h sdk/include/xlocale.h sdk/include/mine/thread_abi.h
         src/system/aligned_alloc.c src/system/arc4random.c src/system/clocks.c
+        src/system/random.c src/system/uuid.c sdk/include/uuid/uuid.h src/system/membership.c sdk/include/membership.h
         src/system/diagnostics.c src/system/error_strings.c src/system/err.c src/system/mach_time.c src/system/osatomic.c
-        src/system/dispatch_backend.c src/system/dispatch_support.c src/system/fcntl.c
+        src/system/dispatch_backend.c src/system/dispatch_support.c src/system/fcntl.c src/system/terminal.c
         src/system/markdown.c
-        src/system/file_attributes.c src/system/searchfs.c sdk/include/sys/attr.h sdk/include/sys/fsgetpath.h sdk/include/sys/mount.h
+        src/system/file_attributes.c src/system/file_flags.c src/system/file_times.c src/system/file_transfer.c src/system/fts.c src/system/posix_memory.c src/system/process_services.c src/system/searchfs.c src/system/xattr.c
+        sdk/include/sys/attr.h sdk/include/sys/fsgetpath.h
+        sdk/include/sys/mount.h sdk/include/utime.h
         src/system/raise.c src/system/semaphore.c src/system/signals.c
         sdk/include/mine/dispatch_linux.h sdk/include/signal.h sdk/include/semaphore.h
         sdk/include/sys/socket.h sdk/include/sys/time.h
         src/system/pthread_sync.c src/system/pthread_attr.c src/system/pthread_attr.h src/system/unfair_lock.c
+        src/system/glob.c ${MINE_GLOB_INPUTS}
         src/runtime/objc/include/System/pthread_machdep.h
-        src/system/strings.c src/system/dyld.c src/system/backtrace.c
+        src/system/strings.c src/system/dyld.c src/system/backtrace.c src/system/word_compat.c src/system/legacy_services.c src/system/ethernet.c
         sdk/include/string.h sdk/include/strings.h sdk/include/wchar.h sdk/include/sys/_types/_mbstate_t.h
         sdk/include/execinfo.h
         sdk/include/mach-o/dyld_priv.h sdk/include/mach-o/getsect.h sdk/include/mine/unwind_abi.h
@@ -507,8 +551,16 @@ if(MINE_ARM64_CLANG)
         third_party/recipes/libcxx-headers.json third_party/recipes/compiler-rt-c-personality.json
         third_party/recipes/libcxx.json src/runtime/cxx/type_descriptor.cpp src/runtime/cxx/wstring.cpp
         "${MINE_APPLE_LIBC_SOURCE}/gen/errlst.c"
+        "${MINE_APPLE_LIBC_SOURCE}/gen/nftw.c" sdk/include/ftw.h
+        "${MINE_APPLE_LIBC_SOURCE}/gen/FreeBSD/readpassphrase.c" sdk/include/readpassphrase.h
         "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/getopt.c"
         "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/getopt_long.c"
+        "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/random.c"
+        "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/strhash.c" "${MINE_APPLE_LIBC_SOURCE}/include/strhash.h"
+        "${MINE_APPLE_LIBC_SOURCE}/net/FreeBSD/inet_net_ntop.c"
+        "${MINE_APPLE_LIBC_SOURCE}/net/FreeBSD/inet_net_pton.c"
+        "${MINE_APPLE_LIBC_SOURCE}/fbsdcompat/port_before.h" "${MINE_APPLE_LIBC_SOURCE}/fbsdcompat/port_after.h"
+        src/runtime/bsd/arpa/nameser.h
         third_party/recipes/apple-libc-errors.json src/runtime/bsd/bsd_compat.h
         "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/tsearch.c" "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/tfind.c"
         "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/tdelete.c" "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/twalk.c"
@@ -534,7 +586,34 @@ if(MINE_ARM64_CLANG)
         "${MINE_BLOCKS_SOURCE}/src/BlocksRuntime/data.c" "${MINE_BLOCKS_SOURCE}/src/BlocksRuntime/Block.h"
         "${MINE_BLOCKS_SOURCE}/src/BlocksRuntime/Block_private.h"
         "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}" VERBATIM)
-    add_custom_target(mine_arm64_runtime ALL DEPENDS ${MINE_ARM64_RUNTIME_OUTPUTS})
+    set(MINE_ARM64_NCURSES "${MINE_ARM64_RUNTIME}/usr/lib/libncurses.5.4.dylib"
+      "${MINE_ARM64_RUNTIME}/usr/lib/libpanel.5.4.dylib")
+    add_custom_command(OUTPUT ${MINE_ARM64_NCURSES}
+      BYPRODUCTS "${MINE_ARM64_RUNTIME}/usr/lib/libncurses.5.dylib"
+        "${MINE_ARM64_RUNTIME}/usr/lib/libncurses.dylib" "${MINE_ARM64_RUNTIME}/usr/lib/libcurses.dylib"
+        "${MINE_ARM64_RUNTIME}/usr/lib/libtermcap.dylib" "${MINE_ARM64_RUNTIME}/usr/lib/libpanel.dylib"
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_guest_ncurses.py"
+        --root "${CMAKE_SOURCE_DIR}" --build "${CMAKE_BINARY_DIR}/ncurses-guest-arm64"
+        --runtime "${MINE_ARM64_RUNTIME}" --clang "${MINE_ARM64_CLANG}"
+        --linker "${MINE_GUEST_LD}" --archiver "${MINE_GUEST_AR}"
+      DEPENDS "${MINE_ARM64_LIBSYSTEM}" tools/build_guest_ncurses.py tools/fetch_sources.py
+        third_party/sources.lock.json third_party/recipes/apple-ncurses.json
+      VERBATIM)
+    set(MINE_ARM64_LIBEDIT "${MINE_ARM64_RUNTIME}/usr/lib/libedit.3.dylib")
+    add_custom_command(OUTPUT "${MINE_ARM64_LIBEDIT}"
+      BYPRODUCTS "${MINE_ARM64_RUNTIME}/usr/lib/libedit.dylib"
+        "${MINE_ARM64_RUNTIME}/usr/lib/libedit.2.dylib" "${MINE_ARM64_RUNTIME}/usr/lib/libedit.3.0.dylib"
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_guest_libedit.py"
+        --root "${CMAKE_SOURCE_DIR}" --build "${CMAKE_BINARY_DIR}/libedit-guest-arm64"
+        --runtime "${MINE_ARM64_RUNTIME}" --curses-include "${CMAKE_BINARY_DIR}/ncurses-guest-arm64/include"
+        --clang "${MINE_ARM64_CLANG}" --linker "${MINE_GUEST_LD}"
+      DEPENDS ${MINE_ARM64_NCURSES} tools/build_guest_libedit.py tools/fetch_sources.py tools/guest_versions.py
+        third_party/sources.lock.json third_party/recipes/apple-libedit.json third_party/libedit/exports.list
+      VERBATIM)
+    include(cmake/guest_lzma.cmake)
+    mine_guest_lzma(arm64 "${MINE_ARM64_RUNTIME}" "${MINE_ARM64_CLANG}" "${MINE_ARM64_LIBSYSTEM}")
+    add_custom_target(mine_arm64_runtime ALL DEPENDS ${MINE_ARM64_RUNTIME_OUTPUTS}
+      ${MINE_ARM64_NCURSES} "${MINE_ARM64_LIBEDIT}" "${MINE_GUEST_LZMA}")
     add_dependencies(mine mine_arm64_runtime)
   endif()
 endif()
@@ -562,7 +641,8 @@ if(NOT EXISTS "${MINE_LIBUNWIND_SOURCE}/src/libunwind.cpp" OR
 endif()
 if(NOT EXISTS "${MINE_COMPILER_RT_SOURCE}/lib/builtins/divti3.c" OR
    NOT EXISTS "${MINE_LIBC_COMMON_SOURCE}/src/__support/FPUtil/FPBits.h" OR
-   NOT EXISTS "${MINE_APPLE_LIBC_SOURCE}/gen/errlst.c")
+   NOT EXISTS "${MINE_APPLE_LIBC_SOURCE}/gen/errlst.c" OR
+   NOT EXISTS "${MINE_APPLE_LIBC_SOURCE}/gen/nftw.c")
   message(FATAL_ERROR "Fetch the locked llvm and apple-libc source components first")
 endif()
 file(GLOB_RECURSE UNWIND_INPUTS CONFIGURE_DEPENDS "${MINE_LIBUNWIND_SOURCE}/src/*" "${MINE_LIBUNWIND_SOURCE}/include/*")
@@ -594,6 +674,7 @@ if(MINE_BUILD_SWIFT_FOUNDATION)
   set(MINE_GUEST_SWIFT_BOOTSTRAP
     "${CMAKE_BINARY_DIR}/guest-bootstrap/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation"
     "${CMAKE_BINARY_DIR}/guest-bootstrap/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics"
+    "${CMAKE_BINARY_DIR}/guest-bootstrap/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"
     "${CMAKE_BINARY_DIR}/guest-bootstrap/System/Library/Frameworks/CoreData.framework/Versions/A/CoreData"
     "${CMAKE_BINARY_DIR}/guest-bootstrap/System/Library/Frameworks/CloudKit.framework/Versions/A/CloudKit")
   if(MINE_BUILD_SWIFTUI OR MINE_BUILD_SWIFT_CONCURRENCY)
@@ -602,8 +683,16 @@ if(MINE_BUILD_SWIFT_FOUNDATION)
       "${CMAKE_BINARY_DIR}/guest-bootstrap/System/Library/Frameworks/CoreML.framework/Versions/A/CoreML")
   endif()
 endif()
+if(MINE_BUILD_SWIFT_DISPATCH)
+  list(APPEND MINE_GUEST_SWIFT_ARGS --swift-network)
+else()
+  list(APPEND MINE_GUEST_SWIFT_BOOTSTRAP
+    "${CMAKE_BINARY_DIR}/runtime/usr/lib/libnetwork.dylib"
+    "${CMAKE_BINARY_DIR}/runtime/System/Library/Frameworks/Network.framework/Versions/A/Network")
+endif()
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/guest.stamp"
   BYPRODUCTS ${MINE_GUEST_SWIFT_BOOTSTRAP} "${CMAKE_BINARY_DIR}/runtime/usr/lib/libresolv.dylib"
+    "${CMAKE_BINARY_DIR}/runtime/usr/lib/libmine_sysvipc.dylib"
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_guest.py"
     --build "${CMAKE_BINARY_DIR}" --clang "${MINE_GUEST_CLANG}" --linker "${MINE_GUEST_LD}"
     --archiver "${MINE_GUEST_AR}"
@@ -632,8 +721,11 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/guest.stamp"
   # build_guest.py writes guest.stamp itself, backdated to the build start, so a
   # source edited while the build ran stays newer than the stamp. Touching it
   # here would undo that and let a concurrent edit be skipped on the next run.
-  DEPENDS third_party/stb-image/stb_image.h third_party/stb-image/stb_image_write.h third_party/recipes/stb-image.json third_party/recipes/stb-image-write.json src/runtime/xar/xar.c src/runtime/iconv/iconv.c src/runtime/iconv/iconv.c src/libraries/resolver/resolver.c src/frameworks/CoreFoundation/exports.list src/frameworks/CoreServices/exports.list src/frameworks/DiskArbitration/exports.list src/frameworks/ImageIO/exports.list src/system/pthread_attr.h ${GUEST_INPUTS} ${UNWIND_INPUTS} ${CXX_INPUTS} ${C_SUPPORT_INPUTS} ${BLOCKS_INPUTS} ${DISPATCH_INPUTS} ${OBJC_INPUTS} ${MATH_INPUTS} ${ICU_INPUTS}
-    "${MINE_APPLE_LIBC_SOURCE}/gen/errlst.c"
+  DEPENDS third_party/stb-image/stb_image.h third_party/stb-image/stb_image_write.h third_party/recipes/stb-image.json third_party/recipes/stb-image-write.json src/runtime/xar/xar.c src/runtime/iconv/iconv.c src/runtime/iconv/iconv.c src/libraries/resolver/resolver.c src/frameworks/CoreFoundation/exports.list src/frameworks/CoreServices/exports.list src/frameworks/DiskArbitration/exports.list src/frameworks/ImageIO/exports.list src/system/pthread_attr.h ${GUEST_INPUTS} ${UNWIND_INPUTS} ${CXX_INPUTS} ${C_SUPPORT_INPUTS} ${BLOCKS_INPUTS} ${DISPATCH_INPUTS} ${OBJC_INPUTS} ${MATH_INPUTS} ${ICU_INPUTS} ${MINE_NATPMP_INPUTS}
+    ${MINE_GLOB_INPUTS}
+    "${MINE_APPLE_LIBC_SOURCE}/gen/errlst.c" ${MINE_SYSVIPC_INPUTS}
+    "${MINE_APPLE_LIBC_SOURCE}/gen/nftw.c" sdk/include/ftw.h
+    "${MINE_APPLE_LIBC_SOURCE}/gen/FreeBSD/readpassphrase.c" sdk/include/readpassphrase.h
     "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/getopt.c"
     "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/getopt_long.c"
     src/runtime/bsd/libc_private.h tools/build_guest.py tools/guest_versions.py tools/build_frameworks.py tools/build_graphemes.py
@@ -644,9 +736,13 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/guest.stamp"
     src/blocks/nsblock.mm src/blocks/atexit_blocks.c
     src/support/crash_annotations.c
     src/runtime/math/darwin_fenv.c
-    src/runtime/math/darwin_exp10.c src/runtime/math/darwin_vector.c
+    src/runtime/math/darwin_exp10.c src/runtime/math/darwin_vector.c src/runtime/math/darwin_long_double.c
     src/runtime/bsd/bsd_compat.h src/runtime/bsd/namespace.h src/runtime/bsd/un-namespace.h
     "${MINE_APPLE_LIBC_SOURCE}/gen/FreeBSD/fmtcheck.c" "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/random.c"
+    "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/strhash.c" "${MINE_APPLE_LIBC_SOURCE}/include/strhash.h"
+    "${MINE_APPLE_LIBC_SOURCE}/net/FreeBSD/inet_net_ntop.c" "${MINE_APPLE_LIBC_SOURCE}/net/FreeBSD/inet_net_pton.c"
+    "${MINE_APPLE_LIBC_SOURCE}/fbsdcompat/port_before.h" "${MINE_APPLE_LIBC_SOURCE}/fbsdcompat/port_after.h"
+    src/runtime/bsd/arpa/nameser.h
     ${MINE_SOUNDANALYSIS_INPUTS} tools/prepare_sound_classifier.py
     src/frameworks/SoundAnalysis/backend/worker.py src/frameworks/SoundAnalysis/backend/resample.cpp
     third_party/recipes/soundanalysis-yamnet.json
@@ -675,18 +771,47 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/guest.stamp"
     third_party/recipes/libcxx.json third_party/recipes/libc-common-utilities.json
     third_party/recipes/apple-libc-errors.json third_party/recipes/blocks.json third_party/recipes/objc-trampolines.json
     "${MINE_GUEST_CLANG}" "${MINE_GUEST_LD}" "${MINE_GUEST_AR}" VERBATIM)
-add_custom_target(mine_guest ALL DEPENDS "${CMAKE_BINARY_DIR}/guest.stamp")
+include(cmake/guest_lzma.cmake)
+mine_guest_lzma(x86_64 "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}" "${CMAKE_BINARY_DIR}/guest.stamp")
+add_custom_target(mine_guest ALL DEPENDS "${CMAKE_BINARY_DIR}/guest.stamp" "${MINE_GUEST_LZMA}")
 add_dependencies(mine_guest mine-apfs-fuse)
 add_dependencies(mine_guest mine_video_codec mine-exec-normalize)
 include(cmake/swift_runtime.cmake)
 include(CTest)
 if(BUILD_TESTING)
+  function(mine_add_dnssd_nat_test arch)
+    add_test(NAME dnssd_nat_${arch} COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_SOURCE_DIR}/tests/integration/dnssd_nat.py" --mine "$<TARGET_FILE:mine>"
+      --build "${CMAKE_BINARY_DIR}" --linker "${MINE_GUEST_LD}" --arch ${arch})
+    set_tests_properties(dnssd_nat_${arch} PROPERTIES RESOURCE_LOCK mine_natpmp_port TIMEOUT 25)
+  endfunction()
+  mine_add_dnssd_nat_test(x86_64)
+  if(TARGET mine_arm64_runtime)
+    mine_add_dnssd_nat_test(arm64)
+  endif()
+  if(TARGET mine_swift_coretransferable AND TARGET mine_swift_arm64_coretransferable)
+    find_program(MINE_SWIFT_PROBE_OBJCOPY NAMES llvm-objcopy)
+    if(MINE_SWIFT_PROBE_OBJCOPY)
+      add_test(NAME swift_coretransferable COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/tests/integration/swift_coretransferable.py"
+        --mine "$<TARGET_FILE:mine>" --build "${CMAKE_BINARY_DIR}"
+        --linker "${MINE_GUEST_LD}" --objcopy "${MINE_SWIFT_PROBE_OBJCOPY}")
+      set_tests_properties(swift_coretransferable PROPERTIES TIMEOUT 75)
+    endif()
+  endif()
   if(TARGET mine_swift_observation AND TARGET mine_swift_stringprocessing
-      AND TARGET mine_swift_arm64_observation AND TARGET mine_swift_arm64_stringprocessing)
+      AND TARGET mine_swift_arm64_observation AND TARGET mine_swift_arm64_stringprocessing
+      AND TARGET mine_swift_foundation AND TARGET mine_swift_arm64_foundation)
     add_test(NAME swift_language_overlays COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_SOURCE_DIR}/tests/integration/swift_language_overlays.py"
       --mine "$<TARGET_FILE:mine>" --build "${CMAKE_BINARY_DIR}" --linker "${MINE_GUEST_LD}")
     set_tests_properties(swift_language_overlays PROPERTIES TIMEOUT 75)
+  endif()
+  if(TARGET mine_swiftui AND TARGET mine_swift_arm64_swiftui)
+    add_test(NAME swift_labeled_content COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_SOURCE_DIR}/tests/integration/swift_labeled_content.py"
+      --mine "$<TARGET_FILE:mine>" --build "${CMAKE_BINARY_DIR}" --linker "${MINE_GUEST_LD}")
+    set_tests_properties(swift_labeled_content PROPERTIES TIMEOUT 75)
   endif()
   if(TARGET mine_swift_avfoundation AND TARGET mine_swift_applearchive
       AND TARGET mine_swift_os AND TARGET mine_swift_oslog
@@ -702,6 +827,12 @@ if(BUILD_TESTING)
   target_link_libraries(mine-guest-ranges-test PRIVATE mine_core)
   set_target_properties(mine-guest-ranges-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME guest_ranges COMMAND mine-guest-ranges-test)
+
+  add_executable(mine-ohos-task-transport-test tests/loader/ohos_task_transport.cpp
+    harmony/entry/src/main/cpp/session_bus.cpp)
+  target_compile_features(mine-ohos-task-transport-test PRIVATE cxx_std_20)
+  target_include_directories(mine-ohos-task-transport-test PRIVATE harmony/entry/src/main/cpp)
+  add_test(NAME ohos_task_transport COMMAND mine-ohos-task-transport-test)
   set_tests_properties(guest_ranges PROPERTIES TIMEOUT 30)
   add_executable(mine-arm64-narrow-test tests/loader/arm64_narrow.cpp)
   target_link_libraries(mine-arm64-narrow-test PRIVATE mine_core)
@@ -714,6 +845,14 @@ if(BUILD_TESTING)
   add_test(NAME arm64_edges COMMAND mine-arm64-edges-test)
   set_tests_properties(arm64_edges PROPERTIES TIMEOUT 15)
   if(MINE_ARM64_RUNTIME)
+    add_test(NAME arm64_vm_span COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_arm64_vm_span.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}" "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
+    set_tests_properties(arm64_vm_span PROPERTIES TIMEOUT 45)
+    add_test(NAME arm64_terminal_controls COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_terminal_controls.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}" "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
+    set_tests_properties(arm64_terminal_controls PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
     add_test(NAME arm64e_pointer_auth COMMAND "${Python3_EXECUTABLE}" -B
       "${CMAKE_SOURCE_DIR}/tests/loader/check_arm64e_pointer_auth.py"
       "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
@@ -748,6 +887,15 @@ if(BUILD_TESTING)
   set_target_properties(mine-ui-gpu-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   add_test(NAME ui_gpu_native COMMAND mine-ui-gpu-test)
   set_tests_properties(ui_gpu_native PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+  pkg_check_modules(MINE_TEST_GLES QUIET IMPORTED_TARGET glesv2)
+  if(MINE_TEST_GLES_FOUND)
+    add_executable(mine-ui-gpu-gles-test tests/loader/ui_gpu.cpp src/platform/ui_gpu.cpp)
+    target_compile_definitions(mine-ui-gpu-gles-test PRIVATE MINE_UI_GLES)
+    target_link_libraries(mine-ui-gpu-gles-test PRIVATE PkgConfig::MINE_EGL PkgConfig::MINE_TEST_GLES Threads::Threads)
+    set_target_properties(mine-ui-gpu-gles-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME ui_gpu_gles COMMAND mine-ui-gpu-gles-test)
+    set_tests_properties(ui_gpu_gles PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+  endif()
   add_executable(mine-ui-gpu-bridge-test tests/loader/ui_gpu_bridge.cpp)
   target_link_libraries(mine-ui-gpu-bridge-test PRIVATE mine_core PkgConfig::MINE_EGL)
   set_target_properties(mine-ui-gpu-bridge-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -1088,6 +1236,11 @@ if(BUILD_TESTING)
       "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
       "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
     set_tests_properties(mach_ool_memory PROPERTIES TIMEOUT 65)
+    add_test(NAME sysvipc_roundtrip COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_sysvipc.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
+      "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
+    set_tests_properties(sysvipc_roundtrip PROPERTIES TIMEOUT 40)
     add_test(NAME mach_bootstrap_rights COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_SOURCE_DIR}/tests/loader/check_mach_bootstrap_rights.py"
       "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
@@ -1118,6 +1271,26 @@ if(BUILD_TESTING)
       "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
       "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
     set_tests_properties(javascriptcore_values PROPERTIES TIMEOUT 60)
+    add_test(NAME vt_frame_silo COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_vt_frame_silo.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
+      "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}" "${CMAKE_BINARY_DIR}/probes/vt_frame_silo")
+    set_tests_properties(vt_frame_silo PROPERTIES TIMEOUT 60)
+    add_test(NAME text_content_layout COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_text_content_layout.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
+      "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}" "${CMAKE_BINARY_DIR}/probes/text_content_layout")
+    set_tests_properties(text_content_layout PROPERTIES TIMEOUT 60)
+    add_test(NAME cf_proxy_pac COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_cf_proxy_pac.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}" "${MINE_GUEST_CLANG}"
+      "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
+    set_tests_properties(cf_proxy_pac PROPERTIES TIMEOUT 40)
+    add_test(NAME xar_write COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_SOURCE_DIR}/tests/loader/check_xar_write.py"
+      "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}" "${MINE_GUEST_CLANG}"
+      "${MINE_ARM64_CLANG}" "${MINE_GUEST_LD}")
+    set_tests_properties(xar_write PROPERTIES TIMEOUT 45)
     add_test(NAME coreimage_color_cube COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_SOURCE_DIR}/tests/loader/check_coreimage_color_cube.py"
       "$<TARGET_FILE:mine>" "${CMAKE_BINARY_DIR}/runtime" "${MINE_GUEST_CLANG}"
@@ -1348,6 +1521,7 @@ install(DIRECTORY "${MINE_CURL_SOURCE}/" DESTINATION share/mine/upstream/curl)
 install(DIRECTORY "${MINE_MBEDTLS_SOURCE}/" DESTINATION share/mine/upstream/mbedtls)
 install(DIRECTORY third_party/public-suffix/ DESTINATION share/mine/upstream/public-suffix)
 install(FILES third_party/licenses/curl.txt third_party/licenses/MbedTLS.txt third_party/licenses/PublicSuffix.txt DESTINATION share/licenses/mine)
+install(FILES third_party/libnatpmp/LICENSE DESTINATION share/licenses/mine RENAME libnatpmp.txt)
 install(FILES cmake/network.cmake tools/build_suffixes.py third_party/recipes/curl.json third_party/recipes/mbedtls.json third_party/recipes/public-suffix-list.json DESTINATION share/mine/upstream/recipes)
 install(FILES tools/build_curl.py tools/build_cups.py third_party/recipes/curl-guest.json third_party/recipes/cups.json third_party/recipes/quirc.json DESTINATION share/mine/upstream/recipes)
 install(FILES third_party/patches/cups-no-dnssd-queues.patch DESTINATION share/mine/upstream/patches)
@@ -1367,7 +1541,7 @@ install(DIRECTORY sdk/ DESTINATION share/mine/sdk)
 install(DIRECTORY src/frameworks/ DESTINATION share/mine/upstream/mine/frameworks)
 install(DIRECTORY third_party/unicode-graphemes/ DESTINATION share/mine/upstream/unicode-graphemes)
 install(FILES tools/build_graphemes.py third_party/recipes/unicode-graphemes.json DESTINATION share/mine/upstream/recipes)
-install(FILES third_party/licenses/Unicode.txt DESTINATION share/licenses/mine)
+install(FILES third_party/licenses/Unicode.txt third_party/licenses/CLDR.txt DESTINATION share/licenses/mine)
 install(DIRECTORY "${MINE_LIBUNWIND_SOURCE}/include/" DESTINATION share/mine/sdk/include)
 install(DIRECTORY "${MINE_LIBCXX_SOURCE}/include/" DESTINATION share/mine/sdk/include/c++/v1
   PATTERN "*.in" EXCLUDE PATTERN "CMakeLists.txt" EXCLUDE)
@@ -1399,6 +1573,8 @@ install(DIRECTORY "${MINE_LIBXML2_SOURCE}/include/libxml/" DESTINATION share/min
         FILES_MATCHING PATTERN "*.h")
 install(FILES "${CMAKE_BINARY_DIR}/guest-libxml2/libxml/xmlversion.h" DESTINATION share/mine/sdk/include/libxml)
 install(FILES third_party/recipes/libxml2-guest.json DESTINATION share/mine/upstream/recipes)
+install(FILES third_party/licenses/ncurses.txt third_party/licenses/libedit.txt third_party/licenses/MPL-2.0.txt
+  third_party/licenses/liblzma.txt DESTINATION share/licenses/mine)
 install(FILES "${MINE_BZIP2_SOURCE}/bzlib.h" DESTINATION share/mine/sdk/include)
 install(FILES third_party/licenses/bzip2.txt DESTINATION share/licenses/mine)
 install(FILES "${MINE_SQLITE_SOURCE}/sqlite3.h" "${MINE_SQLITE_SOURCE}/sqlite3ext.h" DESTINATION share/mine/sdk/include)
@@ -1426,14 +1602,25 @@ install(FILES third_party/patches/icu-mine-platform.patch third_party/patches/ic
   DESTINATION share/mine/upstream/patches)
 install(FILES "${CMAKE_BINARY_DIR}/icu-host/mine-data-build.json" DESTINATION share/mine/upstream/icu)
 install(FILES src/runtime/iconv/iconv.c DESTINATION share/mine/upstream/mine/iconv)
+foreach(sysvipc_input IN LISTS MINE_SYSVIPC_INPUTS)
+  get_filename_component(sysvipc_directory "${sysvipc_input}" DIRECTORY)
+  install(FILES "${sysvipc_input}" DESTINATION "share/mine/upstream/hsl-sysvipc/${sysvipc_directory}")
+endforeach()
 install(DIRECTORY src/runtime/icu/include/ DESTINATION share/mine/upstream/mine/icu/include)
 install(FILES "${MINE_OBJC_TRAMPOLINES_SOURCE}/runtime/objc-blocktramps-x86_64.s"
   DESTINATION share/mine/upstream/objc4/runtime)
 install(FILES "${MINE_BLOCKS_SOURCE}/src/BlocksRuntime/Block.h"
   "${MINE_BLOCKS_SOURCE}/src/BlocksRuntime/Block_private.h" DESTINATION share/mine/sdk/include)
 install(FILES "${MINE_APPLE_LIBC_SOURCE}/gen/errlst.c" DESTINATION share/mine/upstream/apple-libc/gen)
+install(FILES "${MINE_APPLE_LIBC_SOURCE}/gen/nftw.c" DESTINATION share/mine/upstream/apple-libc/gen)
+install(FILES "${MINE_APPLE_LIBC_SOURCE}/gen/FreeBSD/readpassphrase.c"
+  DESTINATION share/mine/upstream/apple-libc/gen/FreeBSD)
 install(FILES "${MINE_APPLE_LIBC_SOURCE}/gen/FreeBSD/fmtcheck.c" DESTINATION share/mine/upstream/apple-libc/gen/FreeBSD)
 install(FILES "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/random.c" DESTINATION share/mine/upstream/apple-libc/stdlib/FreeBSD)
+install(FILES "${MINE_APPLE_LIBC_SOURCE}/net/FreeBSD/inet_net_ntop.c" "${MINE_APPLE_LIBC_SOURCE}/net/FreeBSD/inet_net_pton.c"
+  DESTINATION share/mine/upstream/apple-libc/net/FreeBSD)
+install(FILES "${MINE_APPLE_LIBC_SOURCE}/fbsdcompat/port_before.h" "${MINE_APPLE_LIBC_SOURCE}/fbsdcompat/port_after.h"
+  DESTINATION share/mine/upstream/apple-libc/fbsdcompat)
 install(FILES "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/tsearch.c" "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/tfind.c"
   "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/tdelete.c" "${MINE_APPLE_LIBC_SOURCE}/stdlib/FreeBSD/twalk.c"
   DESTINATION share/mine/upstream/apple-libc/stdlib/FreeBSD)

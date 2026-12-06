@@ -34,10 +34,12 @@ extern void mine_host_finalize(void *);
 extern void mine_host_exit(int, int) __attribute__((noreturn));
 extern void mine_host_abort(void) __attribute__((noreturn));
 extern void *mine_host_dlopen(const char *, int, const void *);
-extern void *mine_host_dlsym(void *, const char *);
+extern void *mine_host_dlsym(void *, const char *, const void *);
 extern int mine_host_dlclose(void *);
 extern char *mine_host_dlerror(void);
 extern int mine_host_thread_create(pthread_t *, void *(*)(void *), void *, size_t, size_t, int);
+extern int mine_host_thread_create_on_stack(pthread_t *, void *(*)(void *), void *,
+                                           const struct mine_thread_stack *);
 extern int mine_host_thread_create_scheduled(pthread_t *, void *(*)(void *), void *, size_t,
                                             size_t, int, const struct mine_thread_schedule *);
 extern int mine_host_thread_create_qos(pthread_t *, void *(*)(void *), void *, size_t,
@@ -95,10 +97,24 @@ static long checked(long v) {
     return v;
 }
 extern int mine_host_winsize(int, void *);
+extern int mine_dispatch_ioctl(int, unsigned long, void *);
 int ioctl(int fd, unsigned long request, ...) {
-    if (request != TIOCGWINSZ) { errno = 25; return -1; }
+    if (request != TIOCGWINSZ && request != TIOCSWINSZ && request != FIONBIO && request != FIONREAD) {
+        errno = ENOTTY;
+        return -1;
+    }
     va_list args;
     va_start(args, request);
+    if (request == TIOCSWINSZ) {
+        const struct winsize *value = va_arg(args, const struct winsize *);
+        va_end(args);
+        return mine_dispatch_ioctl(fd, request, (void *)value);
+    }
+    if (request != TIOCGWINSZ) {
+        int *value = va_arg(args, int *);
+        va_end(args);
+        return mine_dispatch_ioctl(fd, request, value);
+    }
     struct winsize *out = va_arg(args, struct winsize *);
     va_end(args);
     return (int)checked(mine_host_winsize(fd, out));
@@ -340,7 +356,7 @@ void *dlopen(const char *name, int mode) {
     return mine_host_dlopen(name, mode, __builtin_return_address(0));
 }
 void *dlsym(void *h, const char *name) {
-    return mine_host_dlsym(h, name);
+    return mine_host_dlsym(h, name, __builtin_return_address(0));
 }
 int dlclose(void *h) {
     return mine_host_dlclose(h);
@@ -378,6 +394,12 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *)
     struct thread_options options = default_thread_options;
     if (attr && thread_options(attr, &options))
         return 22;
+    if (options.stack_base) {
+        const struct mine_thread_stack stack = {options.stack_base, options.stack_size,
+            options.detached, options.explicit_schedule, options.schedule, options.qos,
+            options.relative_priority};
+        return mine_host_thread_create_on_stack(t, fn, arg, &stack);
+    }
     if (options.explicit_schedule)
         return mine_host_thread_create_scheduled(t, fn, arg, options.stack_size, options.guard_size,
                                                  options.detached, &options.schedule);
@@ -496,6 +518,19 @@ int pthread_once(pthread_once_t *once, void (*initialize)(void)) {
 
 void qsort(void *p, size_t count, size_t size, int (*cmp)(const void *, const void *)) {
     mine_host_qsort(p, count, size, cmp);
+}
+struct MineSortContext {
+    void *value;
+    int (*compare)(void *, const void *, const void *);
+};
+static int compare_sort_context(const void *left, const void *right, void *context) {
+    struct MineSortContext *sort = context;
+    return sort->compare(sort->value, left, right);
+}
+void qsort_r(void *base, size_t count, size_t size, void *context,
+             int (*compare)(void *, const void *, const void *)) {
+    struct MineSortContext sort = {context, compare};
+    mine_host_qsort_with_context(base, count, size, compare_sort_context, &sort);
 }
 typedef int (^MineSortComparator)(const void *, const void *);
 static int compare_sort_block(const void *left, const void *right, void *context) {

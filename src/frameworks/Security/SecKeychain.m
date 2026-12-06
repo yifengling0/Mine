@@ -54,6 +54,94 @@ static MineSecKeychain *keychainObject(SecKeychainRef reference) {
     id value = (id)reference;
     return [value isKindOfClass:MineSecKeychain.class] ? value : nil;
 }
+@interface MineKeychainCallback : NSObject {
+  @public
+    CFRunLoopRef loop;
+    SecKeychainCallback callback;
+    SecKeychainEventMask events;
+    void *context;
+    BOOL active;
+}
+@end
+@implementation MineKeychainCallback
+- (void)dealloc {
+    if (loop) CFRelease(loop);
+    [super dealloc];
+}
+@end
+
+static NSMutableArray<MineKeychainCallback *> *callbacks;
+
+OSStatus SecKeychainAddCallback(SecKeychainCallback callback, SecKeychainEventMask events,
+                                void *context) {
+    if (!callback) return errSecParam;
+    @synchronized(MineKeychainCallback.class) {
+        for (MineKeychainCallback *entry in callbacks)
+            if (entry->callback == callback) return errSecDuplicateCallback;
+        MineKeychainCallback *entry = [MineKeychainCallback new];
+        if (!entry) return errSecAllocate;
+        entry->loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+        entry->callback = callback;
+        entry->events = events;
+        entry->context = context;
+        if (!callbacks) callbacks = [NSMutableArray new];
+        [callbacks addObject:entry];
+        // A registration starts receiving events when its default run loop is serviced.
+        __weak MineKeychainCallback *registration = entry;
+        CFRunLoopPerformBlock(entry->loop, kCFRunLoopDefaultMode, ^{
+            @synchronized(MineKeychainCallback.class) {
+                MineKeychainCallback *current = [registration retain];
+                if (current) current->active = YES;
+                [current release];
+            }
+        });
+        CFRunLoopWakeUp(entry->loop);
+        [entry release];
+        return 0;
+    }
+}
+
+OSStatus SecKeychainRemoveCallback(SecKeychainCallback callback) {
+    if (!callback) return errSecParam;
+    @synchronized(MineKeychainCallback.class) {
+        for (MineKeychainCallback *entry in callbacks) {
+            if (entry->callback != callback) continue;
+            [callbacks removeObjectIdenticalTo:entry];
+            return 0;
+        }
+    }
+    return errSecInvalidCallback;
+}
+
+static void notifyKeychain(SecKeychainEvent event, MineSecKeychain *keychain) {
+    @synchronized(MineKeychainCallback.class) {
+        for (MineKeychainCallback *entry in callbacks) {
+            if (!entry->active || !(entry->events & (1u << event))) continue;
+            // The run loop holds this block until delivery. A removed
+            // registration can expire without waiting for another loop turn.
+            __weak MineKeychainCallback *registration = entry;
+            CFRunLoopPerformBlock(entry->loop, kCFRunLoopDefaultMode, ^{
+                MineKeychainCallback *current;
+                @synchronized(MineKeychainCallback.class) {
+                    current = [registration retain];
+                    if (current && ![callbacks containsObject:current]) {
+                        [current release];
+                        current = nil;
+                    }
+                }
+                if (!current) return;
+                @try {
+                    SecKeychainCallbackInfo info = {.keychain = (SecKeychainRef)keychain,
+                                                   .pid = getpid()};
+                    current->callback(event, &info, current->context);
+                } @finally {
+                    [current release];
+                }
+            });
+            CFRunLoopWakeUp(entry->loop);
+        }
+    }
+}
 static uint32_t read32(const uint8_t *p) {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
@@ -270,6 +358,7 @@ OSStatus SecKeychainUnlock(SecKeychainRef reference, uint32_t length, const void
     if (!usePassword)
         return errSecInteractionNotAllowed;
     [value->mutex lock];
+    BOOL wasLocked = !value->unlocked;
     OSStatus status = 0;
     uint8_t key[32] = {0};
     NSMutableData *plain = nil;
@@ -352,6 +441,7 @@ done:
         mineSecClear(plain.mutableBytes, plain.length);
         [plain release];
     }
+    if (!status && wasLocked) notifyKeychain(kSecUnlockEvent, value);
     [value->mutex unlock];
     return status;
 }
@@ -360,11 +450,14 @@ OSStatus SecKeychainLock(SecKeychainRef reference) {
     if (!value)
         return errSecParam;
     [value->mutex lock];
+    OSStatus status = value->deleted ? errSecItemNotFound : 0;
+    BOOL changed = value->unlocked;
     mineSecClear(value->master, 32);
     [value->identities removeAllObjects];
     value->unlocked = NO;
+    if (!status && changed) notifyKeychain(kSecLockEvent, value);
     [value->mutex unlock];
-    return value->deleted ? errSecItemNotFound : 0;
+    return status;
 }
 OSStatus SecKeychainSetSettings(SecKeychainRef reference, const SecKeychainSettings *settings) {
     MineSecKeychain *value = keychainObject(reference);

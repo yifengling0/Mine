@@ -30,7 +30,9 @@ int main(void){@autoreleasepool{
     CGFontRef font=CGFontCreateWithDataProvider(provider);CHECK(font);CGDataProviderRelease(provider);CHECK(!released);
     uint64_t face=mine_cgfont_native_face(font);CHECK(face);
     uint32_t scalar='A',glyph=0;CHECK(!mine_font_map_scalars(face,&scalar,1,&glyph)&&glyph&&glyph<=65535);
-    CFStringRef name=CGFontCopyGlyphNameForGlyph(font,(CGGlyph)glyph);CHECK(name&&CFStringGetLength(name));CFRelease(name);
+    CFStringRef name=CGFontCopyGlyphNameForGlyph(font,(CGGlyph)glyph);
+    CHECK(name && CFStringGetLength(name) && CGFontGetGlyphWithGlyphName(font, name) == glyph);
+    CFRelease(name);
     name=CGFontCopyPostScriptName(font);CHECK(name&&CFStringGetLength(name));CFRelease(name);
     const unsigned char *raw=data.bytes;uint32_t offset=0,length=0;
     for(unsigned i=0;i<be16(raw+4);i++)if(be32(raw+12+i*16)==0x68656164){offset=be32(raw+20+i*16);length=be32(raw+24+i*16);}
@@ -47,7 +49,12 @@ int main(void){@autoreleasepool{
     elements[2].operation=3;elements[2].x[0]=7;elements[2].y[0]=8;elements[2].x[1]=9;elements[2].y[1]=10;elements[2].x[2]=11;elements[2].y[2]=12;
     elements[3].operation=1;elements[3].x[0]=13;elements[3].y[0]=14;elements[4].operation=4;
     CGAffineTransform transform={2,.5,-.25,3,5,7};CGPathRef path=mine_cgpath_create_elements(elements,5,&transform);CHECK(path);memset(elements,0,sizeof(elements));
-    struct PathCheck pc={0};CGPathApply(path,&pc,pathCallback);CHECK(pc.items==5&&pc.points==7&&!pc.error);CFRelease(path);
+    struct PathCheck pc={0};CGPathApply(path,&pc,pathCallback);CHECK(pc.items==5&&pc.points==7&&!pc.error);
+    struct PathCheck blockCheck={0};
+    struct PathCheck *blockState=&blockCheck;
+    CGPathApplyWithBlock(path, ^(const CGPathElement *element) { pathCallback(blockState,element); });
+    CHECK(blockCheck.items==5 && blockCheck.points==7 && !blockCheck.error);
+    CFRelease(path);
     path=mine_cgpath_create_elements(NULL,0,NULL);CHECK(path);pc=(struct PathCheck){0};CGPathApply(path,&pc,pathCallback);CHECK(!pc.items);CFRelease(path);
     elements[0].operation=9;CHECK(!mine_cgpath_create_elements(elements,1,NULL));elements[0].operation=0;elements[0].x[0]=NAN;CHECK(!mine_cgpath_create_elements(elements,1,NULL));CHECK(!mine_cgpath_create_elements(NULL,1,NULL));
     printf("CG font data:checks=%u real provider font/table/name/owned face and transformed path callbacks\n",checks);return 0;

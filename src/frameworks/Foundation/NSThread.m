@@ -12,6 +12,7 @@
 @interface NSThread ()
 - (instancetype)mineInitWithPthread:(pthread_t)thread;
 - (void)mineClearPthread;
+- (void)mineRun;
 @end
 
 static pthread_once_t threadOnce = PTHREAD_ONCE_INIT;
@@ -55,60 +56,110 @@ static BOOL setThreadPriority(pthread_t thread, double priority) {
     return pthread_setschedparam(thread, policy, &param) == 0;
 }
 
-/* Keep target/argument or the copied block alive until the new guest pthread
- * completes. Cleanup is installed for normal return and pthread_exit. */
-struct MineThreadCall {
-    SEL selector;
-    id target, argument;
-    void (^block)(void);
-};
-static void releaseCall(void *pointer) {
-    struct MineThreadCall *call = pointer;
-    [call->argument release];
-    [call->target release];
-    if (call->block)
-        Block_release(call->block);
-    free(call);
-}
 static void *invokeThread(void *pointer) {
-    struct MineThreadCall *call = pointer;
-    pthread_cleanup_push(releaseCall, pointer);
+    NSThread *thread = pointer;
+    // The pthread key owns the retain from start and releases it at exit.
+    if (pthread_setspecific(threadKey, thread)) {
+        releaseThread(thread);
+        return NULL;
+    }
     @autoreleasepool {
-        if (call->block)
-            call->block();
-        else
-            ((void (*)(id, SEL, id))objc_msgSend)(call->target, call->selector, call->argument);
+        [thread mineRun];
     }
-    pthread_cleanup_pop(1);
     return NULL;
-}
-static void launchCall(struct MineThreadCall *call) {
-    pthread_attr_t attr;
-    pthread_t worker;
-    int error = pthread_attr_init(&attr);
-    if (!error) {
-        error = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        if (!error)
-            error = pthread_create(&worker, &attr, invokeThread, call);
-        pthread_attr_destroy(&attr);
-    }
-    if (error) {
-        releaseCall(call);
-        mineRaise(NSInternalInconsistencyException, @"Could not create detached thread");
-    }
 }
 @implementation NSThread {
     NSMutableDictionary *_dictionary;
     pthread_t _pthread;
+    NSString *_name;
+    id _target, _argument;
+    SEL _selector;
+    void (^_block)(void);
+    BOOL _started, _finished, _cancelled;
 }
 - (instancetype)mineInitWithPthread:(pthread_t)thread {
-    if ((self = [super init]))
+    if ((self = [super init])) {
         _pthread = thread;
+        _started = YES;
+    }
     return self;
 }
+- (instancetype)initWithTarget:(id)target selector:(SEL)selector object:(id)argument {
+    if (!target || !selector)
+        mineRaise(NSInvalidArgumentException, @"Thread requires a target and selector");
+    if ((self = [super init])) {
+        _target = [target retain];
+        _selector = selector;
+        _argument = [argument retain];
+    }
+    return self;
+}
+- (instancetype)initWithBlock:(void (^)(void))block {
+    if (!block) mineRaise(NSInvalidArgumentException, @"Thread requires a block");
+    if ((self = [super init])) _block = Block_copy(block);
+    return self;
+}
+- (void)start {
+    pthread_once(&threadOnce, initializeThreads);
+    @synchronized(self) {
+        if (_started || _finished)
+            mineRaise(NSInternalInconsistencyException, @"Thread has already started or finished");
+        if (_cancelled) {
+            _finished = YES;
+            return;
+        }
+        pthread_attr_t attr;
+        int error = pthread_attr_init(&attr);
+        if (!error) {
+            error = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (!error) {
+                [self retain];
+                error = pthread_create(&_pthread, &attr, invokeThread, self);
+                if (error) [self release];
+            }
+            pthread_attr_destroy(&attr);
+        }
+        if (error) mineRaise(NSInternalInconsistencyException, @"Could not create detached thread");
+        _started = YES;
+    }
+}
+- (void)mineRun {
+    NSString *name = self.name;
+    if (name) pthread_setname_np(name.UTF8String);
+    [self main];
+}
+- (void)main {
+    if (_block) _block();
+    else if (_target) ((void (*)(id, SEL, id))objc_msgSend)(_target, _selector, _argument);
+}
 - (void)mineClearPthread {
+    id target, argument;
+    void (^block)(void);
     @synchronized(self) {
         _pthread = NULL;
+        _finished = YES;
+        target = _target;
+        argument = _argument;
+        block = _block;
+        _target = nil;
+        _argument = nil;
+        _block = nil;
+    }
+    [target release];
+    [argument release];
+    if (block) Block_release(block);
+}
+- (void)cancel { @synchronized(self) { _cancelled = YES; } }
+- (BOOL)isCancelled { @synchronized(self) { return _cancelled; } }
+- (BOOL)isExecuting { @synchronized(self) { return _started && !_finished; } }
+- (BOOL)isFinished { @synchronized(self) { return _finished; } }
+- (NSString *)name { @synchronized(self) { return [[_name retain] autorelease]; } }
+- (void)setName:(NSString *)name {
+    @synchronized(self) {
+        NSString *previous = _name;
+        _name = [name copy];
+        [previous release];
+        if (_pthread && pthread_equal(_pthread, pthread_self())) pthread_setname_np(_name ? _name.UTF8String : "");
     }
 }
 - (NSMutableDictionary *)threadDictionary {
@@ -120,6 +171,10 @@ static void launchCall(struct MineThreadCall *call) {
 }
 - (void)dealloc {
     [_dictionary release];
+    [_name release];
+    [_target release];
+    [_argument release];
+    if (_block) Block_release(_block);
     [super dealloc];
 }
 + (NSThread *)mainThread {
@@ -166,24 +221,14 @@ static void launchCall(struct MineThreadCall *call) {
     return pthread_is_threaded_np() ? YES : NO;
 }
 + (void)detachNewThreadSelector:(SEL)selector toTarget:(id)target withObject:(id)argument {
-    if (!target || !selector)
-        mineRaise(NSInvalidArgumentException, @"Thread requires a target and selector");
-    struct MineThreadCall *call = calloc(1, sizeof(*call));
-    if (!call)
-        abort();
-    call->target = [target retain];
-    call->argument = [argument retain];
-    call->selector = selector;
-    launchCall(call);
+    NSThread *thread = [[NSThread alloc] initWithTarget:target selector:selector object:argument];
+    @try { [thread start]; }
+    @finally { [thread release]; }
 }
 + (void)detachNewThreadWithBlock:(void (^)(void))block {
-    if (!block)
-        mineRaise(NSInvalidArgumentException, @"Thread requires a block");
-    struct MineThreadCall *call = calloc(1, sizeof(*call));
-    if (!call)
-        abort();
-    call->block = Block_copy(block);
-    launchCall(call);
+    NSThread *thread = [[NSThread alloc] initWithBlock:block];
+    @try { [thread start]; }
+    @finally { [thread release]; }
 }
 + (void)sleepForTimeInterval:(double)seconds {
     while (seconds > 0) {

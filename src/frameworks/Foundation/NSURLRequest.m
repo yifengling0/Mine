@@ -51,13 +51,15 @@ static void storeHeader(NSMutableDictionary *fields, NSString *field, NSString *
     NSURLRequestCachePolicy _cachePolicy;
     NSURLRequestNetworkServiceType _networkServiceType;
     BOOL _HTTPShouldHandleCookies;
+    BOOL _HTTPShouldUsePipelining, _allowsCellularAccess;
 }
 @end
 @implementation NSURLRequest
 @synthesize URL = _URL, mainDocumentURL = _mainDocumentURL, HTTPMethod = _HTTPMethod,
             HTTPBody = _HTTPBody, timeoutInterval = _timeoutInterval, cachePolicy = _cachePolicy,
             networkServiceType = _networkServiceType,
-            HTTPShouldHandleCookies = _HTTPShouldHandleCookies;
+            HTTPShouldHandleCookies = _HTTPShouldHandleCookies,
+            HTTPShouldUsePipelining = _HTTPShouldUsePipelining, allowsCellularAccess = _allowsCellularAccess;
 + (instancetype)requestWithURL:(NSURL *)u {
     return [[[self alloc] initWithURL:u] autorelease];
 }
@@ -76,6 +78,7 @@ static void storeHeader(NSMutableDictionary *fields, NSString *field, NSString *
         _cachePolicy = p;
         _timeoutInterval = t;
         _HTTPShouldHandleCookies = YES;
+        _allowsCellularAccess = YES;
         _headers = [NSMutableDictionary new];
     }
     return self;
@@ -114,6 +117,8 @@ static void storeHeader(NSMutableDictionary *fields, NSString *field, NSString *
     copy->_HTTPBody = [_HTTPBody copy];
     copy->_mainDocumentURL = [_mainDocumentURL copy];
     copy->_HTTPShouldHandleCookies = _HTTPShouldHandleCookies;
+    copy->_HTTPShouldUsePipelining = _HTTPShouldUsePipelining;
+    copy->_allowsCellularAccess = _allowsCellularAccess;
     copy->_networkServiceType = _networkServiceType;
     [copy->_headers setDictionary:_headers];
     return copy;
@@ -135,7 +140,7 @@ static void storeHeader(NSMutableDictionary *fields, NSString *field, NSString *
 @end
 @implementation NSMutableURLRequest
 @dynamic URL, mainDocumentURL, HTTPMethod, HTTPBody, allHTTPHeaderFields, timeoutInterval,
-    cachePolicy, networkServiceType, HTTPShouldHandleCookies;
+    cachePolicy, networkServiceType, HTTPShouldHandleCookies, HTTPShouldUsePipelining, allowsCellularAccess;
 - (void)setURL:(NSURL *)u {
     NSURL *old = _URL;
     _URL = [u copy];
@@ -181,6 +186,12 @@ static void storeHeader(NSMutableDictionary *fields, NSString *field, NSString *
 }
 - (void)setHTTPShouldHandleCookies:(BOOL)b {
     _HTTPShouldHandleCookies = b;
+}
+- (void)setHTTPShouldUsePipelining:(BOOL)enabled {
+    _HTTPShouldUsePipelining = enabled;
+}
+- (void)setAllowsCellularAccess:(BOOL)allowed {
+    _allowsCellularAccess = allowed;
 }
 - (id)copyWithZone:(NSZone *)z {
     return [self mineCopy:NSURLRequest.class];

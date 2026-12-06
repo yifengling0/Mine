@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "loader.hpp"
+#include "loaded_signature.hpp"
 #include "../bridge/vm.hpp"
-#include "../frameworks/Security/CodeSignature.h"
-#include "../../sdk/include/mine/loaded_signature.h"
-#include <cstring>
 #include <openssl/evp.h>
 
 namespace mine {
@@ -44,30 +42,12 @@ int32_t verifyLoadedImage(const Image &image, CodeBytes slice, uint32_t signedLe
 
 extern "C" int32_t mine_host_loaded_signature(uint32_t validate, void *output, size_t capacity,
                                                 mine_loaded_signature *result) {
-    if (!result) return -50;
-    *result = {};
-    if (validate > 1 || (!output && capacity)) return -50;
-    if (!active_loader) return CodeSignatureNoSuchCode;
+    if (!active_loader)
+        return copyLoadedSignature(nullptr, {}, validate, output, capacity, result, verifyLoadedImage);
     std::lock_guard lock(active_loader->mutex);
-    if (active_loader->images.empty()) return CodeSignatureNoSuchCode;
-    const Image &image = *active_loader->images.front();
-    const auto bytes = image.file.bytes().data;
-    const CodeBytes slice{bytes.data(), bytes.size()};
-    CodeBytes blob{};
-    uint32_t signatureOffset = 0;
-    int32_t status = codeFindSignature(slice, &signatureOffset, &blob);
-    if (status) return status;
-    CodeSignature signature{};
-    status = codeReadSignature(blob, &signature);
-    if (status) return status;
-    blob.n = codeBig32(blob.p + 4);
-    if (output && capacity < blob.n) return -50;
-    if (validate) {
-        status = verifyLoadedImage(image, slice, signatureOffset, signature);
-        if (status) return status;
-    }
-    if (output) std::memcpy(output, blob.p, blob.n);
-    result->length = blob.n;
-    return 0;
+    const auto *image = active_loader->images.empty() ? nullptr : active_loader->images.front().get();
+    const auto bytes = image ? image->file.bytes().data : std::span<const uint8_t>{};
+    return copyLoadedSignature(image, {bytes.data(), bytes.size()}, validate, output,
+                               capacity, result, verifyLoadedImage);
 }
 } // namespace mine

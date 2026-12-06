@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import time
 from wayland_fixture import test_compositor
-from archive_fixture import keyed_sample, nib_sample
+from archive_fixture import keyed_sample, nib_sample, storyboard_sample
 from network_fixture import servers as http_servers
 
 def with_export_trie(original, trie):
@@ -102,7 +102,7 @@ def main():
         cases = {
             'sound_pasteboard': ('sound-pasteboard:unique isolation valid invalid raw-type legacy-write protocol multi-item roundtrip metadata and samples\n', [], 0),
             'status_custom_view': ('custom-row:cache dirty-during-draw exception-retry scaled-flipped-input capture disabled no-view-key fixed-flex-width hierarchy\n', [], 0),
-            'files_reference': ('files:3571 checks real80/148/44 ABI volume4 UTF8 symlink-copy rename delete no-read EVTONLY metadata EBADF dedup concurrent canaries explicit limits\n', [], 0),
+            'files_reference': ('files:3574 checks real80/148/44 ABI volume4 UTF8 symlink-copy rename delete no-read EVTONLY metadata EBADF dedup concurrent canaries explicit limits\n', [], 0),
             'hello': ('Hello from Mach-O\n', ['argument'], 0),
             'linked': ('library:init\nlinked:42\nmain:atexit\nlibrary:fini\n', [], 0),
             'chained': ('library:init\nlinked:42\nmain:atexit\nlibrary:fini\n', [], 0),
@@ -147,23 +147,27 @@ def main():
             'backtrace_compact': ('backtrace:compact private-symbols cross-dylib threads bounded-output\n', [], 0),
             'backtrace_dwarf': ('backtrace:dwarf private-symbols cross-dylib threads bounded-output\n', [], 0),
             'diagnostics_runtime': ('diagnostics:image-local annotations pointer-lifetime hidden-archive\n', ['basic'], 0),
+            'asl_query': ('diagnostics:ASL queries grouped filters and owned response\n', [], 0),
             'exceptions_compact': ('exceptions:cross-dylib rethrow destructors rtti threads\n', [], 0),
             'exceptions_dwarf': ('exceptions:cross-dylib rethrow destructors rtti threads\n', [], 0),
             'cxx_runtime': ('cxx:static-retry threads aligned-new bad-alloc demangle\nstatic:destroyed\n', [], 0),
             'cxx_exception_lifetime': ('exceptions:primary-refcount cross-thread nested pointer-adjustment\n', [], 0),
             'dynamic_noload': ('plugin:init\nplugin:fini\nnoload:lookup retain unload\n', [], 0),
+            'dyld_modules': ('dyld-modules:bundle link private lookup error unload and pin\n',
+                             [probe / 'libraries/module-fixture.bundle'], 0),
             'cxx_c_support': ('c-support:alignment errno strings time thread-ports\n', [], 0),
             'locale': ('locale:darwin-layout categories rollback numeric unicode thread-isolation\n', [], 0),
             'rune_mask': ('rune-mask:existing-narrow-wide-difference E9 narrow=0 wide=1 rune=1\nrune-mask:1684 checks 11 class bits ASCII Unicode current/thread locale negative-runes\n', [], 0),
             'playlist_strings': ('playlist-strings:13146 checks bounded overlap NUL guard-page empty fields identity high-byte delimiters\n', [], 0),
             'osatomic_add': ('osatomic-add:100021 checks return-new wrap 4-thread100000unique 10000-publications\n', [], 0),
-            'nrand48': ('nrand48:331017 checks host vectors limb-carry oracle caller state bounds errno and independent streams\n', [], 0),
+            'nrand48': ('nrand48:331028 checks host vectors limb-carry oracle caller state bounds errno and independent streams\n', [], 0),
             'multibyte': ('multibyte:utf8-boundaries split-state invalid-sequences byte-locale buffer-limits\n', [], 0),
             'filesystem': ('filesystem:inode64 flags links directory times copy-offsets cleanup\n', [], 0),
             'directory_rewind': ('directory-rewind:SDK INODE64 legacy EOF seek fdopendir independent threads ownership\n', [], 0),
             'streams': ('streams:buffering positioning eof ungetc wide-locale recursive-locks\n', [], 0),
             'stdio_scan': ('stdio-scan: 146 checks; FILE remaining bytes/pipe EOF/va-list/locale and legacy MB_CUR_MAX data passed\n', [], 0),
             'stdio_tempnam': ('tempnam:owned malloc names absent fullprefix directories bounds threads\n', [], 0),
+            'file_acl': ('file-acl: UUID roundtrip, fd access ACL, unsupported ACE leaves policy intact\n', [], 0),
             'popen_close': ('popen-close:70 checks real read/write FILE shell status signals environment locale invalid-stream close and reap passed\n', [], 0),
             'system_command': ('system-command:46 checks shell status signals CRT environment concurrent progress and child ownership\n', [], 0),
             'locale_format': ('format:locale-explicit multibyte wide scanf allocation long-double\n', [], 0),
@@ -171,7 +175,7 @@ def main():
             'sysctl_hardware': ('sysctl-hardware:nine keys widths host facts MIB coherence atomic short reads NULL queries readonly errors legacy process\n', [], 0),
             'pdf_signals': ('pdf-signals:32 real renders; ignored/no-wait/reaped children; malformed/page errors preserved\n', [], 0),
             'calendar_timegm': ('timegm: 129 checks; UTC epoch/valid minus-one, leap normalization, TZ and locale independence, tm56/offset40 passed\n', [], 0),
-            'socket_error': ('socket-error:159 checks ready connect refused clear translated partial null acceptconn\n', [], 0),
+            'socket_error': ('socket-error:172 checks ready connect refused clear translated partial null acceptconn\n', [], 0),
             'socket_messages': ('socket-messages:tcp udp vectors peek remaining short-write flags errors unsupported-control eof\n', [], 0),
             'runtime_support': ('support:darwin-errors calendar raw-clock secure-random int128\n', [], 0),
             'math_runtime': ('math:binary64 trig huge-reduction powers rounding signed-zero subnormal ieee-exceptions\n', [], 0),
@@ -180,7 +184,7 @@ def main():
             'math_ldexpl': ('ldexpl80:12036 checks 64bit-significand extended-range subnormal signedzero NaN Inf four-rounding flags stack-ABI\n', [], 0),
             'timezone_runtime': ('timezone:globals utc posix-dst local-roundtrip crt-environment bounded-strings\n', [], 0),
             'cf_system_support': ('cf-system:bounded-strings search locale-stream section-records raw-clocks interrupted-wait\n', [], 0),
-            'accounts_runtime': ('accounts:darwin-layout caller-storage errors concurrent-borrowed-storage hostname file-owner\n', [], 0),
+            'accounts_runtime': ('accounts:darwin-layout caller-storage errors concurrent-borrowed-storage group-enumeration hostname file-owner\n', [], 0),
             'c_cleanup_compact': ('c-cleanup:source-personality dwarf-c cross-dylib normal-return cpp-exception lifo threads\n', [], 0),
             'c_cleanup_dwarf': ('c-cleanup:source-personality dwarf-c cross-dylib normal-return cpp-exception lifo threads\n', [], 0),
             'foundation_pool': ('foundation-pool:objc4 nested-scopes explicit-receiver repeated-release weak thread-exit\n', [], 0),
@@ -207,8 +211,9 @@ def main():
             'pasteboard': ('pasteboard:declared types data and ownership\n', [], 0),
             'outline': ('outline:playlist hierarchy selection disclosure and view cells\n', [], 0),
             'text_layout': ('text:wrap glyph mapping containers edits and paragraph alignment\n', [], 0),
+            'cocoa_compatibility': ('cocoa-compatibility: split resize and scroll geometry, text input coordinates and edit validation\n', [], 0),
             'perf_text_preparation': ('text-preparation: font key distinctions, live popup captions, inline/overflow clusters, replacements, attachments, edits, options; fingerprint=e847b7ee8851d61a\n', ['check'], 0),
-            'textview_wrapping': ('textview-wrap:44029 checks content wrapping pixels 1x2x archive text web resize edits caret field-editor and lifetime\n', [], 0),
+            'textview_wrapping': ('textview-wrap:44037 checks content wrapping pixels 1x2x archive text web resize edits caret field-editor and lifetime\n', [], 0),
             'appkit_image': ('image:focus drawing independence crop and image view\n', [], 0),
             'appkit_hidpi': ('appkit-hidpi:physical 1x/2x canvas clip flipped image group-alpha logical input\n', [], 0),
             'tab_nib': ('tab-nib:cyclic owners item-first selected content font type focus layout\n', [], 0),
@@ -221,7 +226,7 @@ def main():
             'array_controller': ('array-controller:ordered content selection editor-veto child-KVO old-new detach lifetime column values and archived bindings\n', [], 0),
             'popup_archive': ('popup-archive:169 checks menu identity selected item legacy index pullsDown flags and tracked action\n', [], 0),
             'matrix_archive': ('matrix-archive:9 authored archives modes selection identity geometry and radio pointer actions\n', [], 0),
-            'matrix_replace': ('matrix-replace:40 checks real slot identity selection ownership redraw and tracking cancellation\n', [], 0),
+            'matrix_replace': ('matrix-replace:52 checks row insertion slot identity selection ownership redraw and tracking cancellation\n', [], 0),
             'action_cell_archive': ('action-cell-archive:102 checks tagged action subclasses signed defaults copy and matrix selection identity\n', [], 0),
             'box_title': ('box-title:preserve solved content for same-height title/font; empty reserve font-height frame and title-position update geometry\n', [], 0),
             'window_chrome': ('window-chrome:titlebar native height 1x/2x title traffic lights content coordinates actions style fullscreen\n', [], 0),
@@ -254,6 +259,11 @@ def main():
             'layer_tree': ('quartz:hosted layer hierarchy nested display transaction\n', [], 0),
             'script_target': ('scripting:lookup and process state\n', [], 0),
             'webview': ('webview:frame ownership document replacement\n', [], 0),
+            'web_archive': ('web archive: resources, nested frames, and keyed coding\n', [], 0),
+            'security_encoding': ('security encoding: Base32 and Base64 round trips\n', [], 0),
+            'keychain_callbacks': ('keychain callbacks: registration run loop, ordering, masks and removal\n', [], 0),
+            'accessibility_client': ('accessibility client: AppKit tree, coordinates, attribute reads and writes\n', [], 0),
+            'finder_sync': ('finder sync: scoped menu, action delivery, and selection cleanup\n', [], 0),
             'iokit_matching': ('iokit:retained matching dictionaries and MacRoman BSD names\n', [], 0),
             'iokit_registry': ('iokit-registry:live sysfs matches properties iterator ownership Mach rights and unsupported clients\n', [], 0),
             'power_assertions': ('power:validation inactive assertions and ownership\n', [], 0),
@@ -263,14 +273,17 @@ def main():
             'cocoa_umbrella': ('cocoa-umbrella:AppKit Foundation reexports and client calls\n', [], 0),
             'cf_constant_strings': ('cfstrings:shared class ascii utf16 embedded-nul retain utf8\n', [], 0),
             'cf_nsrunloop': ('cf-nsrunloop:identity delivery coalescing nested-stop timeout invalidation\n', [], 0),
-            'cf_text_values': ('CF subtitles:number/string/UTF32/NoCopy/URL/attributed checks=88\n', [], 0),
+            'cf_text_values': ('CF subtitles:number/string/UTF32/NoCopy/URL/attributed checks=95\n', [], 0),
             'cf_dictionary': ('cf-dictionary: 79 checks; raw/custom ownership, copies and Foundation interoperability passed\n', [], 0),
             'cf_number_cache': ('cfnumber-cache: signed -1..12 cross-type identity/ownership/threads, uncached boundaries and distinct float storage passed\n', [], 0),
-            'cg_font_data': ('CG font data:checks=34 real provider font/table/name/owned face and transformed path callbacks\n', [], 0),
+            'cg_font_data': ('CG font data:checks=35 real provider font/table/name/owned face and transformed path callbacks\n', [], 0),
             'iosurface_storage_contract': ('{\"checks\":2084,\"failures\":0,\"GPU_device_created\":false,\"formats\":[\"BGRA\",\"RGBA\",\"NV12\"]}\n', [], 0),
             'pixel_transfer': ('pixel-transfer:2361 checks same-size NV12 planes odd sizes padding metadata snapshot alias invalid lifecycle passed\n', [], 0),
             'runloop_fairness': ('runloop-fairness:mode-isolation source0-order returnAfterSource observer-wait-pairs stop oneshot-rearm\n', [], 0),
             'runloop_dispatch_wake': (None, ['idle'], 0),
+            'cf_file_descriptor': ('cf-file-descriptor: readiness, rearm, cancellation and ownership\n', [], 0),
+            'cf_message_port': ('cf-message-port: request, out-of-line reply, dispatch and invalidation\n', [], 0),
+            'apple_event_build': ('apple-event-build: typed records, FSRef alias, substitutions and syntax rollback\n', [], 0),
             'runloop_dispatch_nested': (None, [], 0),
             'cfrunloop_probe': (None, [], 0),
             'foundation_runloop': ('foundation-runloop:number-precision date modes timers delayed-cancel cross-thread-wake\n', [], 0),
@@ -305,7 +318,7 @@ def main():
             'table_alternating_appearance': ('table-alternating:13378 checks light/dark/vibrant literal text contrast 1x2x context selection transparent base CPU\n', [], 0),
             'segmented_layout': ('segmented-layout:6720 checks preferred content widths explicit mix text pixels tracking and intrinsic invalidation 1x2x\n', [], 0),
             'appkit_nib': ('appkit-nib:keyed nib real controls outlets actions awakening independent instances\n', [], 0),
-            'main_menu_presentation': ('main-menu: 167 checks; authored headless nested/model/events/actions/drawing/modal/lifetime passed; host popup not exercised\n', [], 0),
+            'main_menu_presentation': ('main-menu: 171 checks; authored headless nested/model/events/actions/drawing/modal/lifetime passed; host popup not exercised\n', [], 0),
             'view_focus_ring': ('view-focus-ring: 2899 checks; state, table/outline inheritance, geometry and None pixels 1x/2x passed; Exterior renderer outside scope\n', [], 0),
             'segmented_archive': ('segmented-archive:171 checks labels width tag enabled selection tracking style copy and real control actions\n', [], 0),
             'tab_action': ('tab-action:22 checks native sender priority real action and content switch\n', [], 0),
@@ -424,6 +437,34 @@ def main():
                 fixture = Path(directory) / name
                 fixture.write_bytes(data)
                 invoke(name + '_interchange', ['run', probe / name, fixture], output=expected+'\n')
+            storyboard_bundle = Path(directory) / 'StoryboardFixture.app'
+            storyboard_sample(storyboard_bundle)
+            invoke('appkit_storyboard', ['run', probe / 'appkit_nib', '--storyboard', storyboard_bundle],
+                   output='appkit-storyboard:initial and named scenes, custom creator, lazy view outlets\n')
+            executable = storyboard_bundle / 'Contents/MacOS/StoryboardFixture'
+            executable.parent.mkdir()
+            executable.write_bytes((probe / 'appkit_nib').read_bytes())
+            executable.chmod(0o755)
+            invoke('appkit_storyboard_startup', ['run', storyboard_bundle, '--storyboard-startup'],
+                   output='appkit-storyboard:startup resolves the main menu through the app bundle\n')
+            launch_bundle = Path(directory) / 'DocumentLaunch.app'
+            executable = launch_bundle / 'Contents/MacOS/DocumentLaunch'
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes((probe / 'document_types').read_bytes())
+            executable.chmod(0o755)
+            (launch_bundle / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'org.mine.document-launch-fixture',
+                'CFBundleExecutable': 'DocumentLaunch',
+                'CFBundlePackageType': 'APPL',
+                'CFBundleDocumentTypes': [{
+                    'CFBundleTypeName': 'Plain text', 'CFBundleTypeRole': 'Editor',
+                    'LSItemContentTypes': ['public.plain-text'], 'NSDocumentClass': 'PlainTextDocument',
+                }],
+            }))
+            document = Path(directory) / 'document.txt'
+            document.write_text('reference document', encoding='utf-8')
+            invoke('appkit_document_launch', ['run', launch_bundle, document],
+                   output='documents:launch opens the document through the declared controller\n')
             source, dest = Path(directory)/'decimal-in.json', Path(directory)/'decimal-out.json'
             rows = [('add','9999999999999999999999999999999.99','0.01',0),
                     ('add','-0.000000000000000000000000001','0.0000000000000000000000000007',0),

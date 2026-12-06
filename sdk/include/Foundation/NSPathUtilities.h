@@ -2,8 +2,7 @@
 #pragma once
 #import <Foundation/NSArray.h>
 #import <Foundation/NSString.h>
-typedef NSUInteger NSSearchPathDirectory, NSSearchPathDomainMask;
-enum {
+typedef NS_ENUM(NSUInteger, NSSearchPathDirectory) {
     NSApplicationDirectory = 1,
     NSLibraryDirectory = 5,
     NSUserDirectory = 7,
@@ -18,7 +17,7 @@ enum {
     NSSharedPublicDirectory = 21,
     NSItemReplacementDirectory = 99
 };
-enum {
+typedef NS_OPTIONS(NSUInteger, NSSearchPathDomainMask) {
     NSUserDomainMask = 1,
     NSLocalDomainMask = 2,
     NSNetworkDomainMask = 4,

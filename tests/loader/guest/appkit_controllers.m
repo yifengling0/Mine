@@ -73,6 +73,8 @@ int main(void) {
         CHECK(!vc.isViewLoaded);
         window.contentViewController = vc;
         CHECK(vc.loads == 1 && vc.callbacks == 1 && window.contentView == vc.view);
+        CHECK(NSEqualSizes(vc.view.frame.size, NSMakeSize(40, 30)));
+        CHECK(NSEqualSizes([window contentRectForFrameRect:window.frame].size, NSMakeSize(40, 30)));
         vc.view.needsLayout = YES;
         [vc.view layoutSubtreeIfNeeded];
         CHECK(vc.layouts == 2 && vc.view.nextResponder == vc && vc.nextResponder == window);

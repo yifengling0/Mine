@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <cstdlib>
 #include <fcntl.h>
 #include <map>
 #include <memory>
@@ -16,6 +17,10 @@
 #include <unistd.h>
 #include <vector>
 #include <wayland-client.h>
+#ifdef __OHOS__
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 
 namespace mine {
 namespace {
@@ -25,8 +30,25 @@ using Device = ext_data_control_device_v1;
 using Source = ext_data_control_source_v1;
 using Manager = ext_data_control_manager_v1;
 constexpr size_t maxBytes = 256u * 1024 * 1024;
+wl_display *clipboardDisplay() {
+#ifdef __OHOS__
+    const char *path = std::getenv("MINE_WAYLAND_CLIPBOARD_SOCKET");
+    sockaddr_un address{.sun_family = AF_UNIX};
+    if (!path || path[0] != '/' || std::strlen(path) >= sizeof(address.sun_path)) return nullptr;
+    std::strcpy(address.sun_path, path);
+    const int descriptor = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (descriptor < 0) return nullptr;
+    if (connect(descriptor, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+        close(descriptor);
+        return nullptr;
+    }
+    return wl_display_connect_to_fd(descriptor);
+#else
+    return wl_display_connect(nullptr);
+#endif
+}
 struct Connection {
-    wl_display *display = wl_display_connect(nullptr);
+    wl_display *display = clipboardDisplay();
     wl_registry *registry = display ? wl_display_get_registry(display) : nullptr;
     wl_seat *seat = nullptr;
     Manager *manager = nullptr;

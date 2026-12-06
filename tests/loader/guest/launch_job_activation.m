@@ -113,6 +113,27 @@ int main(int argc, const char **argv) {
 
         CHECK(argc >= 4);
         NSString *label = [NSString stringWithUTF8String:argv[3]];
+        if (!strcmp(mode, "catalog")) {
+            CHECK(argc == 5);
+            int expected = atoi(argv[4]);
+            CHECK(!SMJobCopyDictionary(kSMDomainSystemLaunchd, (CFStringRef)label) &&
+                  !SMCopyAllJobDictionaries(kSMDomainSystemLaunchd) &&
+                  !SMJobCopyDictionary(kSMDomainUserLaunchd, CFSTR("../wrong")));
+            NSDictionary *job = (NSDictionary *)SMJobCopyDictionary(kSMDomainUserLaunchd, (CFStringRef)label);
+            NSArray *jobs = (NSArray *)SMCopyAllJobDictionaries(kSMDomainUserLaunchd);
+            CHECK(jobs && jobs.count == (expected < 0 ? 0u : 1u));
+            if (expected < 0) CHECK(!job);
+            else {
+                CHECK([job[@"Label"] isEqual:label] && [jobs.firstObject isEqual:job]);
+                CHECK([job[@"EnvironmentVariables"][@"MINE_PROBE_JOB_VALUE"] isEqual:@"registration"]);
+                CHECK(job[@"environment"] == nil && job[@"start"] == nil);
+                if (expected) CHECK([job[@"PID"] intValue] == expected);
+                else CHECK(!job[@"PID"] && [job[@"MachServices"][name] isEqual:@YES]);
+            }
+            [jobs release];
+            [job release];
+            return 0;
+        }
         CFErrorRef problem = NULL;
         if (!strcmp(mode, "remove")) {
             CHECK(SMJobRemove(kSMDomainUserLaunchd, (CFStringRef)label, NULL, true, &problem) && !problem);

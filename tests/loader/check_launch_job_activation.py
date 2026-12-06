@@ -64,11 +64,14 @@ def main():
             label = f"org.mine.tests.job.{index}"
             ledger = work / f"starts-{index}"
             arguments = (label, helper, ledger, work)
+            call(other, "catalog", service, label, -1)
             call(submitter, "system", service, *arguments)
             call(submitter, "unsupported", service, label, native, ledger, work)
             call(submitter, "submit", service, *arguments)
             try:
                 assert not ledger.exists(), "submission eagerly spawned a demand job"
+                call(other, "catalog", service, label, 0)
+                call(other, "catalog", service, label, -1, environment=dict(env, XDG_RUNTIME_DIR=str(foreign)))
                 call(other, "duplicate", service, label + ".other", helper, ledger, work)
                 call(other, "reserved", service)
                 call(other, "reserved", service, environment=dict(env,
@@ -79,14 +82,17 @@ def main():
                 with ThreadPoolExecutor(max_workers=4) as clients:
                     pids = list(clients.map(lambda i: int(call(probes[i % 2], "client", service).split()[1]), range(4)))
                 assert len(set(pids)) == 1 and ledger.read_text().splitlines() == [str(pids[0])], pids
+                call(submitter, "catalog", service, label, pids[0])
                 assert int(call(submitter, "client", service).split()[1]) == pids[0], "service died with its first client"
                 os.kill(pids[0], signal.SIGKILL)
                 wait_for(lambda: exited(pids[0]))
                 restarted = int(call(other, "client", service).split()[1])
                 assert restarted != pids[0] and ledger.read_text().splitlines() == [str(pids[0]), str(restarted)]
+                call(other, "catalog", service, label, restarted)
             finally:
                 call(other, "remove", service, label)
             assert exited(restarted), "wait-for-removal returned before the helper died"
+            call(submitter, "catalog", service, label, -1)
             call(submitter, "absent", service)
             assert len(ledger.read_text().splitlines()) == 2, "a removed job restarted"
 
@@ -95,10 +101,11 @@ def main():
         try:
             wait_for(lambda: eager_ledger.exists() and eager_ledger.stat().st_size > 0)
             eager_pid = int(eager_ledger.read_text())
+            call(probes[1], "catalog", "unused", "org.mine.tests.eager", eager_pid)
         finally:
             call(probes[1], "remove", "unused", "org.mine.tests.eager")
         assert exited(eager_pid)
-    print("Demand-start registration, launch contention, crash restart and removal passed for both architectures.")
+    print("Demand-start registration, catalog reads, launch contention, crash restart and removal passed for both architectures.")
 
 
 if __name__ == "__main__":

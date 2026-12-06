@@ -9,9 +9,6 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-#include <errno.h>
-#include <stdlib.h>
-#include <sys/mount.h>
 #include <mine/workspace_abi.h>
 
 extern int mine_host_arm64_workspace_icon(const char *, int, void **, size_t *);
@@ -62,39 +59,4 @@ int mine_workspace_spaces_fd(void *monitor) {
 }
 void mine_workspace_spaces_close(void *monitor) {
     mine_host_arm64_workspace_spaces_close((uintptr_t)monitor);
-}
-
-/* Darwin caches one mount table and returns a pointer into it, advancing it only
- * when `advance` is nonzero. src/system/posix_abi.c does the same on x86_64; this
- * version allocates through the ARM guest allocator so the pointer the guest
- * receives is an ARM block it may walk. */
-extern int mine_host_getmntinfo(struct statfs *, int);
-
-static struct statfs *mine_mnt_table;
-static int mine_mnt_capacity;
-
-int getmntinfo(struct statfs **mntbufp, int flags) {
-    (void)flags;
-    if (!mntbufp) {
-        errno = EFAULT;
-        return -1;
-    }
-    if (!mine_mnt_table) {
-        // Size the table by asking for a large fixed capacity: the adapter fills
-        // what the real mount table holds and reports the count.
-        const int capacity = 256;
-        mine_mnt_table = calloc((size_t)capacity, sizeof(struct statfs));
-        if (!mine_mnt_table) {
-            errno = ENOMEM;
-            return -1;
-        }
-        mine_mnt_capacity = capacity;
-    }
-    const int written = mine_host_getmntinfo(mine_mnt_table, mine_mnt_capacity);
-    if (written < 0) {
-        errno = EIO;
-        return -1;
-    }
-    *mntbufp = mine_mnt_table;
-    return written;
 }

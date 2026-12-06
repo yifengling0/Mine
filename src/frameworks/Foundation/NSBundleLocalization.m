@@ -39,7 +39,7 @@ NSString *mineLocalizedPluralCategory(NSString *format,double number) {
     }
 }
 @interface NSBundle (MineStringTables)
-- (NSDictionary *)mineTable:(NSString *)name;
+- (NSDictionary *)mineTableAtPath:(NSString *)path;
 @end
 static char localizationCacheKey;
 static NSDictionary *dictionaryAt(NSBundle *bundle,NSString *path) {
@@ -70,7 +70,13 @@ static void validateRules(NSDictionary *rules) {
 @implementation NSBundle (MineLocalization)
 - (NSString *)mineLocalizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table {
     if(!key)return value?:@"";
-    NSString *name=table.length?table:@"Localizable",*path=[self pathForResource:name ofType:@"stringsdict"];
+    NSString *name = table.length ? table : @"Localizable";
+    NSString *localized = [self mineLocalizedStringForKey:key
+        rulesPath:[self pathForResource:name ofType:@"stringsdict"]
+        stringsPath:[self pathForResource:name ofType:@"strings"]];
+    return localized ?: (value.length ? value : key);
+}
+- (NSString *)mineLocalizedStringForKey:(NSString *)key rulesPath:(NSString *)path stringsPath:(NSString *)stringsPath {
     id rules=[dictionaryAt(self,path)objectForKey:key];
     if(rules){
         if(![rules isKindOfClass:NSDictionary.class])mineRaise(NSInvalidArgumentException,@"A stringsdict localization entry must be a dictionary");
@@ -80,7 +86,7 @@ static void validateRules(NSDictionary *rules) {
         language=[NSLocale canonicalLocaleIdentifierFromString:language]?:language;
         return [[[MineLocalizedFormatString alloc]initWithRules:rules locale:language]autorelease];
     }
-    id translated=[[self mineTable:name]objectForKey:key];
-    return[translated isKindOfClass:NSString.class]?translated:(value.length?value:key);
+    id translated = [[self mineTableAtPath:stringsPath] objectForKey:key];
+    return [translated isKindOfClass:NSString.class] ? translated : nil;
 }
 @end

@@ -10,6 +10,19 @@ typedef const struct __CTFontCollection *CTFontCollectionRef;
 typedef const struct __CTTypesetter *CTTypesetterRef;
 typedef const struct __CTLine *CTLineRef;
 typedef const struct __CTRun *CTRunRef;
+typedef const struct __CTRunDelegate *CTRunDelegateRef;
+typedef void (*CTRunDelegateDeallocateCallback)(void *);
+typedef CGFloat (*CTRunDelegateGetAscentCallback)(void *);
+typedef CGFloat (*CTRunDelegateGetDescentCallback)(void *);
+typedef CGFloat (*CTRunDelegateGetWidthCallback)(void *);
+typedef struct {
+    CFIndex version;
+    CTRunDelegateDeallocateCallback dealloc;
+    CTRunDelegateGetAscentCallback getAscent;
+    CTRunDelegateGetDescentCallback getDescent;
+    CTRunDelegateGetWidthCallback getWidth;
+} CTRunDelegateCallbacks;
+enum { kCTRunDelegateVersion1 = 1, kCTRunDelegateCurrentVersion = kCTRunDelegateVersion1 };
 typedef const struct __CTFrame *CTFrameRef;
 typedef const struct __CTFramesetter *CTFramesetterRef;
 typedef const struct __CTParagraphStyle *CTParagraphStyleRef;
@@ -43,7 +56,18 @@ typedef uint32_t CTFontSymbolicTraits;
 enum {kCTFontItalicTrait=1u,kCTFontBoldTrait=2u,kCTFontMonoSpaceTrait=1u<<10};
 typedef int32_t CTFontUIFontType;
 enum {kCTFontOrientationDefault=0,kCTFontOrientationHorizontal=1,kCTFontOrientationVertical=2};
-enum {kCTFontUIFontSystem=2,kCTFontUIFontEmphasizedSystem=3};
+enum {
+    kCTFontUIFontUser, kCTFontUIFontUserFixedPitch, kCTFontUIFontSystem, kCTFontUIFontEmphasizedSystem,
+    kCTFontUIFontSmallSystem, kCTFontUIFontSmallEmphasizedSystem,
+    kCTFontUIFontMiniSystem, kCTFontUIFontMiniEmphasizedSystem,
+    kCTFontUIFontViews, kCTFontUIFontApplication, kCTFontUIFontLabel,
+    kCTFontUIFontMenuTitle, kCTFontUIFontMenuItem, kCTFontUIFontMenuItemMark, kCTFontUIFontMenuItemCmdKey,
+    kCTFontUIFontWindowTitle, kCTFontUIFontPushButton, kCTFontUIFontUtilityWindowTitle,
+    kCTFontUIFontAlertHeader, kCTFontUIFontSystemDetail, kCTFontUIFontEmphasizedSystemDetail,
+    kCTFontUIFontToolbar, kCTFontUIFontSmallToolbar, kCTFontUIFontMessage, kCTFontUIFontPalette,
+    kCTFontUIFontToolTip, kCTFontUIFontControlContent,
+};
+#define kCTFontUIFontNone ((CTFontUIFontType)-1)
 enum {kCTFontTableOptionNoOptions=0};
 enum {kCTFontTableOptionExcludeSynthetic=1};
 enum {kCTRunStatusNoStatus=0,kCTRunStatusRightToLeft=1,kCTRunStatusNonMonotonic=2,kCTRunStatusHasNonIdentityMatrix=4};
@@ -52,6 +76,7 @@ extern "C" {
 #endif
 extern const CFStringRef kCTFontPriorityAttribute, kCTFontManagerRegisteredFontsChangedNotification;
 extern const CFStringRef kCTFontWidthTrait,kCTFontFormatAttribute,kCTFontVariationAxisDefaultValueKey,kCTFontVariationAxisIdentifierKey,kCTFontFamilyNameKey,kCTFontVariationAxisMaximumValueKey,kCTFontVariationAxisMinimumValueKey,kCTLanguageAttributeName,kCTFontOpenTypeFeatureValue,kCTFontOpenTypeFeatureTag;
+extern const CFStringRef kCTFontVariationAxesAttribute,kCTFontVariationAxisNameKey;
 extern const CFStringRef kCTFontAttributeName,kCTFontCascadeListAttribute,kCTFontDisplayNameAttribute,
     kCTFontFamilyNameAttribute,kCTFontFeatureSelectorIdentifierKey,kCTFontFeatureSettingsAttribute,
     kCTFontFeatureTypeIdentifierKey,kCTFontNameAttribute,kCTFontPostScriptNameKey,kCTFontSlantTrait,
@@ -69,6 +94,7 @@ enum { kCTFramePathFillEvenOdd, kCTFramePathFillWindingNumber };
 CTFontDescriptorRef CTFontDescriptorCreateWithAttributes(CFDictionaryRef);
 CTFontDescriptorRef CTFontDescriptorCreateWithNameAndSize(CFStringRef,CGFloat);
 CTFontDescriptorRef CTFontDescriptorCreateCopyWithAttributes(CTFontDescriptorRef,CFDictionaryRef);
+CTFontDescriptorRef CTFontDescriptorCreateCopyWithVariation(CTFontDescriptorRef,CFNumberRef,CGFloat);
 CTFontDescriptorRef CTFontDescriptorCreateCopyWithFeature(CTFontDescriptorRef,CFNumberRef,CFNumberRef);
 CTFontDescriptorRef CTFontDescriptorCreateMatchingFontDescriptor(CTFontDescriptorRef,CFSetRef);
 CFArrayRef CTFontDescriptorCreateMatchingFontDescriptors(CTFontDescriptorRef,CFSetRef);
@@ -77,6 +103,8 @@ CFDictionaryRef CTFontDescriptorCopyAttributes(CTFontDescriptorRef);
 CFTypeID CTFontDescriptorGetTypeID(void);
 CTFontCollectionRef CTFontCollectionCreateWithFontDescriptors(CFArrayRef,CFDictionaryRef);
 CFArrayRef CTFontCollectionCreateMatchingFontDescriptors(CTFontCollectionRef);
+CFArrayRef CTFontCollectionCreateMatchingFontDescriptorsWithOptions(CTFontCollectionRef, CFDictionaryRef);
+CFArrayRef CTFontCollectionCreateMatchingFontDescriptorsForFamily(CTFontCollectionRef, CFStringRef, CFDictionaryRef);
 CFArrayRef CTFontManagerCopyAvailableFontFamilyNames(void);
 CFArrayRef CTFontManagerCreateFontDescriptorsFromURL(CFURLRef);
 CTFontDescriptorRef CTFontManagerCreateFontDescriptorFromData(CFDataRef);
@@ -115,10 +143,12 @@ CTFontRef CTFontCreateWithGraphicsFont(CGFontRef,CGFloat,const CGAffineTransform
 CTFontRef CTFontCreateCopyWithAttributes(CTFontRef,CGFloat,const CGAffineTransform *,CTFontDescriptorRef);
 CTFontRef CTFontCreateUIFontForLanguage(CTFontUIFontType,CGFloat,CFStringRef);
 CTFontRef CTFontCreateForString(CTFontRef,CFStringRef,CFRange);
+CTFontRef CTFontCreateForStringWithLanguage(CTFontRef,CFStringRef,CFRange,CFStringRef language);
 CFTypeRef CTFontCopyAttribute(CTFontRef,CFStringRef);
 CFTypeID CTFontGetTypeID(void);
 CFArrayRef CTFontCopyFeatures(CTFontRef);
 CFStringRef CTFontCopyFamilyName(CTFontRef);
+CFStringRef CTFontCopyFullName(CTFontRef);
 CFStringRef CTFontCopyPostScriptName(CTFontRef);
 CFDictionaryRef CTFontCopyTraits(CTFontRef);
 CFStringRef CTFontCopyName(CTFontRef,CFStringRef);
@@ -126,6 +156,7 @@ CFStringRef CTFontCopyLocalizedName(CTFontRef,CFStringRef,CFStringRef *actualLan
 CTFontDescriptorRef CTFontCopyFontDescriptor(CTFontRef);
 CFDataRef CTFontCopyTable(CTFontRef,CTFontTableTag,CTFontTableOptions);
 CFDictionaryRef CTFontCopyVariation(CTFontRef);
+CFArrayRef CTFontCopyVariationAxes(CTFontRef);
 CFArrayRef CTFontCopyAvailableTables(CTFontRef,CTFontTableOptions);
 CGFontRef CTFontCopyGraphicsFont(CTFontRef,CTFontDescriptorRef *);
 CGFloat CTFontGetSize(CTFontRef);
@@ -161,6 +192,8 @@ CFIndex CTLineGetGlyphCount(CTLineRef);
 CFArrayRef CTLineGetGlyphRuns(CTLineRef);
 double CTLineGetTrailingWhitespaceWidth(CTLineRef);
 CFRange CTLineGetStringRange(CTLineRef);
+CGFloat CTLineGetOffsetForStringIndex(CTLineRef,CFIndex,CGFloat *);
+CFIndex CTLineGetStringIndexForPosition(CTLineRef,CGPoint);
 double CTLineGetPenOffsetForFlush(CTLineRef,CGFloat,double);
 CTParagraphStyleRef CTParagraphStyleCreate(const CTParagraphStyleSetting *,size_t);
 CTParagraphStyleRef CTParagraphStyleCreateCopy(CTParagraphStyleRef);
@@ -180,6 +213,11 @@ CFRange CTFrameGetVisibleStringRange(CTFrameRef);
 void CTFrameGetLineOrigins(CTFrameRef,CFRange,CGPoint *);
 void CTFrameDraw(CTFrameRef,CGContextRef);
 CFDictionaryRef CTRunGetAttributes(CTRunRef);
+CFTypeID CTRunGetTypeID(void);
+CFTypeID CTRunDelegateGetTypeID(void);
+CTRunDelegateRef CTRunDelegateCreate(const CTRunDelegateCallbacks *, void *);
+void *CTRunDelegateGetRefCon(CTRunDelegateRef);
+extern const CFStringRef kCTRunDelegateAttributeName;
 CFIndex CTRunGetGlyphCount(CTRunRef);
 const CGGlyph *CTRunGetGlyphsPtr(CTRunRef);
 void CTRunGetGlyphs(CTRunRef,CFRange,CGGlyph *);

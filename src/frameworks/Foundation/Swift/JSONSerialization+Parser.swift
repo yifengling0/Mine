@@ -15,8 +15,8 @@ internal struct JSONParser {
     var reader: DocumentReader
     var depth: Int = 0
 
-    init(bytes: [UInt8]) {
-        self.reader = DocumentReader(array: bytes)
+    init(bytes: [UInt8], allowsJSON5: Bool = false) {
+        self.reader = DocumentReader(array: bytes, allowsJSON5: allowsJSON5)
     }
 
     mutating func parse() throws -> JSONValue {
@@ -30,6 +30,12 @@ internal struct JSONParser {
         }
         #endif
         
+        if reader.allowsJSON5 {
+            if let next = try reader.skipJSON5Whitespace() {
+                throw JSONError.unexpectedCharacter(ascii: next, characterIndex: reader.readerIndex)
+            }
+            return value
+        }
         // ensure only white space is remaining
         var whitespace = 0
         while let next = reader.peek(offset: whitespace) {
@@ -48,11 +54,14 @@ internal struct JSONParser {
     // MARK: Generic Value Parsing
 
     mutating func parseValue() throws -> JSONValue {
+        if reader.allowsJSON5 { _ = try reader.skipJSON5Whitespace() }
         var whitespace = 0
         while let byte = reader.peek(offset: whitespace) {
             switch byte {
             case UInt8(ascii: "\""):
                 reader.moveReaderIndex(forwardBy: whitespace)
+                return .string(try reader.readString())
+            case 39 where reader.allowsJSON5:
                 return .string(try reader.readString())
             case ._openbrace:
                 reader.moveReaderIndex(forwardBy: whitespace)
@@ -74,6 +83,8 @@ internal struct JSONParser {
                 reader.moveReaderIndex(forwardBy: whitespace)
                 let number = try self.reader.readNumber()
                 return .number(number)
+            case let marker where reader.allowsJSON5 && [43, 46, 73, 78].contains(marker):
+                return .number(try reader.readJSON5Number())
             case ._space, ._return, ._newline, ._tab:
                 whitespace += 1
                 continue
@@ -166,7 +177,7 @@ internal struct JSONParser {
         object.reserveCapacity(20)
 
         while true {
-            let key = try reader.readString()
+            let key = try reader.readObjectKey()
             let colon = try reader.consumeWhitespace()
             guard colon == ._colon else {
                 throw JSONError.unexpectedCharacter(ascii: colon, characterIndex: reader.readerIndex)
@@ -199,6 +210,7 @@ extension JSONParser {
     
     struct DocumentReader {
         let array: [UInt8]
+        let allowsJSON5: Bool
 
         private(set) var readerIndex: Int = 0
         
@@ -211,8 +223,9 @@ extension JSONParser {
         }
         
 
-        init(array: [UInt8]) {
+        init(array: [UInt8], allowsJSON5: Bool) {
             self.array = array
+            self.allowsJSON5 = allowsJSON5
         }
 
         subscript(bounds: Range<Int>) -> ArraySlice<UInt8> {
@@ -244,6 +257,10 @@ extension JSONParser {
         
         @discardableResult
         mutating func consumeWhitespace() throws -> UInt8 {
+            if allowsJSON5 {
+                guard let byte = try skipJSON5Whitespace() else { throw JSONError.unexpectedEndOfFile }
+                return byte
+            }
             var whitespace = 0
             while let ascii = self.peek(offset: whitespace) {
                 switch ascii {
@@ -264,7 +281,7 @@ extension JSONParser {
         }
         
         mutating func readNumber() throws -> String {
-            try self.parseNumber()
+            try allowsJSON5 ? readJSON5Number() : parseNumber()
         }
         
         mutating func readBool() throws -> Bool {
@@ -326,8 +343,9 @@ extension JSONParser {
         }
 
         private mutating func readUTF8StringTillNextUnescapedQuote() throws -> String {
-            guard self.read() == ._quote else {
-                throw JSONError.unexpectedCharacter(ascii: self.peek(offset: -1)!, characterIndex: self.readerIndex - 1)
+            guard let quote = self.read() else { throw JSONError.unexpectedEndOfFile }
+            guard quote == ._quote || (allowsJSON5 && quote == 39) else {
+                throw JSONError.unexpectedCharacter(ascii: quote, characterIndex: self.readerIndex - 1)
             }
             var stringStartIndex = self.readerIndex
             var copy = 0
@@ -335,7 +353,7 @@ extension JSONParser {
 
             while let byte = peek(offset: copy) {
                 switch byte {
-                case UInt8(ascii: "\""):
+                case quote:
                     self.moveReaderIndex(forwardBy: copy + 1)
                     guard var result = output else {
                         // if we don't have an output string we create a new string
@@ -422,11 +440,12 @@ extension JSONParser {
                 let character = try parseUnicodeSequence()
                 return String(character)
             default:
+                if allowsJSON5 { return try readJSON5Escape(ascii) }
                 throw EscapedSequenceError.unexpectedEscapedCharacter(ascii: ascii, index: self.readerIndex - 1)
             }
         }
 
-        private mutating func parseUnicodeSequence() throws -> Unicode.Scalar {
+        mutating func parseUnicodeSequence() throws -> Unicode.Scalar {
             // we build this for utf8 only for now.
             let bitPattern = try parseUnicodeHexSequence()
 
@@ -500,7 +519,7 @@ extension JSONParser {
             return bitPattern
         }
 
-        private static func hexAsciiTo4Bits(_ ascii: UInt8) -> UInt8? {
+        static func hexAsciiTo4Bits(_ ascii: UInt8) -> UInt8? {
             switch ascii {
             case 48 ... 57:
                 return ascii - 48
@@ -622,6 +641,180 @@ extension JSONParser {
     }
 }
 
+extension JSONParser.DocumentReader {
+    private func unicodeScalar() throws -> (Unicode.Scalar, Int) {
+        guard let first = peek() else { throw JSONError.unexpectedEndOfFile }
+        if first < 0x80 { return (Unicode.Scalar(first), 1) }
+        let width: Int
+        switch first {
+        case 0xc2...0xdf: width = 2
+        case 0xe0...0xef: width = 3
+        case 0xf0...0xf4: width = 4
+        default:
+            throw JSONError.unexpectedCharacter(ascii: first, characterIndex: readerIndex)
+        }
+        guard width <= array.count - readerIndex,
+              let string = String(bytes: self[readerIndex..<readerIndex + width], encoding: .utf8),
+              let scalar = string.unicodeScalars.first else {
+            throw JSONError.unexpectedCharacter(ascii: first, characterIndex: readerIndex)
+        }
+        return (scalar, width)
+    }
+
+    mutating func skipJSON5Whitespace() throws -> UInt8? {
+        while let byte = peek() {
+            switch byte {
+            case 9...13, 32:
+                moveReaderIndex(forwardBy: 1)
+            case 47 where peek(offset: 1) == 47:
+                moveReaderIndex(forwardBy: 2)
+                while let next = peek(), next != 10, next != 13 {
+                    let (scalar, width) = try unicodeScalar()
+                    if scalar == "\u{2028}" || scalar == "\u{2029}" { break }
+                    moveReaderIndex(forwardBy: width)
+                }
+            case 47 where peek(offset: 1) == 42:
+                moveReaderIndex(forwardBy: 2)
+                while let next = read() {
+                    if next == 42, peek() == 47 { break }
+                }
+                guard read() == 47 else { throw JSONError.unexpectedEndOfFile }
+            case 0x80...0xff:
+                let (scalar, width) = try unicodeScalar()
+                if scalar.properties.generalCategory == .spaceSeparator ||
+                    scalar == "\u{feff}" || scalar == "\u{2028}" || scalar == "\u{2029}" {
+                    moveReaderIndex(forwardBy: width)
+                } else {
+                    return byte
+                }
+            default:
+                return byte
+            }
+        }
+        return nil
+    }
+
+    mutating func readObjectKey() throws -> String {
+        guard allowsJSON5, let first = peek(), first != ._quote, first != 39 else {
+            return try readString()
+        }
+        var scalars = String.UnicodeScalarView()
+        while let byte = peek() {
+            let escaped = byte == ._backslash
+            let scalar: Unicode.Scalar
+            let width: Int
+            if escaped {
+                moveReaderIndex(forwardBy: 1)
+                guard read() == 117 else {
+                    throw JSONError.unexpectedCharacter(ascii: byte, characterIndex: readerIndex - 1)
+                }
+                do {
+                    scalar = try parseUnicodeSequence()
+                } catch is JSONError {
+                    throw JSONError.invalidHexDigitSequence("", index: readerIndex)
+                } catch {
+                    throw JSONError.unexpectedCharacter(ascii: byte, characterIndex: readerIndex)
+                }
+                width = 0
+            } else {
+                (scalar, width) = try unicodeScalar()
+            }
+            let category = scalar.properties.generalCategory
+            let start = scalar == "_" || scalar == "$" || category == .uppercaseLetter ||
+                category == .lowercaseLetter || category == .titlecaseLetter || category == .modifierLetter ||
+                category == .otherLetter || category == .letterNumber
+            let continuation = start || category == .decimalNumber || category == .nonspacingMark ||
+                category == .spacingMark || category == .connectorPunctuation ||
+                scalar == "\u{200c}" || scalar == "\u{200d}"
+            guard scalars.isEmpty ? start : continuation else {
+                if escaped || scalars.isEmpty {
+                    throw JSONError.unexpectedCharacter(ascii: byte, characterIndex: readerIndex)
+                }
+                break
+            }
+            scalars.append(scalar)
+            moveReaderIndex(forwardBy: width)
+        }
+        return String(scalars)
+    }
+
+    mutating func readJSON5Escape(_ byte: UInt8) throws -> String {
+        switch byte {
+        case 10: return ""
+        case 13:
+            if peek() == 10 { _ = read() }
+            return ""
+        case 48 where !(peek().map { (48...57).contains($0) } ?? false): return "\0"
+        case 118: return "\u{0b}"
+        case 120:
+            guard let first = read(), let second = read(),
+                  let high = Self.hexAsciiTo4Bits(first), let low = Self.hexAsciiTo4Bits(second) else {
+                throw JSONError.invalidHexDigitSequence("", index: readerIndex)
+            }
+            return String(Unicode.Scalar((high << 4) | low))
+        case 48...57:
+            throw JSONError.unexpectedCharacter(ascii: byte, characterIndex: readerIndex - 1)
+        case 0x80...0xff:
+            moveReaderIndex(forwardBy: -1)
+            let (scalar, width) = try unicodeScalar()
+            moveReaderIndex(forwardBy: width)
+            return scalar == "\u{2028}" || scalar == "\u{2029}" ? "" : String(scalar)
+        default:
+            return String(Unicode.Scalar(byte))
+        }
+    }
+
+    private mutating func readDigits() -> Int {
+        let start = readerIndex
+        while let byte = peek(), (48...57).contains(byte) { _ = read() }
+        return readerIndex - start
+    }
+
+    mutating func readJSON5Number() throws -> String {
+        let start = readerIndex
+        let negative = peek() == 45
+        if negative || peek() == 43 { _ = read() }
+        if let marker = peek(), marker == 73 || marker == 78 {
+            let special = marker == 73 ? "Infinity" : "NaN"
+            for expected in special.utf8 {
+                guard read() == expected else { throw JSONError.unexpectedCharacter(ascii: marker, characterIndex: start) }
+            }
+            return negative && marker == 73 ? "-Infinity" : special
+        }
+        if peek() == 48 && (peek(offset: 1) == 120 || peek(offset: 1) == 88) {
+            moveReaderIndex(forwardBy: 2)
+            let digits = readerIndex
+            while let byte = peek(), Self.hexAsciiTo4Bits(byte) != nil { _ = read() }
+            guard readerIndex > digits else {
+                throw JSONError.unexpectedCharacter(ascii: peek() ?? 0, characterIndex: readerIndex)
+            }
+            let hex = String(decoding: self[digits..<readerIndex], as: UTF8.self)
+            if let magnitude = UInt64(hex, radix: 16) { return (negative ? "-" : "") + String(magnitude) }
+            // Values wider than UInt64 still have a valid floating-point representation.
+            return (negative ? "-" : "") + "0x" + hex + "p0"
+        }
+        let firstDigit = peek()
+        let beforePoint = readDigits()
+        if firstDigit == 48 && beforePoint > 1 { throw JSONError.numberWithLeadingZero(index: start) }
+        var afterPoint = 0
+        if peek() == 46 {
+            _ = read()
+            afterPoint = readDigits()
+        }
+        guard beforePoint + afterPoint > 0 else {
+            throw JSONError.unexpectedCharacter(ascii: peek() ?? 0, characterIndex: readerIndex)
+        }
+        if peek() == 69 || peek() == 101 {
+            _ = read()
+            if peek() == 43 || peek() == 45 { _ = read() }
+            guard readDigits() > 0 else {
+                throw JSONError.unexpectedCharacter(ascii: peek() ?? 0, characterIndex: readerIndex)
+            }
+        }
+        return String(decoding: self[start..<readerIndex], as: UTF8.self)
+    }
+}
+
 extension UInt8 {
     
     internal static let _space = UInt8(ascii: " ")
@@ -671,6 +864,8 @@ enum JSONValue: Equatable {
     case number(String)
     case bool(Bool)
     case null
+    case date(Date)
+    case data(Data)
 
     case array([JSONValue])
     case object([String: JSONValue])
@@ -681,7 +876,7 @@ extension JSONValue {
         switch self {
         case .array, .object:
             return false
-        case .null, .number, .string, .bool:
+        case .null, .number, .string, .bool, .date, .data:
             return true
         }
     }
@@ -690,7 +885,7 @@ extension JSONValue {
         switch self {
         case .array, .object:
             return true
-        case .null, .number, .string, .bool:
+        case .null, .number, .string, .bool, .date, .data:
             return false
         }
     }
@@ -711,6 +906,10 @@ extension JSONValue {
             return "a dictionary"
         case .null:
             return "null"
+        case .date:
+            return "a date"
+        case .data:
+            return "data"
         }
     }
 }

@@ -29,9 +29,48 @@
 typedef uint64_t mach_port_context_t;
 typedef natural_t mach_port_seqno_t;
 typedef natural_t mach_port_mscount_t;
+typedef natural_t mach_port_msgcount_t;
+typedef natural_t mach_port_rights_t;
+typedef mach_port_name_t *mach_port_name_array_t;
+typedef int mach_port_flavor_t;
+typedef integer_t *mach_port_info_t;
+typedef natural_t ipc_info_object_type_t;
+#define IPC_OTYPE_THREAD_CONTROL 1U
+#define IPC_OTYPE_TASK_CONTROL 2U
+#define IPC_OTYPE_HOST 3U
+#define IPC_OTYPE_SEMAPHORE 23U
+#define IPC_OTYPE_NAMED_ENTRY 28U
+#define IPC_OTYPE_IOKIT_OBJECT 30U
+#define IPC_OTYPE_FILEPORT 34U
+#define IPC_OTYPE_UNKNOWN (~0U)
 typedef struct mach_port_limits {
-    natural_t mpl_qlimit;
+    mach_port_msgcount_t mpl_qlimit;
 } mach_port_limits_t;
+typedef struct mach_port_status {
+    mach_port_rights_t mps_pset;
+    mach_port_seqno_t mps_seqno;
+    mach_port_mscount_t mps_mscount;
+    mach_port_msgcount_t mps_qlimit;
+    mach_port_msgcount_t mps_msgcount;
+    mach_port_rights_t mps_sorights;
+    boolean_t mps_srights;
+    boolean_t mps_pdrequest;
+    boolean_t mps_nsrequest;
+    natural_t mps_flags;
+} mach_port_status_t;
+typedef struct mach_port_info_ext {
+    mach_port_status_t mpie_status;
+    mach_port_msgcount_t mpie_boost_cnt;
+    uint32_t reserved[6];
+} mach_port_info_ext_t;
+#define MACH_PORT_LIMITS_INFO 1
+#define MACH_PORT_RECEIVE_STATUS 2
+#define MACH_PORT_DNREQUESTS_SIZE 3
+#define MACH_PORT_INFO_EXT 7
+#define MACH_PORT_LIMITS_INFO_COUNT ((natural_t)(sizeof(mach_port_limits_t) / sizeof(natural_t)))
+#define MACH_PORT_RECEIVE_STATUS_COUNT ((natural_t)(sizeof(mach_port_status_t) / sizeof(natural_t)))
+#define MACH_PORT_DNREQUESTS_SIZE_COUNT 1U
+#define MACH_PORT_INFO_EXT_COUNT ((natural_t)(sizeof(mach_port_info_ext_t) / sizeof(natural_t)))
 typedef struct mach_port_options {
     uint32_t flags;
     mach_port_limits_t mpl;

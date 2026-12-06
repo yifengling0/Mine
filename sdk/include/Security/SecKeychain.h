@@ -3,9 +3,34 @@
 #include <CoreFoundation/CFArray.h>
 #include <Security/SecBase.h>
 #include <Security/SecKeychainItem.h>
+#include <sys/types.h>
 typedef const struct __SecKeychain *SecKeychainRef;
-typedef struct SecKeychainCallbackInfo SecKeychainCallbackInfo;
-typedef OSStatus (*SecKeychainCallback)(uint32_t, SecKeychainCallbackInfo *, void *);
+typedef uint32_t SecKeychainEvent, SecKeychainEventMask;
+enum {
+    kSecLockEvent = 1, kSecUnlockEvent = 2, kSecAddEvent = 3, kSecDeleteEvent = 4,
+    kSecUpdateEvent = 5, kSecDefaultChangedEvent = 9,
+    kSecDataAccessEvent = 10, kSecKeychainListChangedEvent = 11,
+    kSecTrustSettingsChangedEvent = 12
+};
+enum {
+    kSecLockEventMask = 1 << kSecLockEvent,
+    kSecUnlockEventMask = 1 << kSecUnlockEvent,
+    kSecAddEventMask = 1 << kSecAddEvent,
+    kSecDeleteEventMask = 1 << kSecDeleteEvent,
+    kSecUpdateEventMask = 1 << kSecUpdateEvent,
+    kSecDefaultChangedEventMask = 1 << kSecDefaultChangedEvent,
+    kSecDataAccessEventMask = 1 << kSecDataAccessEvent,
+    kSecKeychainListChangedMask = 1 << kSecKeychainListChangedEvent,
+    kSecTrustSettingsChangedEventMask = 1 << kSecTrustSettingsChangedEvent,
+    kSecEveryEventMask = UINT32_MAX
+};
+typedef struct SecKeychainCallbackInfo {
+    uint32_t version;
+    SecKeychainItemRef item;
+    SecKeychainRef keychain;
+    pid_t pid;
+} SecKeychainCallbackInfo;
+typedef OSStatus (*SecKeychainCallback)(SecKeychainEvent, SecKeychainCallbackInfo *, void *);
 #include <CoreFoundation/CFBase.h>
 typedef const struct __SecAccess *SecAccessRef;
 
@@ -81,7 +106,8 @@ OSStatus SecKeychainUnlock(SecKeychainRef, uint32_t, const void *, Boolean);
 OSStatus SecKeychainLock(SecKeychainRef);
 OSStatus SecKeychainOpen(const char *, SecKeychainRef *);
 OSStatus SecKeychainCopySearchList(CFArrayRef *);
-OSStatus SecKeychainAddCallback(SecKeychainCallback, uint32_t, void *);
+OSStatus SecKeychainAddCallback(SecKeychainCallback, SecKeychainEventMask, void *);
+OSStatus SecKeychainRemoveCallback(SecKeychainCallback);
 OSStatus SecKeychainAddGenericPassword(SecKeychainRef keychain, uint32_t serviceLength, const char *service,
     uint32_t accountLength, const char *account, uint32_t passwordLength, const void *password, SecKeychainItemRef *item);
 OSStatus SecKeychainFindGenericPassword(CFTypeRef keychainOrArray, uint32_t serviceLength, const char *service,

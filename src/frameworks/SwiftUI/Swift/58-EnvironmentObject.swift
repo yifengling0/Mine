@@ -52,7 +52,7 @@ extension View {
 }
 
 public enum ColorScheme: Hashable, Sendable { case light, dark }
-public enum Visibility: Hashable, Sendable { case automatic, visible, hidden }
+@frozen public enum Visibility: Hashable, CaseIterable, Sendable { case automatic, visible, hidden }
 public struct DismissAction {
     private var action: (() -> Void)?
     package init(_ action: (() -> Void)? = nil) { self.action = action }

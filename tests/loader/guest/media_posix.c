@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -8,9 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 _Static_assert(sizeof(struct sockaddr_in) == 16, "Darwin IPv4 ABI");
@@ -126,6 +129,29 @@ static int on_error(const char *path, int error) {
     callback_errno = error;
     return 1;
 }
+
+static int alternate_opens, alternate_closes, alternate_reads, alternate_stats;
+static void *alternate_open(const char *path) {
+    ++alternate_opens;
+    if (!strcmp(path, "denied/")) {
+        errno = EACCES;
+        return NULL;
+    }
+    return opendir(path);
+}
+static struct dirent *alternate_read(void *directory) {
+    ++alternate_reads;
+    return readdir(directory);
+}
+static void alternate_close(void *directory) {
+    ++alternate_closes;
+    closedir(directory);
+}
+static int alternate_lstat(const char *path, struct stat *result) {
+    ++alternate_stats;
+    return lstat(path, result);
+}
+
 static int globbing(void) {
     char directory[] = "mine-media-posix-XXXXXX";
     CHECK(mkdtemp(directory));
@@ -137,6 +163,36 @@ static int globbing(void) {
         CHECK(fd >= 0 && !close(fd));
     }
     CHECK(!mkdir("sub", 0700));
+    int attributes = open("a.txt", O_RDWR);
+    CHECK(attributes >= 0);
+    struct attrlist request = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_MODTIME |
+        ATTR_CMN_ACCTIME | ATTR_CMN_FNDRINFO | ATTR_CMN_ACCESSMASK};
+    struct {
+        struct timespec modified, accessed;
+        unsigned char finder[32];
+        uint32_t mode;
+    } metadata = {{1700000000, 321}, {1699999000, 100}, {'T','E','X','T'}, 0640};
+    CHECK(fsetattrlist(attributes, &request, &metadata, offsetof(typeof(metadata), mode), 0) == -1 &&
+          errno == EINVAL);
+    struct stat info;
+    CHECK(!fstat(attributes, &info) && !(info.st_mode & 0040));
+    CHECK(!rename("a.txt", "renamed.txt"));
+    CHECK(!fsetattrlist(attributes, &request, &metadata, offsetof(typeof(metadata), mode)+sizeof(metadata.mode), 0));
+    CHECK(!fstat(attributes, &info) && (info.st_mode & 0777) == 0640 &&
+          info.st_mtimespec.tv_sec == metadata.modified.tv_sec &&
+          info.st_mtimespec.tv_nsec == metadata.modified.tv_nsec &&
+          info.st_atimespec.tv_sec == metadata.accessed.tv_sec);
+    unsigned char finder[32];
+    CHECK(fgetxattr(attributes, XATTR_FINDERINFO_NAME, finder, sizeof(finder), 0, 0) == sizeof(finder) &&
+          !memcmp(finder, metadata.finder, sizeof(finder)));
+    request.commonattr = ATTR_CMN_ACCESSMASK;
+    metadata.mode = 0600;
+    CHECK(!setattrlist("renamed.txt", &request, &metadata.mode, sizeof(metadata.mode), 0));
+    CHECK(!fstat(attributes, &info) && (info.st_mode & 0777) == 0600);
+    request.commonattr = ATTR_CMN_CRTIME;
+    CHECK(fsetattrlist(attributes, &request, &metadata.modified, sizeof(metadata.modified), 0) == -1 &&
+          errno == ENOTSUP);
+    CHECK(!close(attributes) && !rename("renamed.txt", "a.txt"));
     glob_t paths = {0};
     paths.gl_offs = 2;
     CHECK(!glob("*.txt", GLOB_DOOFFS, NULL, &paths) && paths.gl_pathc == 2 &&
@@ -164,6 +220,39 @@ static int globbing(void) {
           !strcmp(paths.gl_pathv[0], "sub/"));
     globfree(&paths);
     CHECK(glob("*", GLOB_ALTDIRFUNC, NULL, &paths) == GLOB_NOSYS);
+    globfree(&paths);
+    paths.gl_opendir = alternate_open;
+    paths.gl_readdir = alternate_read;
+    paths.gl_closedir = alternate_close;
+    paths.gl_lstat = alternate_lstat;
+    paths.gl_stat = stat;
+    CHECK(!glob("*.txt", GLOB_ALTDIRFUNC, NULL, &paths) && paths.gl_pathc == 2 &&
+          alternate_opens == 1 && alternate_closes == 1 && alternate_reads >= 3 &&
+          alternate_stats == 2);
+    globfree(&paths);
+    CHECK(glob("denied/*", GLOB_ALTDIRFUNC, on_error, &paths) == GLOB_ABORTED &&
+          error_calls == 2 && callback_errno == EACCES);
+    globfree(&paths);
+#if defined(__BLOCKS__)
+    __block unsigned block_calls = 0;
+    __block int block_error = 0;
+    int (^ignore_error)(const char *, int) = ^int(const char *path, int error) {
+        if (!strcmp(path, "denied/"))
+            ++block_calls;
+        block_error = error;
+        return 0;
+    };
+    CHECK(glob_b("denied/*", GLOB_ALTDIRFUNC, ignore_error, &paths) == GLOB_NOMATCH &&
+          block_calls == 1 && block_error == EACCES);
+    globfree(&paths);
+    CHECK(glob_b("denied/*", GLOB_ALTDIRFUNC | GLOB_ERR, ignore_error, &paths) == GLOB_ABORTED &&
+          block_calls == 2);
+    globfree(&paths);
+    CHECK(glob_b("denied/*", GLOB_ALTDIRFUNC, NULL, &paths) == GLOB_NOMATCH);
+    globfree(&paths);
+#endif
+    CHECK(!glob("trailing\\", GLOB_NOCHECK, NULL, &paths) &&
+          !strcmp(paths.gl_pathv[0], "trailing\\"));
     globfree(&paths);
     for (unsigned i = 0; i < 3; ++i)
         CHECK(!unlink(names[i]));

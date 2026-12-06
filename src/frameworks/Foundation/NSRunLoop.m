@@ -7,6 +7,7 @@
 #include <CoreFoundation/CFRunLoop.h>
 #import <Foundation/NSThread.h>
 #import <Foundation/NSTimer.h>
+#import <Foundation/NSPort.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #define MINE_DISPATCH_BACKEND_IMPL
@@ -124,6 +125,15 @@ static void unlinkRegistration(NSRunLoop *loop, MineLoopRegistration *r) {
 - (void)signalSource {
     pthread_mutex_lock(&scheduleLock);
     pending = valid;
+    pthread_mutex_unlock(&scheduleLock);
+}
+- (void)signalSourceAndWakeLoops {
+    pthread_mutex_lock(&scheduleLock);
+    pending = valid;
+    for (MineLoopRegistration *registration in registrations) {
+        NSRunLoop *owner = registration->loop;
+        if (owner) wakeLoop(owner);
+    }
     pthread_mutex_unlock(&scheduleLock);
 }
 - (BOOL)isValid {
@@ -621,6 +631,12 @@ static int timeoutMilliseconds(double seconds) {
     NSString *result = [_mode retain];
     pthread_mutex_unlock(&scheduleLock);
     return [result autorelease];
+}
+- (void)addPort:(NSPort *)port forMode:(NSRunLoopMode)mode {
+    [port scheduleInRunLoop:self forMode:mode];
+}
+- (void)removePort:(NSPort *)port forMode:(NSRunLoopMode)mode {
+    [port removeFromRunLoop:self forMode:mode];
 }
 - (void)addTimer:(NSTimer *)timer forMode:(NSString *)mode {
     if (!timer || !mode)

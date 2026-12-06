@@ -82,6 +82,16 @@ static MineDisplayStream *make(CGDirectDisplayID display,size_t w,size_t h,int32
     id space=p[(id)kCGDisplayStreamColorSpace];
     if(space && (CFGetTypeID((CFTypeRef)space)!=CGColorSpaceGetTypeID() ||
        ![(id)CGColorSpaceGetName((CGColorSpaceRef)space) isEqual:(id)kCGColorSpaceSRGB]))return nil;
+    uint32_t matrix = MINE_SCREEN_MATRIX_ITU_709;
+    id requestedMatrix = p[(id)kCGDisplayStreamYCbCrMatrix];
+    if (requestedMatrix && format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+        if ([requestedMatrix isEqual:(id)kCGDisplayStreamYCbCrMatrix_ITU_R_601_4])
+            matrix = MINE_SCREEN_MATRIX_ITU_601;
+        else if ([requestedMatrix isEqual:(id)kCGDisplayStreamYCbCrMatrix_SMPTE_240M_1995])
+            matrix = MINE_SCREEN_MATRIX_SMPTE_240M;
+        else if (![requestedMatrix isEqual:(id)kCGDisplayStreamYCbCrMatrix_ITU_R_709_2])
+            return nil;
+    }
     id min=p[(id)kCGDisplayStreamMinimumFrameTime],depth=p[(id)kCGDisplayStreamQueueDepth];
     double seconds=min?[min doubleValue]:0;
     NSUInteger queueDepth=depth?[depth unsignedIntegerValue]:3;
@@ -102,7 +112,8 @@ static MineDisplayStream *make(CGDirectDisplayID display,size_t w,size_t h,int32
         .crop_width=source.size.width,.crop_height=source.size.height,
         .output_width=target.size.width,.output_height=target.size.height,.pixel_format=format,
         .max_rate_numerator=1000000,.max_rate_denominator=seconds>0?fmax(1.,round(1000000*seconds)):16667,
-        .captures_cursor=p[(id)kCGDisplayStreamShowCursor]?[p[(id)kCGDisplayStreamShowCursor] boolValue]:YES,.discards_late=1};
+        .captures_cursor=p[(id)kCGDisplayStreamShowCursor]?[p[(id)kCGDisplayStreamShowCursor] boolValue]:YES,
+        .discards_late=1,.color_matrix=matrix};
     if(source.size.width==sw && source.size.height==sh)s->request.crop_width=s->request.crop_height=0;
     s->width=w;s->height=h;s->target=target;s->depth=queueDepth;s->handler=Block_copy(callback);
     s->pending=[NSMutableArray new];s->loops=[[NSMapTable weakToStrongObjectsMapTable] retain];

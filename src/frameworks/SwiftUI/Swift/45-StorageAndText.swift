@@ -84,6 +84,11 @@ extension Float: _FormatSpecifiable { public var _arg: Float { self }; public va
 extension Double: _FormatSpecifiable { public var _arg: Double { self }; public var _specifier: String { "%lf" } }
 
 extension Text {
+    @_disfavoredOverload
+    public init(_ resource: LocalizedStringResource) {
+        self.init(verbatim: String(localized: resource))
+    }
+
     public init(_ key: LocalizedStringKey, tableName: String? = nil, bundle: NSBundle? = nil,
                 comment: StaticString? = nil) {
         let format = (bundle ?? NSBundle.main())?.localizedString(forKey: key.string, value: nil,
@@ -269,11 +274,114 @@ public struct StateObject<ObjectType: ObservableObject>: DynamicProperty {
                   write: { $0.setBool(_cocoaBool($2), forKey: $1) })
     }
 
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil) where Value == Int {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { $0.integer(forKey: $1) }, write: { $0.setInteger($2, forKey: $1) })
+    }
+
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil) where Value == Double {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { $0.double(forKey: $1) }, write: { $0.setDouble($2, forKey: $1) })
+    }
+
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil) where Value == String {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { $0.string(forKey: $1) }, write: { $0.setObject($2, forKey: $1) })
+    }
+
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil) where Value == URL {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { $0.url(forKey: $1).map { URL._unconditionallyBridgeFromObjectiveC($0) } },
+                  write: { $0.setURL($2._bridgeToObjectiveC(), forKey: $1) })
+    }
+
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil) where Value == Date {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { ($0.object(forKey: $1) as? NSDate).map { Date._unconditionallyBridgeFromObjectiveC($0) } },
+                  write: { $0.setObject($2._bridgeToObjectiveC(), forKey: $1) })
+    }
+
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil) where Value == Data {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { $0.data(forKey: $1).map { Data._unconditionallyBridgeFromObjectiveC($0) } },
+                  write: { $0.setObject($2._bridgeToObjectiveC(), forKey: $1) })
+    }
+
     public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil)
         where Value: RawRepresentable, Value.RawValue == Int {
         self.init(key: key, store: store, defaultValue: wrappedValue,
                   read: { Value(rawValue: $0.integer(forKey: $1)) },
                   write: { $0.setInteger($2.rawValue, forKey: $1) })
+    }
+
+    public init(wrappedValue: Value, _ key: String, store: NSUserDefaults? = nil)
+        where Value: RawRepresentable, Value.RawValue == String {
+        self.init(key: key, store: store, defaultValue: wrappedValue,
+                  read: { $0.string(forKey: $1).flatMap(Value.init(rawValue:)) },
+                  write: { $0.setObject($2.rawValue, forKey: $1) })
+    }
+
+    private init<Stored>(_ key: String, store: NSUserDefaults?, using prototype: AppStorage<Stored>)
+        where Value == Stored? {
+        let read = prototype.location.read
+        let write = prototype.location.write
+        self.init(key: key, store: store, defaultValue: nil,
+                  read: { read($0, $1) },
+                  write: { store, key, value in
+                      if let value { write(store, key, value) }
+                      else { store.removeObject(forKey: key) }
+                  })
+    }
+
+    public init<R>(_ key: String, store: NSUserDefaults? = nil)
+        where Value == R?, R: RawRepresentable, R.RawValue == String {
+        self.init(key: key, store: store, defaultValue: nil,
+                  read: { $0.string(forKey: $1).flatMap(R.init(rawValue:)) },
+                  write: { store, key, value in
+                      if let value { store.setObject(value.rawValue, forKey: key) }
+                      else { store.removeObject(forKey: key) }
+                  })
+    }
+
+    public init<R>(_ key: String, store: NSUserDefaults? = nil)
+        where Value == R?, R: RawRepresentable, R.RawValue == Int {
+        self.init(key: key, store: store, defaultValue: nil,
+                  read: { R(rawValue: $0.integer(forKey: $1)) },
+                  write: { store, key, value in
+                      if let value { store.setInteger(value.rawValue, forKey: key) }
+                      else { store.removeObject(forKey: key) }
+                  })
+    }
+}
+
+extension AppStorage where Value: ExpressibleByNilLiteral {
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == Bool? {
+        self.init(key, store: store, using: AppStorage<Bool>(wrappedValue: false, key, store: store))
+    }
+
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == Int? {
+        self.init(key, store: store, using: AppStorage<Int>(wrappedValue: 0, key, store: store))
+    }
+
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == Double? {
+        self.init(key, store: store, using: AppStorage<Double>(wrappedValue: 0, key, store: store))
+    }
+
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == String? {
+        self.init(key, store: store, using: AppStorage<String>(wrappedValue: "", key, store: store))
+    }
+
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == URL? {
+        self.init(key, store: store, using: AppStorage<URL>(wrappedValue: URL(fileURLWithPath: "/"), key, store: store))
+    }
+
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == Date? {
+        self.init(key, store: store, using: AppStorage<Date>(wrappedValue: Date(timeIntervalSinceReferenceDate: 0),
+                                                             key, store: store))
+    }
+
+    public init(_ key: String, store: NSUserDefaults? = nil) where Value == Data? {
+        self.init(key, store: store, using: AppStorage<Data>(wrappedValue: Data(), key, store: store))
     }
 }
 
@@ -292,18 +400,35 @@ extension View {
     }
 }
 
-public struct LabeledContent<Label: View, Content: View>: PrimitiveView {
-    package var label: Label
-    package var content: Content
-    public init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+public struct LabeledContent<Label, Content> {
+    private var label: Label
+    private var content: Content
+}
+
+extension LabeledContent: View where Label: View, Content: View {
+    nonisolated public init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
         self.label = label()
         self.content = content()
     }
-    nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
-        let value = view.value.value
-        let title = Label._makeView(view: view[\.label], inputs: .init(context: inputs.context, path: inputs.path + "/label")).node
-        let body = Content._makeView(view: view[\.content], inputs: .init(context: inputs.context, path: inputs.path + "/content")).node
-        return .init(LayoutNode(.row(.center, 8), children: [title, body]))
+
+    public var body: some View {
+        StyledLabeledContent(label: label, content: content)
+    }
+}
+
+extension LabeledContent where Label == Text, Content: View {
+    public init(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+        self.init(content: content, label: { Text(title) })
+    }
+
+    @_disfavoredOverload
+    public init(_ title: LocalizedStringResource, @ViewBuilder content: () -> Content) {
+        self.init(content: content, label: { Text(title) })
+    }
+
+    @_disfavoredOverload
+    public init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {
+        self.init(content: content, label: { Text(title) })
     }
 }
 
@@ -311,8 +436,114 @@ extension LabeledContent where Label == Text, Content == Text {
     public init<S>(_ title: LocalizedStringKey, value: S) where S: StringProtocol {
         self.init(content: { Text(String(value)) }, label: { Text(title) })
     }
+    @_disfavoredOverload
+    public init<S>(_ title: LocalizedStringResource, value: S) where S: StringProtocol {
+        self.init(content: { Text(String(value)) }, label: { Text(title) })
+    }
+    @_disfavoredOverload
     public init<S, V>(_ title: S, value: V) where S: StringProtocol, V: StringProtocol {
         self.init(content: { Text(String(value)) }, label: { Text(title) })
+    }
+
+    public init<F: FormatStyle>(_ title: LocalizedStringKey, value: F.FormatInput, format: F)
+        where F.FormatInput: Equatable, F.FormatOutput == String {
+        self.init(title, value: format.format(value))
+    }
+
+    @_disfavoredOverload
+    public init<F: FormatStyle>(_ title: LocalizedStringResource, value: F.FormatInput, format: F)
+        where F.FormatInput: Equatable, F.FormatOutput == String {
+        self.init(title, value: format.format(value))
+    }
+
+    @_disfavoredOverload
+    public init<S: StringProtocol, F: FormatStyle>(_ title: S, value: F.FormatInput, format: F)
+        where F.FormatInput: Equatable, F.FormatOutput == String {
+        self.init(title, value: format.format(value))
+    }
+}
+
+@MainActor @preconcurrency
+public protocol LabeledContentStyle {
+    associatedtype Body: View
+    typealias Configuration = LabeledContentStyleConfiguration
+    @ViewBuilder func makeBody(configuration: Configuration) -> Body
+}
+
+public struct LabeledContentStyleConfiguration {
+    public struct Label: PrimitiveView {
+        fileprivate var contentView: AnyView
+        nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+            AnyView._makeView(view: view[\.contentView], inputs: inputs)
+        }
+    }
+
+    public struct Content: PrimitiveView {
+        fileprivate var contentView: AnyView
+        nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+            AnyView._makeView(view: view[\.contentView], inputs: inputs)
+        }
+    }
+
+    public let label: Label
+    public let content: Content
+}
+
+extension LabeledContent where Label == LabeledContentStyleConfiguration.Label,
+                             Content == LabeledContentStyleConfiguration.Content {
+    public init(_ configuration: LabeledContentStyleConfiguration) {
+        self.init(content: { configuration.content }, label: { configuration.label })
+    }
+}
+
+public struct AutomaticLabeledContentStyle: LabeledContentStyle {
+    public nonisolated init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+            configuration.content
+        }
+    }
+}
+
+extension LabeledContentStyle where Self == AutomaticLabeledContentStyle {
+    public static var automatic: Self { Self() }
+}
+
+private enum LabeledContentStyleKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (LabeledContentStyleConfiguration) -> AnyView)? = nil
+}
+
+private extension EnvironmentValues {
+    var labeledContentStyle: (@MainActor (LabeledContentStyleConfiguration) -> AnyView)? {
+        get { self[LabeledContentStyleKey.self] }
+        set { self[LabeledContentStyleKey.self] = newValue }
+    }
+}
+
+private struct StyledLabeledContent<Label: View, Content: View>: View {
+    let label: Label
+    let content: Content
+    @Environment(\.labeledContentStyle) private var style
+
+    var body: some View {
+        if let style {
+            let configuration = LabeledContentStyleConfiguration(label: .init(contentView: AnyView(label)),
+                                                                 content: .init(contentView: AnyView(content)))
+            style(configuration).environment(\.labeledContentStyle, nil)
+        } else {
+            HStack(spacing: 8) {
+                label
+                content
+            }
+        }
+    }
+}
+
+extension View {
+    nonisolated public func labeledContentStyle<S: LabeledContentStyle>(_ style: S) -> some View {
+        environment(\.labeledContentStyle, { AnyView(style.makeBody(configuration: $0)) })
     }
 }
 

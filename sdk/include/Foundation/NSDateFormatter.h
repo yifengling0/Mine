@@ -3,6 +3,7 @@
 #import <Foundation/NSFormatter.h>
 #import <Foundation/NSLocale.h>
 #import <Foundation/NSTimeZone.h>
+@class NSCalendar;
 typedef NSUInteger NSDateFormatterStyle;
 enum {
     NSDateFormatterNoStyle = 0,
@@ -14,6 +15,7 @@ enum {
 @interface NSDateFormatter : NSFormatter
 @property(nonatomic, copy) NSLocale *locale;
 @property(nonatomic, copy) NSTimeZone *timeZone;
+@property(nonatomic, copy) NSCalendar *calendar;
 @property(nonatomic, copy) NSString *dateFormat;
 @property(nonatomic) NSDateFormatterStyle dateStyle, timeStyle;
 @property(nonatomic, getter=isLenient) BOOL lenient;

@@ -2,6 +2,7 @@
 #include <crt_externs.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <locale.h>
 #include <malloc/malloc.h>
 #include <pthread.h>
@@ -94,6 +95,17 @@ static void check_identity_and_file(void) {
     REQUIRE(sscanf(strstr(buffer, "\nGid:"), "\nGid:\t%u\t%u", &gid, &egid) == 2);
     REQUIRE(pid == getpid() && parent == getppid() && uid == getuid() && euid == geteuid());
     REQUIRE(gid == getgid() && egid == getegid());
+    int capacity = proc_listpids(PROC_PPID_ONLY, (uint32_t)parent, NULL, 0);
+    REQUIRE(capacity >= sizeof(pid_t));
+    pid_t *children = malloc((size_t)capacity);
+    REQUIRE(children);
+    int found = 0;
+    int childCount = proc_listchildpids(parent, children, capacity);
+    REQUIRE(childCount > 0 && childCount <= capacity / (int)sizeof(pid_t));
+    for (int i = 0; i < childCount; ++i)
+        if (children[i] == pid) found = 1;
+    REQUIRE(found);
+    free(children);
     fd = open("/proc/self/auxv", O_RDONLY);
     REQUIRE(fd >= 0);
     uint64_t pair[2], secure = 0;

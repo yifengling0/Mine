@@ -242,7 +242,11 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/100-FetchRequest.swift",
-      "sha256": "77f770b2f4eef9cac31c990a171a40b3741f0d1e5948d852357e1b74b7c476d1"
+      "sha256": "8f50172e754bb5166c9e915570744f2c99b89be9efc8890c8deef5e3e8101353"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/101-DisclosureGroup.swift",
+      "sha256": "093fa7e61bde9f14d57b7f2ed567aa21ac964349ffa7b567310e6da6da7c9c9a"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/11-CollectionPartition.swift",
@@ -282,7 +286,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/20-PlatformEnvironment.swift",
-      "sha256": "dbef97a5482e858c73d86f0d7fd1eb4cf40f09d48a5c359da0a05e1ab8b03743"
+      "sha256": "971deef6f92a531666627a4df1e8822137dc6f2e58d8cb10d8367c908039c066"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/30-View.swift",
@@ -298,7 +302,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/41-PlatformViews.swift",
-      "sha256": "99d0d0e51906ce3823dd136a079b2b5777f27359d8aa67c89896700221ffbf2c"
+      "sha256": "d11d06595ccd7281018332341208c5c869cee417d355607ed6aa0e44c9822c12"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/42-StackLayouts.swift",
@@ -306,15 +310,15 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/43-ForEach.swift",
-      "sha256": "30d07b99adff8ea1a9b073f05da806a1426bd71c62c79427836d1adf11e839ac"
+      "sha256": "a4a74be9d23d3c00ea7b14010e28a1db131795b7a256ca5de50af66eb9a2d879"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/44-Controls.swift",
-      "sha256": "1ce40b4b09e40d88f35114357e1ea0c8f06b39465b7191d735c34d126de561b2"
+      "sha256": "0c67081e63db7b8296478e0ff5d2e12f69b90154de74098a39edab27bd3f2ce8"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/45-StorageAndText.swift",
-      "sha256": "9c5fc6001adb381f4d25e99ad0796d67fbc7c66badb3825835d0e90b66877323"
+      "sha256": "8a7876eb2e6a4c5ee625a5aa6170e38446ba0fff50410e5ae045a6aa6d822d4a"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/46-GeometryAndShape.swift",
@@ -330,15 +334,15 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/49-NSViewRepresentable.swift",
-      "sha256": "341208d794d0bd33c3ca4a58c8e4b079efb127100b103f9d743eb56c676b52a2"
+      "sha256": "7fad661d1216c40a119530095e3d18cafccc0d8172daf57f893950ad9828493c"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/50-AppKitHosting.swift",
-      "sha256": "0d6c373930e273f72a4f748d921b73eb70bfb2d063e40a96dbe164b1272f0791"
+      "sha256": "76afa5ecb856b33379a36411cebfc752046632f547fafae9d912d5f2afd2f74e"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/51-Typography.swift",
-      "sha256": "005eff7662924927adad23cc52ee3c0640ef66e46ba42798cb2cb3b634eac75c"
+      "sha256": "fe34a8a4f91d5bf9eefb53e5bdacdea54d5d15ae9027bb1b258ba73faa60c224"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/52-Path.swift",
@@ -346,7 +350,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/53-ShapeViews.swift",
-      "sha256": "2ec9c0b5f75d0ac4dfad7602cea178df057f7787d1c679b9c52d70fbe0b06dc0"
+      "sha256": "72f4551b5b47d84b6df1a96a188d00cef6c1c072a4c4ce599b34b17f03545068"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/54-ViewModifier.swift",
@@ -354,7 +358,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/55-ControlStyles.swift",
-      "sha256": "6eed126562db90d07135c5d037e8119a46762faa8a7ff79f7c9aa66330c3e190"
+      "sha256": "6359edbd6e0092d3b4be6d0a47b5e54b73346d7b0db257e89a365e02cdcdc836"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/56-Gesture.swift",
@@ -366,7 +370,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/58-EnvironmentObject.swift",
-      "sha256": "67af2a2c97769213a81f3590c94fa9c4581fef4284f9ee9c3073960e6e3f4c89"
+      "sha256": "d0f92c1ebd52a7893afde541aec5026c5ddc42c32180f97faefaecc963728db2"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/59-Grid.swift",
@@ -374,7 +378,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/60-ViewEffects.swift",
-      "sha256": "f4695818415809501e34bd0a6ba6a157588f65cd396fced0c61414a99c6d4d05"
+      "sha256": "86958436500a4fef814f160b1fc80d47bf4b43db60389f1c79b8219ba597ecc4"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/61-ResponsiveViews.swift",
@@ -394,7 +398,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/65-TextSubmission.swift",
-      "sha256": "019ffe4ed99497b9d1d28f073ee36294202e2caf3f3c5b008df9c94929dd1f33"
+      "sha256": "c986715c3c75077b8984caaf035d506e0cf320ac55ba5b7d5b2ebd735f2f8295"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/66-Canvas.swift",
@@ -402,7 +406,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/67-Pickers.swift",
-      "sha256": "7ab6a938ecf08c694d02fcdc1a1bffd7e7233aa576858f29c69984816e32b397"
+      "sha256": "b84d7f053cb43c38597b5f1b6b147813f72a10643f8df7b5c40952dc0799f79a"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/68-Accessibility.swift",
@@ -442,7 +446,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/77-ScrollViews.swift",
-      "sha256": "7004a6e0c04c9c8978a9972d884e8d13fea6619656d9f88efe3d3a82c5d64b57"
+      "sha256": "1d81e0943204b8daf545e2b0a0e629c7317c303816b6b4121a717198c664696a"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/78-ValueChange.swift",
@@ -450,7 +454,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/79-Navigation.swift",
-      "sha256": "34f4c091a6d6fa4f68b349d4e4e6062aac71a8f1cb0d06efd22e6f831686822f"
+      "sha256": "619cfc16753fa4136c3c5b45fa2da47db90d0cd3a0b2a8b4be626a991cb94cae"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/80-BackgroundStyle.swift",
@@ -482,15 +486,15 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/87-ScrollViewReader.swift",
-      "sha256": "4a2199c94456d25a22ab0d3183ed9b6bd22e78ff6eb3d507e5985a83eca2e70c"
+      "sha256": "8a2c76712b36985f1870055ca1f9d4d9efdefba7ccc501b94b00e14eedebc547"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/88-KeyboardShortcuts.swift",
-      "sha256": "83c586d37ec6e6401692a5249446799c3ff90a7f6a9e169e45bb4be4854a1fc4"
+      "sha256": "7c13a632380e4c6e137b3f2fc44ea43164135a137edc0d9121051ce3ee45baaa"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/89-ControlEnvironment.swift",
-      "sha256": "050f0a7eda2742cf9d4f8c997b615f59e2ec5bfb0dc32c492663b7bdbc7f5e1c"
+      "sha256": "a53baff35f30ce87d6e3c3df829fc081dfccb23c45eb4d34e1fde3364c7db4c9"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/90-Rotation3DEffect.swift",
@@ -510,7 +514,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/94-ContextMenus.swift",
-      "sha256": "fd33e79118499ad7ab71a3cc836da7a094bcf45451d6ac97e76d6cac44a588a3"
+      "sha256": "d98b60caad3c61c02546f54aeedd20024488564e6df86e744eae3ab410b098e8"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/95-CollectionBindings.swift",
@@ -518,7 +522,7 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/96-Popovers.swift",
-      "sha256": "4e8a9096a45580c2b15b8f55d38287a0f7b81cc62f1445616a8fd76ebbacf2a5"
+      "sha256": "3da2510ce4486b07f376e8dd1ffbd11bb51a8cb9dab6435c2581a9fab13dcfd3"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/97-ResolvedColors.swift",
@@ -526,11 +530,35 @@
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/98-Alerts.swift",
-      "sha256": "350f78b4b942e70357e9cae1fd29ee6e89680e04c73b8d306fa8aa897d5046de"
+      "sha256": "5cef605bb6cd52576775eb7d072b1d5d24045c24a6a3ff728f6cdd280b229d40"
     },
     {
       "path": "src/frameworks/SwiftUI/Swift/99-NSViewControllerRepresentable.swift",
-      "sha256": "087ada4ea4eb10189ffe6f46032e881a7ac4a860b14c138fee092102488bdd47"
+      "sha256": "78e3ce7a92707837c6f94118f10fe331409f6f5b58d070d10f706164efb48b65"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/103-TabView.swift",
+      "sha256": "d1c48641a68d49be6b599477c8305fa3cbd5c99aeae132250c5ce74b48842f4a"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/102-Table.swift",
+      "sha256": "7c0b69834c697b3098ccac0e89a3702d3d9b7413b5e6f47e0345c37ec87b55d2"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/104-FileDialogs.swift",
+      "sha256": "8d8c08b4cc53989caaf7684f2c26f330850eb2e85f89066e67ff230b313f6c57"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/105-ContainerControls.swift",
+      "sha256": "7dc84be8c116a8fadfe8bb9c577b7ae36dcee3366cdfa818f299934eb2629ba4"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/106-SplitView.swift",
+      "sha256": "6317591a73525f078bb13f8427c8419e444aae8b1fed97009c9d9a9581cf1a7a"
+    },
+    {
+      "path": "src/frameworks/SwiftUI/Swift/107-Stepper.swift",
+      "sha256": "52d9a57e87c6ce3d1bd5e512e211f648b8ada039e66a0459d9e7f52eb937b694"
     }
   ],
   "availability_macros": [

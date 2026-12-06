@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "vm.hpp"
 #include "ipc.hpp"
+#include "darwin_errno.hpp"
 #include "../launcher/supervisor.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -16,12 +17,17 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <vector>
 #include <type_traits>
 
+#ifndef SEEK_DATA
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
+#endif
+
 namespace mine {
-extern thread_local int guest_errno;
 namespace {
 constexpr uintptr_t page_mask = 4095;
 constexpr unsigned vm_tag_mask = 0xff000000U;
@@ -72,8 +78,31 @@ std::mutex mappings_mutex;
 Regions mappings;
 uint64_t mapping_generation = 1;
 enum class GuestArena { Unknown, Off, Ready, Failed };
+#if defined(__OHOS__)
+GuestArena guest_arena = GuestArena::Off;
+#else
 GuestArena guest_arena = GuestArena::Unknown;
+#endif
 uintptr_t guest_arena_base = 0, guest_arena_size = 0;
+
+bool vm_ranges_available() {
+#if defined(__OHOS__)
+    // OHOS intercepts Darwin SVC at the patched Mach-O instruction sites.
+    // Its native mappings do not publish ranges to the Linux supervisor.
+    return true;
+#else
+    return guest_ranges_available();
+#endif
+}
+
+bool publish_executable_ranges(std::span<const GuestRange> ranges) {
+#if defined(__OHOS__)
+    (void)ranges;
+    return true;
+#else
+    return replace_guest_ranges(ranges);
+#endif
+}
 
 kern_return_t native_error(int error) {
     switch (error) {
@@ -308,7 +337,7 @@ Pieces pieces(uintptr_t start, uintptr_t end) {
     return result;
 }
 std::vector<GuestRange> executable_ranges(const Regions &regions) {
-    if (!guest_ranges_available())
+    if (!vm_ranges_available())
         throw VmFailure{KERN_FAILURE};
     std::vector<GuestRange> result;
     for (const auto &[start, region] : regions) {
@@ -327,7 +356,7 @@ std::vector<GuestRange> executable_ranges(const Regions &regions) {
 void commit(Regions &next, const std::vector<GuestRange> &executable) {
     mappings.swap(next);
     ++mapping_generation;
-    if (!replace_guest_ranges(executable))
+    if (!publish_executable_ranges(executable))
         inconsistent_mapping(); // Capacity and supervisor availability were checked before
                                 // mutation.
 }
@@ -499,16 +528,18 @@ void commit_interval(Regions::iterator first, Regions::iterator last, Regions &r
             inconsistent_mapping(); // Prepared split keys cannot overlap unaffected nodes.
     }
     ++mapping_generation;
-    if (executable && !replace_guest_ranges(*executable))
+    if (executable && !publish_executable_ranges(*executable))
         inconsistent_mapping();
 }
 kern_return_t protect_impl(uintptr_t address, uintptr_t size, vm_prot_t protection,
                            bool set_maximum, int image_maximum = -1) {
     uintptr_t start, end;
-    if ((protection & ~VM_PROT_ALL) || size > UINTPTR_MAX - address)
+    if ((protection & ~(VM_PROT_ALL | VM_PROT_COPY)) || size > UINTPTR_MAX - address)
         return KERN_INVALID_ARGUMENT;
     if (!size)
         return KERN_SUCCESS;
+    const bool copy = (protection & VM_PROT_COPY) != 0;
+    protection &= VM_PROT_ALL;
     if (!interval(address, size, start, end))
         return KERN_INVALID_ARGUMENT;
     try {
@@ -518,13 +549,30 @@ kern_return_t protect_impl(uintptr_t address, uintptr_t size, vm_prot_t protecti
         auto first = std::prev(mappings.upper_bound(start));
         auto last = mappings.lower_bound(end);
         auto original = pieces(start, end);
+        if (copy) {
+            for (const auto &[at, region] : original) {
+                if (!region.object) return KERN_NOT_SUPPORTED;
+#ifdef __OHOS__
+                if (!region.translated || (region.current & VM_PROT_EXECUTE))
+                    return KERN_PROTECTION_FAILURE;
+#endif
+            }
+        }
         Regions next(first, last);
         split(next, start);
         split(next, end);
+        // Reuse the independent backing used by mach_vm_remap(copy = TRUE).
+        auto snapshot = copy ? snapshot_object(original, start, end - start) : nullptr;
         bool executableChanged = false;
         for (auto it = next.lower_bound(start); it != next.end() && it->first < end; ++it) {
             auto &region = it->second;
             const auto previous = region.current;
+            if (snapshot) {
+                region.object = snapshot;
+                region.offset = it->first - start;
+                region.maximum |= VM_PROT_WRITE;
+                region.current &= protection;
+            }
             if (protection & ~region.maximum)
                 return KERN_PROTECTION_FAILURE;
             if (image_maximum >= 0) {
@@ -541,7 +589,7 @@ kern_return_t protect_impl(uintptr_t address, uintptr_t size, vm_prot_t protecti
         }
         // Availability is still checked even when the native executable union
         // is unchanged. Translated ARM code deliberately stays outside it.
-        if (!guest_ranges_available())
+        if (!vm_ranges_available())
             return KERN_FAILURE;
         std::vector<GuestRange> executable;
         if (executableChanged) {
@@ -563,14 +611,19 @@ kern_return_t protect_impl(uintptr_t address, uintptr_t size, vm_prot_t protecti
             append(last, mappings.end());
         }
         for (auto it = next.lower_bound(start); it != next.end() && it->first < end; ++it) {
-            if (mprotect(reinterpret_cast<void *>(it->first), it->second.end - it->first,
-                         native_protection(it->second))) {
+            const bool applied = snapshot ? map_piece(it->first, it->second) :
+                mprotect(reinterpret_cast<void *>(it->first), it->second.end - it->first,
+                         native_protection(it->second)) == 0;
+            if (!applied) {
                 int error = errno;
-                // mprotect can change a prefix before failing. Restore all
-                // original pieces, including the failed and unattempted ones.
-                for (const auto &[at, region] : original)
-                    if (mprotect(reinterpret_cast<void *>(at), region.end - at, native_protection(region)))
-                        inconsistent_mapping();
+                if (snapshot) {
+                    restore(original);
+                } else {
+                    // mprotect can change a prefix before failing.
+                    for (const auto &[at, region] : original)
+                        if (mprotect(reinterpret_cast<void *>(at), region.end - at, native_protection(region)))
+                            inconsistent_mapping();
+                }
                 return native_error(error);
             }
         }
@@ -624,6 +677,13 @@ kern_return_t remap_impl(task_t task, vm_address_t *address, vm_size_t size, vm_
         } else
             original = pieces(target_start, target_start + size);
         auto source_parts = pieces(source_start, source_start + size);
+#ifdef __OHOS__
+        // Native child VM calls operate on registered guest data pages only.
+        for (const auto *parts : {&original, &source_parts})
+            for (const auto &[at, region] : *parts)
+                if (!region.translated || (region.current & VM_PROT_EXECUTE))
+                    return KERN_PROTECTION_FAILURE;
+#endif
         for (auto &[at, old] : original)
             if (!old.object) return KERN_NOT_SUPPORTED;
         vm_prot_t current_result = VM_PROT_ALL, maximum_result = VM_PROT_ALL;
@@ -1020,6 +1080,34 @@ bool translated_vm_region(uintptr_t address, uintptr_t &start, uintptr_t &end, u
     access = it->second.current;
     return true;
 }
+bool translated_vm_range(uintptr_t address, size_t size, unsigned required,
+                         uintptr_t &start, uintptr_t &end, unsigned &access) {
+    if (size > UINTPTR_MAX - address) return false;
+    const uintptr_t limit = address + size;
+    std::lock_guard lock(mappings_mutex);
+    auto it = mappings.upper_bound(address);
+    if (it == mappings.begin()) return false;
+    --it;
+    if (address >= it->second.end || !it->second.translated ||
+        (it->second.current & required) != required)
+        return false;
+
+    const uintptr_t first = it->first;
+    uintptr_t last = it->second.end;
+    unsigned shared = it->second.current;
+    while (last < limit) {
+        ++it;
+        if (it == mappings.end() || it->first != last || !it->second.translated ||
+            (it->second.current & required) != required)
+            return false;
+        last = it->second.end;
+        shared &= it->second.current;
+    }
+    start = first;
+    end = last;
+    access = shared;
+    return true;
+}
 bool next_translated_vm_region(uintptr_t address, uintptr_t &start, uintptr_t &end) {
     std::lock_guard lock(mappings_mutex);
     auto next = mappings.upper_bound(address);
@@ -1091,7 +1179,7 @@ kern_return_t make_memory_entry(task_t task, uint64_t *size, uint64_t offset, vm
         }
         entry->size = length;
         entry->access = access;
-        auto port = ipc_reference(&memoryEntryDomain, std::move(entry));
+        auto port = ipc_reference(&memoryEntryDomain, std::move(entry), IPC_OTYPE_NAMED_ENTRY);
         if (!port) return KERN_RESOURCE_SHORTAGE;
         *handle = port;
         *size = length;
@@ -1160,9 +1248,11 @@ kern_return_t allocate_translated_vm(task_t task, vm_address_t *address, vm_size
     size = (size + 16383) & ~vm_size_t{16383};
     return allocate_impl(address, size, flags, VM_PROT_DEFAULT, false, 16383, false, true);
 }
-kern_return_t allocate_purgeable_heap(vm_address_t *address, vm_size_t size, size_t alignment) {
+kern_return_t allocate_purgeable_heap(vm_address_t *address, vm_size_t size, size_t alignment, bool arm64) {
+    constexpr size_t arm64_page_size = 16384;
+    if (arm64) alignment = std::max(alignment, arm64_page_size);
     return allocate_impl(address, size, VM_FLAGS_ANYWHERE | VM_FLAGS_PURGABLE,
-                         VM_PROT_DEFAULT, false, alignment ? alignment - 1 : 0, true);
+                         VM_PROT_DEFAULT, false, alignment ? alignment - 1 : 0, true, arm64);
 }
 size_t purge_volatile_mappings(bool heap_only, size_t goal) {
     std::lock_guard lock(mappings_mutex);
@@ -1237,7 +1327,7 @@ static kern_return_t deallocate_locked(uintptr_t start, uintptr_t end) {
     if (start >= end) return KERN_INVALID_ARGUMENT;
     ensure_guest_arena();
     if (!covered(mappings, start, end)) return KERN_NOT_SUPPORTED;
-    if (!guest_ranges_available()) return KERN_FAILURE;
+    if (!vm_ranges_available()) return KERN_FAILURE;
     auto first = std::prev(mappings.upper_bound(start));
     auto last = mappings.lower_bound(end);
     const bool changesExecutable = std::any_of(first, last, [](const auto &entry) {
@@ -1352,6 +1442,54 @@ static int posix_lock(const void *address, size_t size, int lock) {
         guest_errno = darwin_errno(errno);
     return result;
 }
+
+int guest_memory_residency(uintptr_t address, size_t size, char *output, size_t guestPage) {
+    auto fail = [](int error) {
+        guest_errno = darwin_errno(error);
+        return -1;
+    };
+    if (!size) return 0;
+    if (!output) return fail(EFAULT);
+    const size_t nativePage = ::getpagesize();
+    if (!nativePage || guestPage < nativePage || guestPage % nativePage ||
+        address % guestPage || size % guestPage || size > UINTPTR_MAX - address ||
+        address + size > (uintptr_t{1} << 47))
+        return fail(EINVAL);
+
+    unsigned char pages[256];
+    char residency[sizeof(pages)];
+    const size_t subpages = guestPage / nativePage;
+    if (subpages > sizeof(pages)) return fail(EINVAL);
+    while (size) {
+        const size_t count = std::min(size / guestPage, sizeof(pages) / subpages);
+        if (::mincore(reinterpret_cast<void *>(address), count * guestPage, pages) == 0) {
+            for (size_t page = 0; page < count; ++page) {
+                const auto first = pages + page * subpages;
+                residency[page] = std::all_of(first, first + subpages, [](auto state) { return state & 1; });
+            }
+        } else {
+            if (errno != ENOMEM) return fail(errno);
+            // Darwin reports zero for unmapped pages. Retry individual guest
+            // pages where Linux rejected a batch containing a hole.
+            for (size_t page = 0; page < count; ++page) {
+                auto *start = reinterpret_cast<void *>(address + page * guestPage);
+                const int result = ::mincore(start, guestPage, pages);
+                if (result && errno != ENOMEM) return fail(errno);
+                residency[page] = !result && std::all_of(pages, pages + subpages, [](auto state) { return state & 1; });
+            }
+        }
+        iovec source{residency, count}, destination{output, count};
+        ssize_t written;
+        do {
+            written = ::process_vm_writev(::getpid(), &source, 1, &destination, 1, 0);
+        } while (written < 0 && errno == EINTR);
+        if (written != static_cast<ssize_t>(count)) return fail(EFAULT);
+        address += count * guestPage;
+        size -= count * guestPage;
+        output += count;
+    }
+    return 0;
+}
 static void *posix_map_impl(void *hint, size_t size, int prot, int flags, int fd, int64_t offset, bool translated) {
     constexpr int shared = 1, private_map = 2, fixed = 0x10, anonymous = 0x1000;
     auto fail = [](int error) { guest_errno = darwin_errno(error); return MAP_FAILED; };
@@ -1443,7 +1581,7 @@ static void *posix_map_impl(void *hint, size_t size, int prot, int flags, int fd
         region.end = start + rounded;
         if (region.translated || !(region.current & VM_PROT_EXECUTE)) {
             // A fresh non-executable mapping cannot change the native executable union.
-            if (!guest_ranges_available() || !mappings.emplace(start, std::move(region)).second)
+            if (!vm_ranges_available() || !mappings.emplace(start, std::move(region)).second)
                 return fail(ENOMEM);
             ++mapping_generation;
         } else {
@@ -1540,6 +1678,7 @@ uintptr_t vm_symbol(const std::string &name) {
     if (name == "_mine_host_vm_purgable_control")
         return reinterpret_cast<uintptr_t>(&control_guest_purgeable);
     if (name == "_mine_host_madvise") return reinterpret_cast<uintptr_t>(&posix_advise);
+    if (name == "_mine_host_mincore") return reinterpret_cast<uintptr_t>(&guest_memory_residency);
     if (name == "_mine_host_msync") return reinterpret_cast<uintptr_t>(&posix_sync);
     if (name == "_mine_host_mlock") return reinterpret_cast<uintptr_t>(&posix_lock);
     if (name == "_mine_host_mmap") return reinterpret_cast<uintptr_t>(&posix_map);

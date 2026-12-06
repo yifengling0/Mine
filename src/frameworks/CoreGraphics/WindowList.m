@@ -296,6 +296,12 @@ CGImageRef CGWindowListCreateImageFromArray(CGRect screenBounds,CFArrayRef ident
     CFRelease(info);
     return image;
 }
+bool CGPreflightScreenCaptureAccess(void) {
+    // WindowList composites the current guest's surfaces. No system-wide
+    // screen-recording permission or backend is exposed to the guest.
+    return false;
+}
+
 CGImageRef CGDisplayCreateImage(CGDirectDisplayID display) {
     CGRect bounds=CGDisplayBounds(display?display:CGMainDisplayID());
     if (CGRectIsEmpty(bounds)) return NULL;
@@ -318,3 +324,6 @@ const CFStringRef kCGDisplayStreamPreserveAspectRatio = CFSTR("PreserveAspectRat
 const CFStringRef kCGDisplayStreamShowCursor = CFSTR("ShowCursor");
 const CFStringRef kCGDisplayStreamQueueDepth = CFSTR("QueueDepth");
 const CFStringRef kCGDisplayStreamYCbCrMatrix = CFSTR("YCbCrMatrix");
+const CFStringRef kCGDisplayStreamYCbCrMatrix_ITU_R_709_2 = CFSTR("ITU_R_709_2");
+const CFStringRef kCGDisplayStreamYCbCrMatrix_ITU_R_601_4 = CFSTR("ITU_R_601_4");
+const CFStringRef kCGDisplayStreamYCbCrMatrix_SMPTE_240M_1995 = CFSTR("SMPTE_240M_1995");

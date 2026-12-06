@@ -171,7 +171,19 @@
       "license": "APSL-2.0 AND BSD-4-Clause",
       "license_file": "third_party/licenses/Apple-Libc.txt",
       "recipe": "third_party/recipes/apple-libc-errors.json",
-      "patches": [],
+      "patches": [
+        {
+          "path": "third_party/patches/apple-libc-inet-net-prefix-bounds.patch",
+          "sha256": "c7eb8e4a0263a1b36e04b69c8cf617e62bb23924ad44be59c0501346c211a348",
+          "files": [
+            {
+              "path": "net/FreeBSD/inet_net_pton.c",
+              "original_sha256": "834932fe1a5cee537f5a995973df572b9a0074a0e228d960244d2fa4a1f7045b",
+              "patched_sha256": "932204271be0cd74892a04eae3fe9385a0d56924dc35d07480db27e52f111dbd"
+            }
+          ]
+        }
+      ],
       "dependencies": [
         "llvm-toolchain"
       ],
@@ -729,6 +741,17 @@
           ]
         },
         {
+          "path": "third_party/patches/objc4-arm64-static-block-callbacks.patch",
+          "sha256": "9ecc8cb5ef7c7d2bbb45139b1e49e66782bf3deca5a19292b0c479d344ab8c66",
+          "files": [
+            {
+              "path": "runtime/objc-block-trampolines.mm",
+              "original_sha256": "00389776309d6b217d3e97c5ec6831b5ba1a7d4c5307688f4cbd93231af618f2",
+              "patched_sha256": "e3c13b8a4c91023de1b20f40826e12fdbe804d291879310fe9cfec69e1e42d83"
+            }
+          ]
+        },
+        {
           "path": "third_party/patches/objc4-constant-string-tag.patch",
           "sha256": "34520596ada18a2558e6a3792326d934f1789b5b433e4487efb96886795f7921",
           "files": [
@@ -1088,6 +1111,22 @@
       "vendored_input": "third_party/public-suffix/public_suffix_list.dat"
     },
     {
+      "name": "mozilla-pac-utils",
+      "role": "Proxy auto-configuration JavaScript helpers embedded in guest CFNetwork",
+      "upstream": "https://github.com/mozilla/gecko-dev",
+      "version": "cedb1a0f212b15ecb86006146a04cdb597c9c38f",
+      "url": "https://api.github.com/repos/mozilla/gecko-dev/git/blobs/cedb1a0f212b15ecb86006146a04cdb597c9c38f",
+      "sha256": "b0554269d519a719f12406c51b0d38fdd778b4d93bb2fb316cc74dd91a85cdef",
+      "archive": "PACUtils.inc",
+      "source_directory": "src/frameworks/CFNetwork",
+      "vendored_input": "src/frameworks/CFNetwork/PACUtils.inc",
+      "license": "MPL-2.0",
+      "license_file": "third_party/licenses/MPL-2.0.txt",
+      "patches": [],
+      "dependencies": [],
+      "outputs": ["CFNetwork.framework/Versions/A/CFNetwork"]
+    },
+    {
       "name": "stb-image",
       "role": "Raster image codecs compiled into guest CoreGraphics",
       "upstream": "nothings/stb",
@@ -1261,6 +1300,54 @@
       "outputs": [
         "runtime/usr/lib/libexpat.1.dylib"
       ]
+    },
+    {
+      "name": "liblzma",
+      "role": "Harmony XAR LZMA codec and guest Mach-O liblzma ABI",
+      "upstream": "https://github.com/tukaani-project/xz",
+      "version": "5.8.4",
+      "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz",
+      "sha256": "4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b",
+      "archive": "xz-5.8.4.tar.xz",
+      "source_directory": "xz-5.8.4",
+      "license": "0BSD",
+      "license_file": "third_party/licenses/liblzma.txt",
+      "recipe": "third_party/recipes/liblzma-ohos.json",
+      "patches": [],
+      "dependencies": ["llvm-toolchain"],
+      "outputs": [".cache/xar-ohos/lib/liblzma.a", "runtime/usr/lib/liblzma.5.dylib", "runtime/arm64/usr/lib/liblzma.5.dylib"]
+    },
+    {
+      "name": "apple-ncurses",
+      "role": "guest-runtime",
+      "upstream": "https://github.com/apple-oss-distributions/ncurses",
+      "version": "ncurses-79",
+      "url": "https://codeload.github.com/apple-oss-distributions/ncurses/tar.gz/refs/tags/ncurses-79",
+      "sha256": "5a7bfa041c4b5f7da6ae8b45c8fd7df5595968168199237b52a5fa27f690a4d6",
+      "archive": "ncurses-79.tar.gz",
+      "source_directory": "ncurses-ncurses-79",
+      "license": "X11 AND APSL-1.0",
+      "license_file": "third_party/licenses/ncurses.txt",
+      "recipe": "third_party/recipes/apple-ncurses.json",
+      "patches": [],
+      "dependencies": ["llvm-toolchain"],
+      "outputs": ["runtime/usr/lib/libncurses.5.4.dylib", "runtime/usr/lib/libpanel.5.4.dylib"]
+    },
+    {
+      "name": "apple-libedit",
+      "role": "guest-runtime",
+      "upstream": "https://github.com/apple-oss-distributions/libedit",
+      "version": "libedit-65",
+      "url": "https://codeload.github.com/apple-oss-distributions/libedit/tar.gz/refs/tags/libedit-65",
+      "sha256": "f02b05ed8df11cff3e3e90c21d8ed1131ee395e9748b20b28c89fd7771956ebe",
+      "archive": "libedit-65.tar.gz",
+      "source_directory": "libedit-libedit-65",
+      "license": "BSD-3-Clause",
+      "license_file": "third_party/licenses/libedit.txt",
+      "recipe": "third_party/recipes/apple-libedit.json",
+      "patches": [],
+      "dependencies": ["llvm-toolchain", "apple-ncurses"],
+      "outputs": ["runtime/usr/lib/libedit.3.dylib"]
     },
     {
       "name": "libxml2",

@@ -138,6 +138,8 @@ extern "C" {
 int getattrlist(const char *, void *, void *, size_t, unsigned long);
 int getattrlistat(int, const char *, void *, void *, size_t, unsigned long);
 int fgetattrlist(int, void *, void *, size_t, unsigned long);
+int setattrlist(const char *, void *, void *, size_t, unsigned long);
+int fsetattrlist(int, void *, void *, size_t, unsigned long);
 int getattrlistbulk(int, void *, void *, size_t, uint64_t);
 int searchfs(const char *, struct fssearchblock *, unsigned long *, unsigned long,
              unsigned long, struct searchstate *);

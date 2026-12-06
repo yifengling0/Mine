@@ -3,11 +3,12 @@
 #import <AppKit/NSResponder.h>
 #import <AppKit/NSAppearance.h>
 #import <AppKit/NSAnimatablePropertyContainer.h>
-@class NSWindow, CALayer, NSCursor, NSImage, NSPasteboard, NSDraggingSession, NSDraggingItem, NSGestureRecognizer;
+@class NSWindow, CALayer, NSCursor, NSImage, NSBitmapImageRep, NSPasteboard, NSDraggingSession, NSDraggingItem, NSGestureRecognizer, NSShadow;
 @class NSPressureConfiguration;
 @protocol NSDraggingSource;
 typedef NSInteger NSFocusRingType;
 typedef NSInteger NSToolTipTag;
+typedef NSInteger NSTrackingRectTag;
 enum { NSFocusRingTypeDefault=0, NSFocusRingTypeNone=1, NSFocusRingTypeExterior=2 };
 typedef NSUInteger NSTouchTypeMask;
 enum { NSTouchTypeMaskDirect = 1UL << 0, NSTouchTypeMaskIndirect = 1UL << 1 };
@@ -53,6 +54,16 @@ FOUNDATION_EXPORT NSNotificationName const NSViewDidUpdateTrackingAreasNotificat
 @property(readonly, copy) NSArray<NSString *> *registeredDraggedTypes;
 - (instancetype)animator;
 @property(nonatomic) CGFloat alphaValue;
+@property(copy) NSShadow *shadow;
+@property BOOL canDrawConcurrently;
+@property BOOL canDrawSubviewsIntoLayer;
+@property(readonly) BOOL allowsVibrancy;
+@property(readonly) BOOL wantsDefaultClipping;
+@property BOOL clipsToBounds;
+@property(readonly) BOOL preservesContentDuringLiveResize;
+- (void)prepareForReuse;
+@property(copy) NSArray *contentFilters, *backgroundFilters;
+@property(retain) id compositingFilter;
 @property(nonatomic) NSFocusRingType focusRingType;
 + (NSFocusRingType)defaultFocusRingType;
 @property(nonatomic, copy) NSString *toolTip;
@@ -60,6 +71,7 @@ FOUNDATION_EXPORT NSNotificationName const NSViewDidUpdateTrackingAreasNotificat
 - (void)removeToolTip:(NSToolTipTag)tag;
 - (void)removeAllToolTips;
 - (instancetype)initWithFrame:(NSRect)rect;
+- (NSSize)sizeThatFits:(NSSize)size;
 @property NSRect frame, bounds;
 @property(nonatomic) BOOL postsFrameChangedNotifications, postsBoundsChangedNotifications;
 @property(readonly) NSEdgeInsets alignmentRectInsets;
@@ -143,7 +155,10 @@ FOUNDATION_EXPORT NSNotificationName const NSViewDidUpdateTrackingAreasNotificat
 - (void)setNeedsDisplayInRect:(NSRect)rect;
 - (void)display;
 - (void)displayIfNeeded;
+- (NSBitmapImageRep *)bitmapImageRepForCachingDisplayInRect:(NSRect)rect;
+- (void)cacheDisplayInRect:(NSRect)rect toBitmapImageRep:(NSBitmapImageRep *)bitmap;
 - (void)drawRect:(NSRect)dirtyRect;
+- (void)getRectsBeingDrawn:(const NSRect **)rects count:(NSInteger *)count;
 @end
 typedef NSString *NSUserInterfaceItemIdentifier;
 @protocol NSUserInterfaceItemIdentification <NSObject>

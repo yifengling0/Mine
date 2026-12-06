@@ -56,6 +56,10 @@ public struct TimeZone: ReferenceConvertible, Hashable, Codable, @unchecked Send
     }
     public var nextDaylightSavingTimeTransition: Date? { nextDaylightSavingTimeTransition(after: Date()) }
 
+    public func localizedName(for style: NSTimeZoneNameStyle, locale: Locale?) -> String? {
+        reference.localizedName(style, locale: locale?._bridgeToObjectiveC())
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         if lhs.updatesWithSystem || rhs.updatesWithSystem {
             return lhs.updatesWithSystem && rhs.updatesWithSystem

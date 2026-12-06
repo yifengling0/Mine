@@ -433,7 +433,14 @@ void runWindow(Capture &owner, const std::shared_ptr<WindowCaptureSource> &sourc
     }
 }
 int start(void *handle,const mine_screen_request *request) {
-    auto p=capture(handle);if(!p || !request || request->struct_size!=sizeof(*request) ||
+    auto p = capture(handle);
+    if (!p || !request || (request->struct_size != MINE_SCREEN_REQUEST_BASE_SIZE &&
+                          request->struct_size != sizeof(*request))) return MINE_CAPTURE_INVALID;
+    mine_screen_request normalized{};
+    std::memcpy(&normalized, request, request->struct_size);
+    normalized.struct_size = sizeof(normalized);
+    request = &normalized;
+    if(request->color_matrix > MINE_SCREEN_MATRIX_SMPTE_240M ||
         request->source_kind > MINE_SCREEN_SOURCE_OWN_WINDOW ||
         (request->source_kind == MINE_SCREEN_SOURCE_DISPLAY && !request->display_count) ||
         (request->source_kind == MINE_SCREEN_SOURCE_OWN_WINDOW && !request->window_id) ||
@@ -517,7 +524,9 @@ int copy(uint64_t token,const mine_screen_destination planes[3]) {
         result = h;
     } else {
         SwsContext *scale=sws_getContext(cw,ch,AV_PIX_FMT_BGRA,w,h,r.pixel_format==bgra?AV_PIX_FMT_BGRA:AV_PIX_FMT_NV12,SWS_BILINEAR,nullptr,nullptr,nullptr);if(!scale)return MINE_CAPTURE_MEMORY;
-        const int *matrix=sws_getCoefficients(SWS_CS_ITU709);sws_setColorspaceDetails(scale,matrix,1,matrix,r.pixel_format==bgra?1:0,0,1<<16,1<<16);
+        static constexpr int matrices[] = {SWS_CS_ITU709, SWS_CS_ITU601, SWS_CS_SMPTE240M};
+        const int *matrix = sws_getCoefficients(matrices[r.color_matrix]);
+        sws_setColorspaceDetails(scale,matrix,1,matrix,r.pixel_format==bgra?1:0,0,1<<16,1<<16);
         result=sws_scale(scale,source,sourceStrides,0,ch,destination,strides);sws_freeContext(scale);
     }
     if(result==int(h)){if(auto owner=p->origin.lock()){std::lock_guard lock(owner->mutex);owner->stats.cpu_output_bytes+=r.pixel_format==bgra?uint64_t(w)*h*4:uint64_t(w)*h+uint64_t((w+1)/2)*((h+1)/2)*2;}return MINE_CAPTURE_OK;}

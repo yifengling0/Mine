@@ -53,11 +53,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+char *getpass(const char *);
 struct timespec;
 int syscall(int, ...);
 int isatty(int);
 off_t lseek(int, off_t, int);
 int access(const char *, int);
+int faccessat(int, const char *, int, int);
 int unlink(const char *);
 void swab(const void *, void *, ssize_t);
 int rmdir(const char *);
@@ -68,13 +70,19 @@ int mkostemps(char *, int, int);
 int mkstempsat_np(int, char *, int);
 int mkostempsat_np(int, char *, int, int);
 int chdir(const char *);
+int fchdir(int);
 int chown(const char *, uid_t, gid_t);
 int fchown(int, uid_t, gid_t);
+int fchownat(int, const char *, uid_t, gid_t, int);
+int lchown(const char *, uid_t, gid_t);
 int gethostname(char *, size_t);
 char *getcwd(char *, size_t);
 ssize_t readlink(const char *, char *, size_t);
+ssize_t readlinkat(int, const char *, char *, size_t);
 int symlink(const char *, const char *);
+int symlinkat(const char *, int, const char *);
 int link(const char *, const char *);
+int linkat(int, const char *, int, const char *, int);
 int ftruncate(int, off_t);
 int truncate(const char *, off_t);
 int unlinkat(int, const char *, int);
@@ -92,8 +100,14 @@ int execvp(const char *, char *const[]);
 int execl(const char *, const char *, ...);
 int execle(const char *, const char *, ...);
 int execlp(const char *, const char *, ...);
+pid_t getpgid(pid_t);
+pid_t getpgrp(void);
 int setpgid(pid_t, pid_t);
+int setpgrp(void);
+pid_t getsid(pid_t);
 pid_t setsid(void);
+pid_t tcgetpgrp(int);
+int tcsetpgrp(int, pid_t);
 int getentropy(void *, size_t);
 int gethostuuid(unsigned char[16], const struct timespec *);
 int confstr(int, char *, size_t);

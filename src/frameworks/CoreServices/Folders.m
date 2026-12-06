@@ -4,7 +4,7 @@
 extern OSStatus mineFSDirectoryID(const FSRef *,int32_t *);
 
 static NSString *folderPath(FSVolumeRefNum domain,OSType type) {
-    NSUInteger domainMask;
+    NSSearchPathDomainMask domainMask;
     switch (domain) {
     case kUserDomain:case kOnAppropriateDisk:domainMask=NSUserDomainMask;break;
     case kOnSystemDisk:case kSystemDomain:domainMask=NSSystemDomainMask;break;
@@ -12,7 +12,7 @@ static NSString *folderPath(FSVolumeRefNum domain,OSType type) {
     case kNetworkDomain:domainMask=NSNetworkDomainMask;break;
     default:return nil;
     }
-    NSUInteger directory=0;
+    NSSearchPathDirectory directory;
     switch (type) {
     case kApplicationSupportFolderType:directory=NSApplicationSupportDirectory;break;
     case kCachedDataFolderType:directory=NSCachesDirectory;break;

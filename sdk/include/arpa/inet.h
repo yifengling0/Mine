@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
+#include <stddef.h>
 #include <netinet/in.h>
 #define INET_ADDRSTRLEN 16
 #define INET6_ADDRSTRLEN 46
@@ -18,9 +19,12 @@ static inline uint32_t ntohl(uint32_t value) { return htonl(value); }
 extern "C" {
 #endif
 int inet_pton(int, const char *, void *);
+int inet_net_pton(int, const char *, void *, size_t);
 in_addr_t inet_addr(const char *);
+int inet_aton(const char *, struct in_addr *);
 char *inet_ntoa(struct in_addr);
 const char *inet_ntop(int family,const void *address,char *buffer,socklen_t size);
+char *inet_net_ntop(int, const void *, int, char *, size_t);
 #ifdef __cplusplus
 }
 #endif

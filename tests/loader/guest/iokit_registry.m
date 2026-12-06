@@ -2,6 +2,7 @@
 #import "cocoa_check.h"
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
+#import <IOKit/IOCFPlugIn.h>
 #include <string.h>
 int main(void) {
     @autoreleasepool {
@@ -20,6 +21,33 @@ int main(void) {
         io_name_t name;CHECK(IOObjectGetClass(iterator,name)==0 && !strcmp(name,"IOUserIterator"));
         CHECK(IOObjectRelease(iterator)==0 && IOObjectRelease(iterator)==0);
         CHECK(mach_port_type(mach_task_self(),iterator,&type)==KERN_INVALID_NAME && !IOIteratorNext(iterator));
+        io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+        uint32_t busy = 1;
+        mach_timespec_t invalidTimeout = {0, 1000000000};
+        CHECK(!IOKitGetBusyState(kIOMainPortDefault, &busy) && !busy);
+        CHECK(!IOKitWaitQuiet(kIOMainPortDefault, NULL));
+        CHECK(IOKitWaitQuiet(kIOMainPortDefault, &invalidTimeout) == kIOReturnBadArgument);
+        CHECK(IOServiceAuthorize(IO_OBJECT_NULL, 0) == kIOReturnNoDevice);
+        if ([NSFileManager.defaultManager fileExistsAtPath:@"/sys/devices"]) {
+            CHECK(root && IOObjectConformsTo(root, "IORegistryEntry"));
+            CHECK(!IOServiceGetBusyState(root, &busy) && !busy && !IOServiceWaitQuiet(root, NULL));
+            CHECK(IOServiceAuthorize(root, kIOServiceInteractionAllowed) == kIOReturnNotPrivileged);
+            CFUUIDRef uuid = CFUUIDCreate(kCFAllocatorDefault);
+            CHECK(uuid);
+            IOCFPlugInInterface **plugin = (IOCFPlugInInterface **)&busy;
+            SInt32 score = 1;
+            CHECK(IOCreatePlugInInterfaceForService(root, uuid, uuid, &plugin, &score) ==
+                kIOReturnUnsupported && !plugin && !score);
+            CFRelease(uuid);
+            io_string_t path;
+            CHECK(!IORegistryEntryGetPath(root, "IOService", path) && !strcmp(path, "IOService:/"));
+            io_registry_entry_t roundtrip = IORegistryEntryFromPath(kIOMainPortDefault, path);
+            uint64_t before, after;
+            CHECK(roundtrip && !IORegistryEntryGetRegistryEntryID(root, &before));
+            CHECK(!IORegistryEntryGetRegistryEntryID(roundtrip, &after) && before == after);
+            CHECK(IORegistryEntryGetPath(root, "Unsupported", path) == kIOReturnUnsupported && !path[0]);
+            CHECK(!IOObjectRelease(roundtrip) && !IOObjectRelease(root));
+        }
         CFDictionaryRef unsupported=(CFDictionaryRef)[[NSDictionary alloc] initWithObjectsAndKeys:@1,@"unsupported",nil];
         CHECK(IOServiceGetMatchingServices(kIOMasterPortDefault,unsupported,&iterator)==kIOReturnUnsupported && !iterator);
         CHECK(!IOServiceGetMatchingService(kIOMasterPortDefault,IOServiceMatching("MineNotRegistered")));
@@ -34,6 +62,13 @@ int main(void) {
         NSUInteger sysfs=[NSFileManager.defaultManager contentsOfDirectoryAtPath:@"/sys/class/block" error:NULL].count;
         CHECK((!sysfs || count) && count<=sysfs);
         if(first){
+            io_string_t path;
+            CHECK(!IORegistryEntryGetPath(first, "IOService", path));
+            io_registry_entry_t fromPath = IORegistryEntryFromPath(kIOMainPortDefault, path);
+            uint64_t registryID, resolvedID;
+            CHECK(fromPath && !IORegistryEntryGetRegistryEntryID(first, &registryID));
+            CHECK(!IORegistryEntryGetRegistryEntryID(fromPath, &resolvedID) && registryID == resolvedID);
+            CHECK(!IOObjectRelease(fromPath));
             NSString *bsd=(id)IORegistryEntryCreateCFProperty(first,(CFStringRef)@"BSD Name",NULL,0);CHECK(bsd.length);
             NSNumber *size=(id)IORegistryEntryCreateCFProperty(first,(CFStringRef)@"Size",NULL,0);
             NSString *source=[@"/sys/class/block" stringByAppendingPathComponent:bsd];

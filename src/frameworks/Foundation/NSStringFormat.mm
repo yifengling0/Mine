@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #import "FoundationPrivate.h"
 #import "NSBundleLocalizationPrivate.h"
+#import <Foundation/MineValueShims.h>
 #import <Foundation/NSLocale.h>
 #include <algorithm>
 #include <climits>
@@ -266,7 +267,8 @@ double pluralNumber(Kind kind, const std::string &length, Argument &value) {
     mineRaise(NSInvalidArgumentException, @"Plural selection requires an exactly representable binary64 operand");
 }
 NSString *renderValues(NSString *format, id locale, const std::vector<Spec> &specs,
-                       const std::vector<Kind> &kinds, const std::vector<Argument> &values) {
+                       const std::vector<Kind> &kinds, const std::vector<Argument> &values,
+                       NSMutableArray *replacements = nil) {
     NSMutableString *out = [NSMutableString stringWithCapacity:format.length];
     NSString *decimalSeparator = [locale respondsToSelector:@selector(objectForKey:)] ?
         [locale objectForKey:NSLocaleDecimalSeparator] : nil;
@@ -280,6 +282,11 @@ NSString *renderValues(NSString *format, id locale, const std::vector<Spec> &spe
             [out appendString:@"%"];
             continue;
         }
+        const NSUInteger start = out.length;
+        auto recordReplacement = [&] {
+            if (replacements && out.length != start)
+                [replacements addObject:@[@(s.argument), @(start), @(out.length - start)]];
+        };
         if (s.pluralRule) {
             Argument value = values[s.argument];
             double number = pluralNumber(kinds[s.argument], s.length, value);
@@ -297,6 +304,7 @@ NSString *renderValues(NSString *format, id locale, const std::vector<Spec> &spe
             std::vector<Argument> branchValues(branchKinds.size());
             if (branchValues.size() > 1) branchValues[1] = value;
             [out appendString:renderValues(variant, locale, branchSpecs, branchKinds, branchValues)];
+            recordReplacement();
             continue;
         }
         int width = s.widthArgument ? values[s.widthArgument].i : s.width,
@@ -335,6 +343,7 @@ NSString *renderValues(NSString *format, id locale, const std::vector<Spec> &spe
             [out appendString:text];
             if (left)
                 appendSpaces(out, pad);
+            recordReplacement();
             continue;
         }
         std::string spec = "%" + s.flags;
@@ -370,16 +379,33 @@ NSString *renderValues(NSString *format, id locale, const std::vector<Spec> &spe
             text = [text stringByReplacingOccurrencesOfString:@"." withString:decimalSeparator
                 options:NSLiteralSearch range:NSMakeRange(0, text.length)];
         [out appendString:text];
+        recordReplacement();
     }
     if (last < format.length)
         [out appendString:[format substringFromIndex:last]];
     return [[out copy] autorelease];
 }
-NSString *formatted(NSString *format, id locale, va_list input) {
+Kind compatibleKind(Kind kind) {
+    if (kind == Kind::Long) return Kind::LongLong;
+    if (kind == Kind::ULong) return Kind::ULongLong;
+    return kind;
+}
+
+NSString *formatted(NSString *format, id locale, va_list input, NSArray<NSString *> *argumentTypes = nil,
+                    NSMutableArray *replacements = nil) {
     if (!format)
         mineRaise(NSInvalidArgumentException, @"Missing format string");
     std::vector<Kind> kinds(1, Kind::None);
     auto specs = parse(format, kinds);
+    if (argumentTypes) {
+        if (kinds.size() - 1 > argumentTypes.count) return nil;
+        for (size_t index = 1; index < kinds.size(); ++index) {
+            std::vector<Kind> expected(1, Kind::None);
+            parse(argumentTypes[index - 1], expected);
+            if (expected.size() != 2 || compatibleKind(expected[1]) != compatibleKind(kinds[index]))
+                return nil;
+        }
+    }
     std::vector<Argument> values(kinds.size());
     va_list args;
     va_copy(args, input);
@@ -410,10 +436,21 @@ NSString *formatted(NSString *format, id locale, va_list input) {
     } @finally {
         va_end(args);
     }
-    return renderValues(format, locale, specs, kinds, values);
+    return renderValues(format, locale, specs, kinds, values, replacements);
 }
 
 } // namespace
+
+NSString *MineFormatLocalizedString(NSString *format, NSLocale *locale, va_list arguments,
+                                    NSArray<NSString *> *argumentTypes, NSMutableArray *replacements) {
+    @try {
+        return formatted(format, locale, arguments, argumentTypes, replacements);
+    } @catch (NSException *exception) {
+        if ([exception.name isEqualToString:NSInvalidArgumentException]) return nil;
+        @throw;
+    }
+}
+
 @implementation NSString (MineFormatting)
 + (instancetype)stringWithFormat:(NSString *)fmt, ... {
     va_list args;

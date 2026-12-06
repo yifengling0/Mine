@@ -114,12 +114,16 @@ interruption error without replaying the requests. The `xpc_connections` test
 covers typed round trips, queue targeting, cancellation, malformed frames,
 peer credentials, and listener restarts across both guest architectures.
 
-This transport currently covers explicitly registered Mine listeners. Apple
-wire interoperability, privileged bootstrap, service-bundle launch through
-`xpc_main`, anonymous endpoints, and descriptor or shared-memory transfer over
-the C XPC transport remain outside this coverage. See Apple's
-[C XPC connections](https://developer.apple.com/documentation/xpc/xpc-connections)
-for the platform contract.
+`xpc_connection_create` can also locate an Application XPC service by bundle
+identifier and attach to its `xpc_main` listener. It uses Foundation's existing
+bundle validation and task launch. The private endpoint checks both process IDs
+and the effective user before delivering messages. The service process belongs
+to the connection. The test launches an embedded service through the C API on
+each guest architecture and checks a request and reply.
+
+Apple wire interoperability, privileged bootstrap, anonymous endpoints, and
+descriptor or shared-memory transfer remain outside this coverage. See
+[Apple's C XPC connections](https://developer.apple.com/documentation/xpc/xpc-connections).
 
 ## Real register sampling
 

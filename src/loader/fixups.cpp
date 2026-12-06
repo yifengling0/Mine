@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "loader.hpp"
-#include "../arm64/cpu.hpp"
+#include "image.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
+#include <set>
+#include <tuple>
 
 namespace mine {
 namespace {
@@ -70,7 +71,7 @@ void writeptr(uint8_t *p, uint64_t v) {
     std::memcpy(p, &v, 8);
 }
 } // namespace
-void Loader::read_exports(Image &image) {
+void read_image_exports(Image &image) {
     auto r = image.file.exports;
     if (!r.size) {
         for (auto &s : image.file.symbols)
@@ -141,7 +142,7 @@ void Loader::read_exports(Image &image) {
     };
     walk(walk, 0, 0);
 }
-void Loader::rebase(Image &image) {
+void rebase_image(Image &image) {
     auto r = image.file.rebase;
     if (!r.size)
         return;
@@ -206,10 +207,13 @@ void Loader::rebase(Image &image) {
     // A complete final instruction may terminate at the declared range end.
     // Stream reads still reject truncated operands before reaching this point.
 }
-void Loader::bind(Image &image, Range r, bool lazy, bool weak_stream, bool defer) {
+namespace {
+template <bool collect_only, typename Visitor>
+void walk_bind_stream(const MachO &file, Range r, bool lazy, bool weak_stream,
+                      uint64_t max_slots, Visitor visit) {
     if (!r.size)
         return;
-    Stream s{image.file.range_bytes(r)};
+    Stream s{file.range_bytes(r)};
     size_t segment = SIZE_MAX;
     uint64_t off = 0;
     int ordinal = weak_stream ? -3 : 0;
@@ -217,36 +221,12 @@ void Loader::bind(Image &image, Range r, bool lazy, bool weak_stream, bool defer
     int64_t addend = 0;
     std::string name;
     uint64_t record = 0;
-    uintptr_t helper_start = 0, helper_size = 0;
-    if (defer)
-        for (const auto &seg : image.file.segments)
-            for (const auto &section : seg.sections)
-                if ((seg.prot & 4) && section.name == "__stub_helper") {
-                    helper_start = image.slide + section.address;
-                    helper_size = section.size;
-                }
     auto one = [&]() {
         if (type != 1)
             throw Error("bind_type", "only pointer binds are supported");
         if (name.empty())
             malformed("bind without symbol");
-        auto p = image.location(segment, off);
-        // Only writable, rebased linker helper slots support first-call patching.
-        // Other lazy-stream layouts retain their existing eager fixup behavior.
-        auto helper = readptr(p);
-        if (defer && helper >= helper_start && helper - helper_start < helper_size &&
-            (image.file.segments[segment].prot & 2) && !(reinterpret_cast<uintptr_t>(p) % 8)) {
-            if (ordinal > int(image.deps.size()) || ordinal < -3)
-                malformed("lazy bind ordinal out of range");
-            LazyBind binding{reinterpret_cast<uintptr_t *>(p), helper, name, ordinal, addend,
-                             bool(flags & 1)};
-            if (!image.lazy_binds.emplace(record, std::move(binding)).second)
-                malformed("multiple lazy pointers for one stub helper record");
-            advance(off, 8);
-            return;
-        }
-        auto value = resolve(image, name, weak_stream ? -3 : ordinal, (flags & 1) != 0, addend == 0);
-        writeptr(p, value ? *value + addend : 0);
+        visit(segment, off, record, name, weak_stream ? -3 : ordinal, (flags & 1) != 0, addend);
         advance(off, 8);
     };
     while (s.pos < s.bytes.data.size()) {
@@ -309,11 +289,19 @@ void Loader::bind(Image &image, Range r, bool lazy, bool weak_stream, bool defer
         case 0xc0: {
             auto count = s.uleb();
             auto skip = s.uleb();
-            if (count > image.mapping_size / 8)
+            if (count > max_slots)
                 malformed("excessive bind count");
-            for (uint64_t i = 0; i < count; ++i) {
-                one();
-                bind_delta(off, skip);
+            if constexpr (collect_only) {
+                if (count) {
+                    one();
+                    // One import covers the repeated slots; keep the next offset.
+                    bind_delta(off, skip + (count - 1) * (8 + skip));
+                }
+            } else {
+                for (uint64_t i = 0; i < count; ++i) {
+                    one();
+                    bind_delta(off, skip);
+                }
             }
             break;
         }
@@ -324,54 +312,60 @@ void Loader::bind(Image &image, Range r, bool lazy, bool weak_stream, bool defer
     // A complete instruction may end at the declared stream boundary.
     // Stream operand reads still reject truncated ULEB/SLEB/string data.
 }
-void Loader::chained(Image &image) {
+} // namespace
+
+std::vector<MachOImport> MachO::legacy_imports() const {
+    std::set<std::tuple<std::string, int, bool>> seen;
+    std::vector<MachOImport> imports;
+    auto collect = [&](size_t, uint64_t, uint64_t, const std::string &name, int ordinal,
+                       bool weak, int64_t addend) {
+        if (seen.emplace(name, ordinal, weak).second)
+            imports.push_back({name, ordinal, weak, addend});
+    };
+    walk_bind_stream<true>(*this, bind, false, false, UINT64_MAX, collect);
+    walk_bind_stream<true>(*this, lazy_bind, true, false, UINT64_MAX, collect);
+    walk_bind_stream<true>(*this, weak_bind, false, true, UINT64_MAX, collect);
+    return imports;
+}
+
+void bind_image(Image &image, Range r, bool lazy, bool weak_stream, bool defer, const ImportResolver &resolve) {
+    if (!r.size)
+        return;
+    uintptr_t helper_start = 0, helper_size = 0;
+    if (defer)
+        for (const auto &seg : image.file.segments)
+            for (const auto &section : seg.sections)
+                if ((seg.prot & 4) && section.name == "__stub_helper") {
+                    helper_start = image.slide + section.address;
+                    helper_size = section.size;
+                }
+    auto apply = [&](size_t segment, uint64_t off, uint64_t record, const std::string &name,
+                     int ordinal, bool weak, int64_t addend) {
+        auto p = image.location(segment, off);
+        // Only writable, rebased linker helper slots support first-call patching.
+        // Other lazy-stream layouts retain their existing eager fixup behavior.
+        auto helper = readptr(p);
+        if (defer && helper >= helper_start && helper - helper_start < helper_size &&
+            (image.file.segments[segment].prot & 2) && !(reinterpret_cast<uintptr_t>(p) % 8)) {
+            if (ordinal > int(image.deps.size()) || ordinal < -3)
+                malformed("lazy bind ordinal out of range");
+            LazyBind binding{reinterpret_cast<uintptr_t *>(p), helper, name, ordinal, addend, weak};
+            if (!image.lazy_binds.emplace(record, std::move(binding)).second)
+                malformed("multiple lazy pointers for one stub helper record");
+            return;
+        }
+        auto value = resolve(image, name, ordinal, weak, addend == 0);
+        writeptr(p, value ? *value + addend : 0);
+    };
+    walk_bind_stream<false>(image.file, r, lazy, weak_stream, image.mapping_size / 8, apply);
+}
+void fixup_chained_image(Image &image, const ImportResolver &resolve, const PointerSigner &sign) {
     auto r = image.file.chained;
     if (!r.size)
         return;
     auto b = image.file.range_bytes(r);
-    b.check(0, 28);
-    if (b.u32(0) != 0 || b.u32(24) != 0)
-        throw Error("chained_version", "unsupported chained-fixup version or compressed symbols");
-    auto starts = b.u32(4), imports = b.u32(8), symbols = b.u32(12), count = b.u32(16),
-         format = b.u32(20);
-    uint32_t stride = format == 1 ? 4 : format == 2 ? 8 : format == 3 ? 16 : 0;
-    if (!stride)
-        throw Error("chained_imports", "unsupported chained import format");
-    b.check(imports, uint64_t(count) * stride);
-    b.check(symbols, 0);
-    struct Import {
-        std::string name;
-        int ordinal;
-        bool weak;
-        int64_t addend;
-    };
-    std::vector<Import> table;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint64_t p = imports + uint64_t(i) * stride;
-        auto bits = b.u32(p);
-        uint64_t nameoff;
-        int ordinal;
-        bool weak;
-        int64_t addend = 0;
-        if (format == 3) {
-            auto wide = b.u64(p);
-            ordinal = int(wide & 0xffff);
-            if (ordinal > 0xfff0)
-                ordinal -= 0x10000;
-            weak = (wide >> 16) & 1;
-            nameoff = wide >> 32;
-            addend = int64_t(b.u64(p + 8));
-        } else {
-            ordinal = int(bits & 255);
-            if (ordinal > 0xf0)
-                ordinal -= 0x100;
-            weak = (bits >> 8) & 1;
-            nameoff = bits >> 9;
-            if (format == 2)
-                addend = int32_t(b.u32(p + 4));
-        }
-        table.push_back({b.str(uint64_t(symbols) + nameoff, b.data.size()), ordinal, weak, addend});
-    }
+    auto table = image.file.chained_imports();
+    auto starts = b.u32(4);
     auto nseg = b.u32(starts);
     if (nseg > image.file.segments.size())
         malformed("too many chained segments");
@@ -437,12 +431,12 @@ void Loader::chained(Image &image) {
                         value = (pointer_format == 1 ? (target + image.slide) : (image.header + target)) |
                                 (high << 56);
                     }
-                    if (auth && value && image.translation) {
+                    if (auth && value && sign) {
                         const auto diversity = uint16_t(raw >> 32);
                         const uint64_t modifier = raw & (1ull << 48)
                                                         ? arm64e_blend_discriminator(uintptr_t(p), diversity)
                                                         : diversity;
-                        value = image.translation->signPointer(raw >> 49 & 3, value, modifier);
+                        value = sign(raw >> 49 & 3, value, modifier);
                     }
                 } else {
                     next = (raw >> 51) & 0xfff;

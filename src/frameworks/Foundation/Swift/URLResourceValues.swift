@@ -19,12 +19,35 @@ public typealias URLResourceKey = NSURLResourceKey
 public struct URLResourceValues {
     public var allValues: [URLResourceKey : Any]
 
-    public init() { allValues = [:] }
-    public init(allValues: [URLResourceKey : Any]) { self.allValues = allValues }
+    private var updatedKeys: Set<URLResourceKey>
+
+    public init() { self.init(allValues: [:]) }
+    public init(allValues: [URLResourceKey : Any]) {
+        self.allValues = allValues
+        updatedKeys = Set(allValues.keys)
+    }
+
+    init(readValues: [URLResourceKey: Any]) {
+        allValues = readValues
+        updatedKeys = []
+    }
+
+    var updatedValues: [String: Any] {
+        var values: [String: Any] = [:]
+        for key in updatedKeys {
+            values[key.rawValue] = allValues[key]
+        }
+        return values
+    }
+
+    private mutating func update(_ value: Any?, for key: URLResourceKey) {
+        allValues[key] = value
+        updatedKeys.insert(key)
+    }
 
     public var name: String? {
         get { allValues[.nameKey] as? String }
-        set { allValues[.nameKey] = newValue }
+        set { update(newValue, for: .nameKey) }
     }
 
     public var isDirectory: Bool? {
@@ -45,5 +68,32 @@ public struct URLResourceValues {
     public var path: String? {
         get { allValues[.pathKey] as? String }
         set { allValues[.pathKey] = newValue }
+    }
+
+    public var isReadable: Bool? { allValues[.isReadableKey] as? Bool }
+    public var isWritable: Bool? { allValues[.isWritableKey] as? Bool }
+    public var isExecutable: Bool? { allValues[.isExecutableKey] as? Bool }
+    public var isAliasFile: Bool? { allValues[.isAliasFileKey] as? Bool }
+    public var isSymbolicLink: Bool? { allValues[.isSymbolicLinkKey] as? Bool }
+
+    public var isUserImmutable: Bool? {
+        get { allValues[.isUserImmutableKey] as? Bool }
+        set { update(newValue, for: .isUserImmutableKey) }
+    }
+    public var isHidden: Bool? {
+        get { allValues[.isHiddenKey] as? Bool }
+        set { update(newValue, for: .isHiddenKey) }
+    }
+    public var hasHiddenExtension: Bool? {
+        get { allValues[.hasHiddenExtensionKey] as? Bool }
+        set { update(newValue, for: .hasHiddenExtensionKey) }
+    }
+    public var creationDate: Date? {
+        get { allValues[.creationDateKey] as? Date }
+        set { update(newValue, for: .creationDateKey) }
+    }
+    public var contentModificationDate: Date? {
+        get { allValues[.contentModificationDateKey] as? Date }
+        set { update(newValue, for: .contentModificationDateKey) }
     }
 }

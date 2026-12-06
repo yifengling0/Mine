@@ -30,7 +30,10 @@
 FOUNDATION_EXPORT BOOL mineMenuHandleEvent(NSEvent *event);
 // Display title only; keyEquivalent retains its original event characters.
 FOUNDATION_EXPORT NSString *mineMenuShortcutTitle(NSMenuItem *item);
+FOUNDATION_EXPORT void mineMenuPopUpContext(NSMenu *menu,NSEvent *event,NSView *view);
 FOUNDATION_EXPORT BOOL mineMenuPopUp(NSMenu *menu,NSMenuItem *item,NSPoint location,NSView *view);
+FOUNDATION_EXPORT void mineMenuCancelTracking(NSMenu *menu);
+FOUNDATION_EXPORT NSMenuItem *mineMenuHighlightedItem(NSMenu *menu);
 FOUNDATION_EXPORT void mineMenuMainMenuChanged(void);
 FOUNDATION_EXPORT void mineMenuAppearanceChanged(NSMenu *menu);
 FOUNDATION_EXPORT void mineMenuOwnerHidden(NSWindow *owner);

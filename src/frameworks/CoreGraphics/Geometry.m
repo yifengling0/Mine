@@ -330,6 +330,14 @@ RECT_EXPORT(bool,CGRectIsNull) { return CGRectIsNull(r); }
 uint32_t CGDisplayIsMain(CGDirectDisplayID display) {
     return display && display==CGMainDisplayID();
 }
+@interface MineCGEventSource : NSObject {
+ @public
+    CGEventSourceStateID stateID;
+}
+@end
+@implementation MineCGEventSource
+@end
+
 @interface MineCGEvent : NSObject {
  @public
     BOOL live;
@@ -338,9 +346,17 @@ uint32_t CGDisplayIsMain(CGDirectDisplayID display) {
     CGKeyCode keyCode;
     CGEventFlags flags;
     CGEventTimestamp timestamp;
+    CGEventSourceStateID sourceState;
+    NSMutableDictionary *integerFields;
+    NSData *unicode;
 }
 @end
 @implementation MineCGEvent
+- (void)dealloc {
+    [integerFields release];
+    [unicode release];
+    [super dealloc];
+}
 @end
 @interface NSObject (MineQuartzMouse)
 + (NSPoint)mouseLocation;
@@ -356,9 +372,17 @@ static CGPoint quartzMouse(void) {
     CGRect bounds=CGDisplayBounds(CGMainDisplayID());
     return (CGPoint){point.x,bounds.origin.y+bounds.size.height-point.y};
 }
+CGEventSourceRef CGEventSourceCreate(CGEventSourceStateID stateID) {
+    if (stateID != kCGEventSourceStatePrivate && stateID != kCGEventSourceStateCombinedSessionState &&
+        stateID != kCGEventSourceStateHIDSystemState) return NULL;
+    MineCGEventSource *source = [MineCGEventSource new];
+    source->stateID = stateID;
+    return (CGEventSourceRef)source;
+}
 CGEventRef CGEventCreate(CGEventSourceRef source) {
-    (void)source;
     MineCGEvent *event=[MineCGEvent new];
+    event->sourceState = [(id)source isKindOfClass:MineCGEventSource.class] ?
+        ((MineCGEventSource *)source)->stateID : kCGEventSourceStateCombinedSessionState;
     event->live=YES;
     event->location=quartzMouse();
     event->timestamp=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -398,6 +422,38 @@ CGEventTimestamp CGEventGetTimestamp(CGEventRef event) {
 }
 CGEventType CGEventGetType(CGEventRef event) {
     return [(id)event isKindOfClass:MineCGEvent.class] ? ((MineCGEvent *)event)->type : 0;
+}
+int64_t CGEventGetIntegerValueField(CGEventRef event, CGEventField field) {
+    if (![(id)event isKindOfClass:MineCGEvent.class]) return 0;
+    MineCGEvent *value = (MineCGEvent *)event;
+    if (field == kCGKeyboardEventKeycode) return value->keyCode;
+    if (field == kCGEventSourceStateID) return value->sourceState;
+    return [value->integerFields[@(field)] longLongValue];
+}
+void CGEventSetIntegerValueField(CGEventRef event, CGEventField field, int64_t number) {
+    if (![(id)event isKindOfClass:MineCGEvent.class]) return;
+    MineCGEvent *value = (MineCGEvent *)event;
+    if (field == kCGKeyboardEventKeycode) { value->keyCode = (CGKeyCode)number; return; }
+    if (field == kCGEventSourceStateID) { value->sourceState = (CGEventSourceStateID)number; return; }
+    if (!value->integerFields) value->integerFields = [NSMutableDictionary new];
+    value->integerFields[@(field)] = @(number);
+}
+void CGEventKeyboardSetUnicodeString(CGEventRef event, size_t length, const UniChar *text) {
+    if (![(id)event isKindOfClass:MineCGEvent.class] || (length && !text) ||
+        length > SIZE_MAX / sizeof(*text)) return;
+    MineCGEvent *value = (MineCGEvent *)event;
+    NSData *replacement = length ? [[NSData alloc] initWithBytes:text length:length * sizeof(*text)] : nil;
+    [value->unicode release];
+    value->unicode = replacement;
+}
+void CGEventKeyboardGetUnicodeString(CGEventRef event, size_t capacity, size_t *length, UniChar *text) {
+    if (length) *length = 0;
+    if (![(id)event isKindOfClass:MineCGEvent.class]) return;
+    NSData *unicode = ((MineCGEvent *)event)->unicode;
+    size_t count = unicode.length / sizeof(*text);
+    if (length) *length = count;
+    if (text && count && capacity)
+        memcpy(text, unicode.bytes, (count < capacity ? count : capacity) * sizeof(*text));
 }
 CGPoint CGEventGetLocation(CGEventRef event) {
     MineCGEvent *value=[(id)event isKindOfClass:MineCGEvent.class]?(MineCGEvent *)event:nil;
@@ -565,6 +621,7 @@ uint32_t CGDisplayIsAsleep(CGDirectDisplayID display) { (void)display; return 0;
 uint32_t CGDisplayIsOnline(CGDirectDisplayID display) {
     return display && !NSIsEmptyRect(CGDisplayBounds(display));
 }
+uint32_t CGDisplayIsActive(CGDirectDisplayID display) { return CGDisplayIsOnline(display); }
 uint32_t CGDisplayMirrorsDisplay(CGDirectDisplayID display) { (void)display; return 0; }
 uint32_t CGDisplayModelNumber(CGDirectDisplayID display) { (void)display; return 0; }
 uint32_t CGDisplaySerialNumber(CGDirectDisplayID display) { (void)display; return 0; }
@@ -598,13 +655,11 @@ CGError CGGetDisplaysWithRect(CGRect rect, uint32_t maxDisplays, CGDirectDisplay
  * events are MineCGEvent records; posting reaches the guest NSEvent queue and
  * host-global taps are refused because the Wayland client has no input master. */
 CGEventRef CGEventCreateMouseEvent(void *source, uint32_t type, CGPoint location, uint32_t button) {
-    (void)source;
-    (void)button;
-    MineCGEvent *event = [MineCGEvent new];
+    MineCGEvent *event = (MineCGEvent *)CGEventCreate((CGEventSourceRef)source);
     event->live = NO;
     event->location = location;
     event->type = type;
-    event->timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    CGEventSetIntegerValueField((CGEventRef)event, kCGMouseEventButtonNumber, button);
     return (CGEventRef)event;
 }
 void CGEventPost(uint32_t tap, CGEventRef event) {
@@ -612,6 +667,11 @@ void CGEventPost(uint32_t tap, CGEventRef event) {
      * are the caller's retained records and posting is a verified no-op. */
     (void)tap;
     (void)event;
+}
+void *CGEventTapCreate(uint32_t tap, uint32_t place, uint32_t options, uint64_t eventsOfInterest,
+                       void *callback, void *userInfo) {
+    (void)tap; (void)place; (void)options; (void)eventsOfInterest; (void)callback; (void)userInfo;
+    return NULL;
 }
 void *CGEventTapCreateForPid(int pid, uint32_t location, uint32_t placement, uint32_t events,
                              void *callback, void *userInfo) {

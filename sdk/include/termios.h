@@ -77,6 +77,13 @@ struct termios { tcflag_t c_iflag,c_oflag,c_cflag,c_lflag; cc_t c_cc[20];speed_t
 #define TCSADRAIN 1
 #define TCSAFLUSH 2
 #define TCSASOFT 0x10
+#define TCIFLUSH 1
+#define TCOFLUSH 2
+#define TCIOFLUSH 3
+#define TCOOFF 1
+#define TCOON 2
+#define TCIOFF 3
+#define TCION 4
 #define B0 0
 #define B50 50
 #define B75 75
@@ -103,6 +110,10 @@ struct termios { tcflag_t c_iflag,c_oflag,c_cflag,c_lflag; cc_t c_cc[20];speed_t
 __BEGIN_DECLS
 int tcgetattr(int, struct termios *);
 int tcsetattr(int, int, const struct termios *);
+int tcdrain(int);
+int tcflush(int, int);
+int tcflow(int, int);
+int tcsendbreak(int, int);
 speed_t cfgetispeed(const struct termios *);
 speed_t cfgetospeed(const struct termios *);
 int cfsetispeed(struct termios *,speed_t);

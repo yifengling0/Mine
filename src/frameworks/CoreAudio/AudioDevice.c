@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 struct MineAudioIOProc {
     AudioDeviceID device;
     AudioDeviceIOProc callback;
@@ -120,4 +121,38 @@ OSStatus AudioDeviceStop(AudioDeviceID device,AudioDeviceIOProcID proc) {
 OSStatus AudioDeviceDestroyIOProcID(AudioDeviceID device,AudioDeviceIOProcID proc) {
     OSStatus error=AudioDeviceStop(device,proc);if(error)return error;
     pthread_mutex_destroy(&proc->lock);free(proc);return 0;
+}
+uint64_t AudioGetCurrentHostTime(void) {
+    return mach_absolute_time();
+}
+double AudioGetHostClockFrequency(void) {
+    mach_timebase_info_data_t tb = {0, 0};
+    mach_timebase_info(&tb);
+    if (!tb.numer || !tb.denom) return 1000000000.0;
+    return 1000000000.0 * (double)tb.denom / (double)tb.numer;
+}
+static uint64_t scaleTicks(uint64_t value, uint32_t numerator, uint32_t denominator) {
+    if (!numerator || !denominator || numerator == denominator) return value;
+    uint64_t whole = value / denominator;
+    uint64_t fraction = (value % denominator) * numerator / denominator;
+    if (whole > (UINT64_MAX - fraction) / numerator) return UINT64_MAX;
+    return whole * numerator + fraction;
+}
+uint64_t AudioConvertHostTimeToNanos(uint64_t hostTime) {
+    mach_timebase_info_data_t timebase = {0};
+    mach_timebase_info(&timebase);
+    return scaleTicks(hostTime, timebase.numer, timebase.denom);
+}
+uint64_t AudioConvertNanosToHostTime(uint64_t nanoseconds) {
+    mach_timebase_info_data_t timebase = {0};
+    mach_timebase_info(&timebase);
+    return scaleTicks(nanoseconds, timebase.denom, timebase.numer);
+}
+uint32_t AudioGetHostClockMinimumTimeDelta(void) {
+    struct timespec resolution;
+    if (clock_getres(CLOCK_UPTIME_RAW, &resolution)) return 1;
+    uint64_t ticks = AudioConvertNanosToHostTime(
+        (uint64_t)resolution.tv_sec * 1000000000 + resolution.tv_nsec);
+    if (!ticks) return 1;
+    return ticks > UINT32_MAX ? UINT32_MAX : (uint32_t)ticks;
 }

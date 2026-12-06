@@ -344,6 +344,9 @@ int main(int argc,char **argv) {
         NSRect screenRect=[a convertRectToScreen:NSMakeRect(-2,4,9,11)];
         CHECK(NSEqualRects(screenRect,NSMakeRect(11,-3,9,11)));
         CHECK(NSEqualRects([a convertRectFromScreen:screenRect],NSMakeRect(-2,4,9,11)));
+        NSPoint screenPoint = [a convertPointToScreen:NSMakePoint(-2,4)];
+        CHECK(NSEqualPoints(screenPoint, screenRect.origin));
+        CHECK(NSEqualPoints([a convertPointFromScreen:screenPoint], NSMakePoint(-2,4)));
         CHECK(a.restorable && !b.restorable);
         a.restorable=NO;a.styleMask=NSWindowStyleMaskTitled;CHECK(!a.restorable);
         a.styleMask=NSWindowStyleMaskTitled|NSWindowStyleMaskResizable;

@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 extern CFStringRef const kSecBase64Encoding;
+extern CFStringRef const kSecBase32Encoding;
 extern CFStringRef const kSecEncodeTypeAttribute;
 extern CFStringRef const kSecEncodeLineLengthAttribute;
 extern CFStringRef const kSecLineLength64;

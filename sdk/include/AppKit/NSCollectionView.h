@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 #import <AppKit/NSViewController.h>
+#import <AppKit/NSDragging.h>
 @class NSCollectionView, NSCollectionViewItem, NSCollectionViewLayout, NSCollectionViewFlowLayout, NSImageView, NSTextField;
 typedef NSUInteger NSCollectionViewItemHighlightState, NSCollectionViewScrollPosition;
 typedef NSInteger NSCollectionViewScrollDirection, NSCollectionElementCategory;
@@ -33,6 +34,9 @@ FOUNDATION_EXPORT NSString *const NSCollectionElementKindSectionHeader, *const N
 @property(readonly) NSSize collectionViewContentSize;
 - (void)prepareLayout;
 - (void)invalidateLayout;
++ (Class)invalidationContextClass;
+- (void)invalidateLayoutWithContext:(id)context;
+- (id)invalidationContextForBoundsChange:(NSRect)newBounds;
 - (NSArray<NSCollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(NSRect)rect;
 - (NSCollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)path;
 - (NSCollectionViewLayoutAttributes *)layoutAttributesForSupplementaryViewOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)path;
@@ -44,6 +48,13 @@ FOUNDATION_EXPORT NSString *const NSCollectionElementKindSectionHeader, *const N
 @property(nonatomic) NSEdgeInsets sectionInset;
 @property(nonatomic) NSCollectionViewScrollDirection scrollDirection;
 @property(nonatomic) BOOL sectionHeadersPinToVisibleBounds, sectionFootersPinToVisibleBounds;
+@end
+@interface NSCollectionViewGridLayout : NSCollectionViewLayout
+@property(nonatomic) NSEdgeInsets margins;
+@property(nonatomic) CGFloat minimumInteritemSpacing, minimumLineSpacing;
+@property(nonatomic) NSUInteger maximumNumberOfRows, maximumNumberOfColumns;
+@property(nonatomic) NSSize minimumItemSize, maximumItemSize;
+@property(nonatomic, copy) NSArray<NSColor *> *backgroundColors;
 @end
 @interface NSCollectionViewItem : NSViewController
 @property(nonatomic, getter=isSelected) BOOL selected;
@@ -81,7 +92,8 @@ FOUNDATION_EXPORT NSString *const NSCollectionElementKindSectionHeader, *const N
 - (NSSize)collectionView:(NSCollectionView *)view layout:(NSCollectionViewLayout *)layout referenceSizeForFooterInSection:(NSInteger)section;
 @end
 
-@interface NSCollectionView : NSView
+@interface NSCollectionView : NSView <NSDraggingSource>
+- (void)setDraggingSourceOperationMask:(NSDragOperation)mask forLocal:(BOOL)local;
 @property(nonatomic, assign) id<NSCollectionViewDataSource> dataSource;
 @property(nonatomic, assign) id<NSCollectionViewDelegate> delegate;
 @property(nonatomic, retain) NSCollectionViewLayout *collectionViewLayout;
@@ -91,10 +103,32 @@ FOUNDATION_EXPORT NSString *const NSCollectionElementKindSectionHeader, *const N
 @property(nonatomic, copy) NSIndexSet *selectionIndexes;
 @property(nonatomic, copy) NSArray *content, *backgroundColors;
 @property(nonatomic, retain) NSCollectionViewItem *itemPrototype;
+@property(nonatomic) NSSize minItemSize, maxItemSize;
+@property(nonatomic) NSUInteger maxNumberOfRows, maxNumberOfColumns;
+@property(nonatomic, retain) NSView *backgroundView;
+@property(nonatomic) BOOL backgroundViewScrollsWithContent;
 @property(readonly) NSInteger numberOfSections;
 @property(readonly, copy) NSArray<NSCollectionViewItem *> *visibleItems;
 @property(readonly, copy) NSSet<NSIndexPath *> *indexPathsForVisibleItems;
 - (NSInteger)numberOfItemsInSection:(NSInteger)section;
+- (NSCollectionViewItem *)newItemForRepresentedObject:(id)object;
+- (NSCollectionViewItem *)itemAtIndex:(NSUInteger)index;
+- (NSRect)frameForItemAtIndex:(NSUInteger)index;
+- (NSRect)frameForItemAtIndex:(NSUInteger)index withNumberOfItems:(NSUInteger)numberOfItems;
+- (NSCollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)indexPath;
+- (NSCollectionViewLayoutAttributes *)layoutAttributesForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)indexPath;
+- (NSView *)supplementaryViewForElementKind:(NSString *)kind atIndexPath:(NSIndexPath *)path;
+- (NSArray<NSView *> *)visibleSupplementaryViewsOfKind:(NSString *)kind;
+- (NSSet<NSIndexPath *> *)indexPathsForVisibleSupplementaryElementsOfKind:(NSString *)kind;
+- (void)registerClass:(Class)cls forSupplementaryViewOfKind:(NSString *)kind withIdentifier:(NSUserInterfaceItemIdentifier)identifier;
+- (void)registerNib:(NSNib *)nib forSupplementaryViewOfKind:(NSString *)kind withIdentifier:(NSUserInterfaceItemIdentifier)identifier;
+- (NSView *)makeSupplementaryViewOfKind:(NSString *)kind withIdentifier:(NSUserInterfaceItemIdentifier)identifier forIndexPath:(NSIndexPath *)path;
+- (void)reloadSections:(NSIndexSet *)sections;
+- (void)insertSections:(NSIndexSet *)sections;
+- (void)deleteSections:(NSIndexSet *)sections;
+- (void)moveSection:(NSInteger)section toSection:(NSInteger)newSection;
+- (void)selectAll:(id)sender;
+- (void)deselectAll:(id)sender;
 - (NSCollectionViewItem *)itemAtIndexPath:(NSIndexPath *)path;
 - (NSIndexPath *)indexPathForItem:(NSCollectionViewItem *)item;
 - (NSIndexPath *)indexPathForItemAtPoint:(NSPoint)point;

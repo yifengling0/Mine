@@ -31,6 +31,7 @@ typedef struct {
     WebKitWebContext *context;
     WebKitUserContentManager *manager;
     WebKitCookieManager *cookies;
+    WebKitWebsiteDataManager *data_manager;
     GMainLoop *store_loop;
     GByteArray *input;
     GHashTable *schemes, *scheme_tasks;
@@ -40,7 +41,7 @@ typedef struct {
     gboolean pending_load, failed, disconnected;
     gboolean accelerated, focused, refresh_pending, refresh_again;
     gboolean snapshot_paint, rendered_again;
-    guint refresh_source;
+    guint refresh_source, input_source;
 #ifdef MINE_WEB_WPE
     WPEModifiers buttons;
     double pointer_x,pointer_y;
@@ -194,7 +195,7 @@ static void stop_session(Session *session) {
     if (session->store_loop)
         g_main_loop_quit(session->store_loop);
 #ifndef MINE_WEB_WPE
-    else
+    else if (gtk_main_level() > 0)
         gtk_main_quit();
 #endif
 }
@@ -908,6 +909,11 @@ static SoupCookie *cookie_to_delete(const char *bytes, uint32_t length) {
     return cookie;
 }
 
+static void cookies_changed(WebKitCookieManager *manager, gpointer data) {
+    (void)manager;
+    emit_text(data, MINE_WEB_COOKIES_CHANGED, 0, 0, NULL);
+}
+
 static void cookie_deleted(GObject *object, GAsyncResult *result, gpointer data) {
     g_autofree Request *request = data;
     g_autoptr(GError) error = NULL;
@@ -916,6 +922,33 @@ static void cookie_deleted(GObject *object, GAsyncResult *result, gpointer data)
     emit_text(request->session, MINE_WEB_RESULT, request->id,
               removed ? MINE_WEB_RESULT_UNDEFINED : MINE_WEB_RESULT_ERROR,
               removed ? NULL : error ? error->message : "Cookie deletion failed");
+}
+
+static void data_cleared(GObject *object, GAsyncResult *result, gpointer data) {
+    g_autofree Request *request = data;
+    g_autoptr(GError) error = NULL;
+    gboolean ok = webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(object), result, &error);
+    emit_text(request->session, MINE_WEB_RESULT, request->id, ok ? MINE_WEB_RESULT_UNDEFINED : MINE_WEB_RESULT_ERROR,
+              error ? error->message : NULL);
+}
+
+static WebKitWebsiteDataTypes website_data_types(uint32_t mask) {
+    WebKitWebsiteDataTypes types = 0;
+    if (mask & MINE_WEB_DATA_MEMORY_CACHE) types |= WEBKIT_WEBSITE_DATA_MEMORY_CACHE;
+    if (mask & MINE_WEB_DATA_DISK_CACHE) types |= WEBKIT_WEBSITE_DATA_DISK_CACHE;
+#ifndef MINE_WEB_WPE
+    if (mask & MINE_WEB_DATA_OFFLINE_APPLICATION_CACHE) types |= WEBKIT_WEBSITE_DATA_OFFLINE_APPLICATION_CACHE;
+#endif
+    if (mask & MINE_WEB_DATA_SESSION_STORAGE) types |= WEBKIT_WEBSITE_DATA_SESSION_STORAGE;
+    if (mask & MINE_WEB_DATA_LOCAL_STORAGE) types |= WEBKIT_WEBSITE_DATA_LOCAL_STORAGE;
+#ifndef MINE_WEB_WPE
+    if (mask & MINE_WEB_DATA_WEBSQL_DATABASES) types |= WEBKIT_WEBSITE_DATA_WEBSQL_DATABASES;
+#endif
+    if (mask & MINE_WEB_DATA_INDEXEDDB_DATABASES) types |= WEBKIT_WEBSITE_DATA_INDEXEDDB_DATABASES;
+    if (mask & MINE_WEB_DATA_COOKIES) types |= WEBKIT_WEBSITE_DATA_COOKIES;
+    if (mask & MINE_WEB_DATA_SERVICE_WORKER_REGISTRATIONS) types |= WEBKIT_WEBSITE_DATA_SERVICE_WORKER_REGISTRATIONS;
+    if (mask & MINE_WEB_DATA_DOM_CACHE) types |= WEBKIT_WEBSITE_DATA_DOM_CACHE;
+    return types;
 }
 
 static gboolean mine_register_handler(WebKitUserContentManager *manager,const char *name,const char *world) {
@@ -935,11 +968,23 @@ static void mine_unregister_handler(WebKitUserContentManager *manager,const char
 #endif
 }
 
+static void configure_view(WebKitWebView *view, uint32_t options, gboolean accelerated) {
+    mine_web_configure(webkit_web_view_get_settings(view), options, accelerated);
+#ifdef MINE_WEB_WPE
+    WebKitColor background = {1, 1, 1, 1};
+#else
+    GdkRGBA background = {1, 1, 1, 1};
+#endif
+    if (options & MINE_WEB_TRANSPARENT_BACKGROUND) background.alpha = 0;
+    webkit_web_view_set_background_color(view, &background);
+}
+
 static gboolean execute(Session *session, const struct mine_web_session_packet *packet,
                         const char *bytes) {
     WebKitWebView *view = session->view;
     g_autofree char *text = NULL;
-    if (!view && packet->operation != MINE_WEB_GET_ALL_COOKIES && packet->operation != MINE_WEB_DELETE_COOKIE)
+    if (!view && packet->operation != MINE_WEB_GET_ALL_COOKIES && packet->operation != MINE_WEB_DELETE_COOKIE &&
+        packet->operation != MINE_WEB_CLEAR_DATA)
         return FALSE;
     if (session->input_barrier && packet->operation >= MINE_WEB_POINTER &&
         packet->operation <= MINE_WEB_EDITING) {
@@ -995,11 +1040,29 @@ static gboolean execute(Session *session, const struct mine_web_session_packet *
     }
     case MINE_WEB_OPTIONS:
         if (packet->length || packet->detail & ~(MINE_WEB_DISABLE_JAVASCRIPT |
-            MINE_WEB_DISABLE_IMAGES | MINE_WEB_DISABLE_SCRIPT_WINDOWS)) return FALSE;
-        mine_web_configure(webkit_web_view_get_settings(view), packet->detail, session->accelerated);
+            MINE_WEB_DISABLE_IMAGES | MINE_WEB_DISABLE_SCRIPT_WINDOWS | MINE_WEB_DISABLE_FULLSCREEN |
+            MINE_WEB_TRANSPARENT_BACKGROUND)) return FALSE;
+        configure_view(view, packet->detail, session->accelerated);
         if ((packet->detail & MINE_WEB_DISABLE_JAVASCRIPT) && session->input_barrier)
             input_synchronized(session);
         return TRUE;
+    case MINE_WEB_CLEAR_DATA: {
+        struct mine_web_clear_data clear;
+        if (packet->length != sizeof(clear) || packet->detail) return FALSE;
+        memcpy(&clear, bytes, sizeof(clear));
+        if (clear.reserved || !isfinite(clear.since_unix)) return FALSE;
+        WebKitWebsiteDataTypes types = website_data_types(clear.types);
+        double now = (double)g_get_real_time() / G_TIME_SPAN_SECOND;
+        if (!types || clear.since_unix >= now) {
+            emit_text(session, MINE_WEB_RESULT, packet->id, MINE_WEB_RESULT_UNDEFINED, NULL);
+            return TRUE;
+        }
+        // WebKitGLib uses zero to clear all history and otherwise expects an age.
+        GTimeSpan age = clear.since_unix <= 0 ? 0 : MAX(1, (GTimeSpan)((now - clear.since_unix) * G_TIME_SPAN_SECOND));
+        webkit_website_data_manager_clear(session->data_manager, types, age, NULL, data_cleared,
+                                          new_request(session, packet->id));
+        return TRUE;
+    }
     case MINE_WEB_GET_ALL_COOKIES:
         if (packet->length || packet->detail)
             return FALSE;
@@ -1160,8 +1223,9 @@ static gboolean input_ready(gint fd, GIOCondition conditions, gpointer data) {
             return G_SOURCE_CONTINUE;
     }
     session->disconnected = TRUE;
+    session->input_source = 0;
     stop_session(session);
-    return G_SOURCE_CONTINUE;
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean read_number(const char *text, uint32_t *value) {
@@ -1222,12 +1286,20 @@ int mine_web_session_main(int argc, char **argv) {
     Session session = {.context = context,
 #ifdef MINE_WEB_WPE
                        .cookies=webkit_network_session_get_cookie_manager(network),
+                       .data_manager=webkit_network_session_get_website_data_manager(network),
                        .display=display,.frames=g_hash_table_new_full(g_int64_hash,g_int64_equal,g_free,buffer_free),
 #else
                        .cookies=webkit_web_context_get_cookie_manager(context),
+                       .data_manager=webkit_web_context_get_website_data_manager(context),
 #endif
                        .accelerated = accelerated,
-                       .store_loop = store_loop, .input = input, .schemes = schemes, .scheme_tasks = scheme_tasks};
+#ifdef MINE_WEB_WPE
+                       .store_loop = store_loop,
+#else
+                       .store_loop = store_only ? store_loop : NULL,
+#endif
+                       .input = input, .schemes = schemes, .scheme_tasks = scheme_tasks};
+    g_signal_connect(session.cookies, "changed", G_CALLBACK(cookies_changed), &session);
     if (!store_only) {
         manager = webkit_user_content_manager_new();
         WebKitWebView *view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context,
@@ -1237,7 +1309,7 @@ int mine_web_session_main(int argc, char **argv) {
 #endif
                                           NULL);
         WebKitSettings *settings = webkit_web_view_get_settings(view);
-        mine_web_configure(settings,options,accelerated);
+        configure_view(view,options,accelerated);
         webkit_settings_set_enable_developer_extras(settings, !!(options & MINE_WEB_DEVELOPER_EXTRAS));
         webkit_settings_set_allow_file_access_from_file_urls(settings, !!(options & MINE_WEB_FILE_ACCESS_FROM_FILES));
         session.view = view;
@@ -1271,7 +1343,7 @@ int mine_web_session_main(int argc, char **argv) {
         if (clock) g_signal_connect_after(clock, "after-paint", G_CALLBACK(frame_painted), &session);
 #endif
     }
-    guint source = g_unix_fd_add(STDIN_FILENO, G_IO_IN | G_IO_HUP | G_IO_ERR, input_ready, &session);
+    session.input_source = g_unix_fd_add(STDIN_FILENO, G_IO_IN | G_IO_HUP | G_IO_ERR, input_ready, &session);
     /* Send the greeting before entering the loop. */
     struct mine_web_session_packet ready={MINE_WEB_READY,0,
 #ifdef MINE_WEB_WPE
@@ -1287,7 +1359,9 @@ int mine_web_session_main(int argc, char **argv) {
         if(store_only)g_main_loop_run(store_loop);else gtk_main();
 #endif
     }
-    g_source_remove(source);
+    g_signal_handlers_disconnect_by_func(session.cookies, G_CALLBACK(cookies_changed), &session);
+    if (session.input_source)
+        g_source_remove(session.input_source);
     session.disconnected = TRUE;
     if (session.refresh_source)
         g_source_remove(session.refresh_source);

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <vector>
 static int checks;
 #define CHECK(x) do{++checks;if(!(x)){std::fprintf(stderr,"check %d line %d: %s\n",checks,__LINE__,#x);std::exit(1);}}while(0)
@@ -95,10 +96,35 @@ static void options(CTFontRef font,CTFontDescriptorRef cjk){
  CGAffineTransform m={2,0,0,1.5,3,-4};plain=CTFontCreateCopyWithAttributes(font,0,&m,nullptr);CHECK(plain);a=line(@"AB",plain,0);r=runs(a);CHECK(r.size()==1&&(CTRunGetStatus(r[0])&kCTRunStatusHasNonIdentityMatrix));CHECK(near(CTRunGetPositionsPtr(r[0])[0].x,3)&&near(CTRunGetPositionsPtr(r[0])[0].y,-4));b=line(@"AB",font,0);CHECK(near(width(a),2*width(b)));CFRelease(a);CFRelease(b);CFRelease(plain);
  plain=CTFontCreateWithFontDescriptor(cjk,12,nullptr);CHECK(plain);a=line(@"\u684c\u9762",plain,0,@{(id)kCTVerticalFormsAttributeName:@YES});r=runs(a);CHECK(r.size()==1&&CTRunGetGlyphCount(r[0])==2);CHECK(CTRunGetPositionsPtr(r[0])[1].y<CTRunGetPositionsPtr(r[0])[0].y);CHECK(width(a)>0);CFRelease(a);CFRelease(plain);
 }
+static void frameRectangles(CTFontRef font) {
+    NSString *text = @"Office\nDocument";
+    NSAttributedString *input = [[[NSAttributedString alloc] initWithString:text attributes:attrs(font)] autorelease];
+    CTFramesetterRef setter = CTFramesetterCreateWithAttributedString((CFAttributedStringRef)input);
+    CHECK(setter);
+    for (double height : {100.0, std::numeric_limits<double>::max()}) {
+        CGPathRef path = CGPathCreateWithRect(CGRectMake(12, 0, 120, height), nullptr);
+        CTFrameRef frame = CTFramesetterCreateFrame(setter, CFRangeMake(0, 0), path, nullptr);
+        CHECK(frame && CTFrameGetVisibleStringRange(frame).length == (CFIndex)text.length);
+        CHECK(CFArrayGetCount(CTFrameGetLines(frame)) == 2);
+        if (height == 100.0) {
+            CGPoint origins[2];
+            CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), origins);
+            CHECK(origins[0].y < height && origins[0].y > origins[1].y && origins[1].y > 0);
+        }
+        CFRelease(frame);
+        CGPathRelease(path);
+    }
+    CGPathRef narrow = CGPathCreateWithRect(CGRectMake(0, 0, 0.01, std::numeric_limits<double>::max()), nullptr);
+    CTFrameRef frame = CTFramesetterCreateFrame(setter, CFRangeMake(0, 0), narrow, nullptr);
+    CHECK(frame && CTFrameGetVisibleStringRange(frame).length == 0);
+    CFRelease(frame);
+    CGPathRelease(narrow);
+    CFRelease(setter);
+}
 extern "C" int main(int argc,char **argv){@autoreleasepool{
  CHECK(argc==4);CFURLRef latinURL=(CFURLRef)[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];CFURLRef cjkURL=(CFURLRef)[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]]];CFArrayRef latin=CTFontManagerCreateFontDescriptorsFromURL(latinURL),cjk=CTFontManagerCreateFontDescriptorsFromURL(cjkURL);CHECK(latin&&cjk&&CFArrayGetCount(latin)>0&&CFArrayGetCount(cjk)>0);
  CTFontRef font=CTFontCreateWithFontDescriptor((CTFontDescriptorRef)CFArrayGetValueAtIndex(latin,0),12,nullptr);CHECK(font&&mine_ctfont_native(font));CTFontDescriptorRef fallback=(CTFontDescriptorRef)CFArrayGetValueAtIndex(cjk,0);
  CFArrayRef arabic=CTFontManagerCreateFontDescriptorsFromURL((CFURLRef)[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[3]]]);CHECK(arabic&&CFArrayGetCount(arabic)>0);
- basic(font);clusters(font);bidi(font);finite(font,fallback);joining(font,(CTFontDescriptorRef)CFArrayGetValueAtIndex(arabic,0));options(font,fallback);CFRelease(arabic);CFRelease(font);CFRelease(latin);CFRelease(cjk);
+ basic(font);clusters(font);bidi(font);finite(font,fallback);joining(font,(CTFontDescriptorRef)CFArrayGetValueAtIndex(arabic,0));options(font,fallback);frameRectangles(font);CFRelease(arabic);CFRelease(font);CFRelease(latin);CFRelease(cjk);
  std::printf("coretext-layout: %d checks; shaping, UTF16, bidi, finite cascade, run lifetime and ranges passed\n",checks);
 }return 0;}

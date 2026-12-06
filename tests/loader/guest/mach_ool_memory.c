@@ -154,7 +154,30 @@ static int client(const char *name) {
     return 0;
 }
 
+static int protect_copy(void) {
+    const task_t task = mach_task_self();
+    const vm_size_t size = vm_page_size;
+    mach_vm_address_t source = (mach_vm_address_t)allocate(size), alias = 0;
+    vm_prot_t current, maximum;
+    CHECK(source);
+    *(volatile unsigned char *)source = 42;
+    CHECK(!mach_vm_remap(task, &alias, size, 0, VM_FLAGS_ANYWHERE, task, source,
+                         FALSE, &current, &maximum, VM_INHERIT_SHARE));
+    CHECK(!mach_vm_protect(task, source, size, TRUE, VM_PROT_READ));
+    CHECK(!vm_protect(task, source, 0, FALSE, VM_PROT_DEFAULT | VM_PROT_COPY));
+    CHECK(mach_vm_protect(task, source, size, FALSE, VM_PROT_DEFAULT) == KERN_PROTECTION_FAILURE);
+    CHECK(mach_vm_protect(task, source, 0, FALSE, VM_PROT_IS_MASK) == KERN_INVALID_ARGUMENT);
+    CHECK(!mach_vm_protect(task, source + 1, 1, FALSE, VM_PROT_DEFAULT | VM_PROT_COPY));
+    CHECK(*(volatile unsigned char *)source == 42);
+    *(volatile unsigned char *)source = 100;
+    CHECK(*(volatile unsigned char *)alias == 42);
+    CHECK(!mach_vm_deallocate(task, source, size));
+    CHECK(!mach_vm_deallocate(task, alias, size));
+    return 0;
+}
+
 static int local(void) {
+    CHECK(!protect_copy());
     mach_port_t port;
     CHECK(!mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port));
     unsigned char *source = allocate(moveBytes);

@@ -13,6 +13,7 @@ void *guest_duplocale(void *);
 int guest_freelocale(void *);
 void *guest_uselocale(void *);
 double guest_strtod_l(const char *,char **,void *);
+int copy_guest_locale_conventions(void *locale, void *output);
 // The current guest LLVM formatter supports a dot radix. Unsupported locale
 // profiles fail ENOTSUP; locale lifetime/selection still use the common backend.
 int guest_locale_printf_check(void *);
@@ -35,4 +36,6 @@ class LocaleScope {
     LocaleScope &operator=(const LocaleScope &) = delete;
 };
 uintptr_t locale_symbol(const std::string &);
+uintptr_t character_symbol(const std::string &);
+uintptr_t multibyte_symbol(const std::string &);
 } // namespace mine

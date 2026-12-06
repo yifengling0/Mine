@@ -67,6 +67,9 @@ CGRect CGRectApplyAffineTransform(CGRect r,CGAffineTransform t) {
 - (void)dealloc {
     if(releaseData)releaseData(info,bytes,length);
     if(sequential.releaseInfo)sequential.releaseInfo(info);
+    if (releaseBytePointer) releaseBytePointer(info, bytes);
+    if (releaseDirectInfo) releaseDirectInfo(info);
+    free(copiedDirectBytes);
     if(backingData)CFRelease(backingData);
     [super dealloc];
 }
@@ -96,6 +99,43 @@ CGDataProviderRef CGDataProviderCreateWithURL(CFURLRef value) {
     if (![(id)value isKindOfClass:NSURL.class]) return NULL;
     NSData *data=[NSData dataWithContentsOfURL:(NSURL *)value options:NSDataReadingMappedIfSafe error:NULL];
     return data ? CGDataProviderCreateWithCFData((CFDataRef)data) : NULL;
+}
+CGDataProviderRef CGDataProviderCreateDirect(void *info, off_t size,
+                                            const CGDataProviderDirectCallbacks *callbacks) {
+    if (size < 0 || (uintmax_t)size > SIZE_MAX || !callbacks || callbacks->version != 0 ||
+        (!callbacks->getBytePointer && !callbacks->getBytesAtPosition))
+        return NULL;
+    MineCGDataProvider *provider = [MineCGDataProvider new];
+    if (!provider) return NULL;
+    provider->info = info;
+    provider->length = (size_t)size;
+    provider->bytes = callbacks->getBytePointer ? callbacks->getBytePointer(info) : NULL;
+    if (provider->bytes) {
+        provider->releaseBytePointer = callbacks->releaseBytePointer;
+    } else {
+        if (!callbacks->getBytesAtPosition) {
+            [provider release];
+            return NULL;
+        }
+        unsigned char *copy = malloc(size ? (size_t)size : 1);
+        if (!copy) {
+            [provider release];
+            return NULL;
+        }
+        provider->copiedDirectBytes = copy;
+        for (size_t offset = 0; offset < (size_t)size;) {
+            size_t remaining = (size_t)size - offset;
+            size_t count = callbacks->getBytesAtPosition(info, copy + offset, (off_t)offset, remaining);
+            if (!count || count > remaining) {
+                [provider release];
+                return NULL;
+            }
+            offset += count;
+        }
+        provider->bytes = copy;
+    }
+    provider->releaseDirectInfo = callbacks->releaseInfo;
+    return (CGDataProviderRef)provider;
 }
 CGDataProviderRef CGDataProviderCreateSequential(void *info,const CGDataProviderSequentialCallbacks *callbacks) {
     if (!callbacks || callbacks->version || !callbacks->getBytes) return NULL;
@@ -202,6 +242,11 @@ static int fontVerticalMetric(CGFontRef font, BOOL ascent) {
 }
 int CGFontGetAscent(CGFontRef font) { return fontVerticalMetric(font, YES); }
 int CGFontGetDescent(CGFontRef font) { return fontVerticalMetric(font, NO); }
+int CGFontGetUnitsPerEm(CGFontRef font) {
+    uint64_t face = mine_cgfont_native_face(font);
+    struct mine_font_face_info info;
+    return face && !mine_font_face_info(face, 0, &info) ? (int)info.units_per_em : 0;
+}
 static CFStringRef faceString(uint64_t face,uint32_t property) {
     int64_t length=mine_font_face_string(face,0,property,NULL,0);
     if(length<=0 || length>LONG_MAX)return NULL;
@@ -213,6 +258,12 @@ static CFStringRef faceString(uint64_t face,uint32_t property) {
 }
 CFStringRef CGFontCopyPostScriptName(CGFontRef font) {
     uint64_t face=mine_cgfont_native_face(font);return face?faceString(face,MINE_FONT_STRING_POSTSCRIPT_NAME):NULL;
+}
+CGGlyph CGFontGetGlyphWithGlyphName(CGFontRef font, CFStringRef name) {
+    uint64_t face = mine_cgfont_native_face(font);
+    if (!face || ![(id)name isKindOfClass:NSString.class]) return 0;
+    uint32_t glyph = mine_font_glyph_with_name(face, [(NSString *)name UTF8String]);
+    return glyph <= UINT16_MAX ? (CGGlyph)glyph : 0;
 }
 CFStringRef CGFontCopyGlyphNameForGlyph(CGFontRef font,CGGlyph glyph) {
     uint64_t face=mine_cgfont_native_face(font);if(!face)return NULL;
@@ -528,4 +579,12 @@ void CGPathApply(CGPathRef value,void *info,CGPathApplierFunction callback) {
             callback(info,&element);
         }
     } @finally { [path release]; }
+}
+
+static void applyPathBlock(void *context, const CGPathElement *element) {
+    ((CGPathApplyBlock)context)(element);
+}
+
+void CGPathApplyWithBlock(CGPathRef path, CGPathApplyBlock __attribute__((noescape)) block) {
+    if (block) CGPathApply(path, (void *)block, applyPathBlock);
 }

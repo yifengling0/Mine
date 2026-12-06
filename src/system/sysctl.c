@@ -72,6 +72,7 @@ static const struct {const char *name;int key;} hardware_names[]={
 #endif
         {"hw.optional.64bitops",MINE_HARDWARE_CPU64},
         {"hw.ncpu",MINE_HARDWARE_NCPU},
+        {"hw.activecpu",MINE_HARDWARE_ACTIVE_CPU},
         {"hw.model",MINE_HARDWARE_MODEL},
         {"hw.cpufrequency",MINE_HARDWARE_CPU_FREQUENCY},
         {"hw.memsize",MINE_SYSCTL_MEMORY_SIZE}
@@ -94,6 +95,7 @@ __attribute__((visibility("hidden"))) int mine_legacy_sysctl(int *mib, unsigned 
         if(count==2)switch(mib[1]) {
         case HW_MODEL:key=MINE_HARDWARE_MODEL;break;
         case HW_NCPU:key=MINE_HARDWARE_NCPU;break;
+        case HW_AVAILCPU:key=MINE_HARDWARE_ACTIVE_CPU;break;
         case HW_CPU_FREQ:key=MINE_HARDWARE_CPU_FREQUENCY;legacy_frequency=1;break;
         case HW_MEMSIZE:key=MINE_SYSCTL_MEMORY_SIZE;break;
         }
@@ -148,6 +150,7 @@ int sysctlnametomib(const char *name, int *mib, size_t *sizep) {
         {"hw.machine", {CTL_HW, HW_MACHINE}, 2},
         {"hw.model", {CTL_HW, HW_MODEL}, 2},
         {"hw.ncpu", {CTL_HW, HW_NCPU}, 2},
+        {"hw.activecpu", {CTL_HW, HW_AVAILCPU}, 2},
         {"hw.cpufrequency", {CTL_HW, HW_CPU_FREQ}, 2},
         {"hw.memsize", {CTL_HW, HW_MEMSIZE}, 2},
     };

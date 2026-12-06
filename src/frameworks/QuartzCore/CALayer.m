@@ -13,6 +13,8 @@
 
 NSString *const kCAGravityCenter=@"center",*const kCAGravityTop=@"top",*const kCAGravityBottom=@"bottom",*const kCAGravityLeft=@"left",*const kCAGravityRight=@"right",*const kCAGravityTopLeft=@"topLeft",*const kCAGravityTopRight=@"topRight",*const kCAGravityBottomLeft=@"bottomLeft",*const kCAGravityBottomRight=@"bottomRight",*const kCAGravityResize=@"resize",*const kCAGravityResizeAspect=@"resizeAspect",*const kCAGravityResizeAspectFill=@"resizeAspectFill";
 NSString *const kCAFilterNearest=@"nearest",*const kCAFilterLinear=@"linear",*const kCAFilterTrilinear=@"trilinear";
+FOUNDATION_EXPORT NSString *const kCACornerCurveCircular, *const kCACornerCurveContinuous;
+NSString *const kCACornerCurveCircular=@"circular",*const kCACornerCurveContinuous=@"continuous";
 NSString *const kCATransactionAnimationDuration=@"animationDuration",*const kCATransactionDisableActions=@"disableActions",*const kCATransactionAnimationTimingFunction=@"animationTimingFunction",*const kCATransactionCompletionBlock=@"completionBlock";
 static NSString *const transactionKey=@"org.mine.QuartzCore.transactions";
 static NSString *const implicitTransactionKey=@"org.mine.QuartzCore.implicitCommit";
@@ -202,18 +204,188 @@ static id addValues(id a,id b,double scale){if([a isKindOfClass:NSNumber.class]&
  CGRect _mineRasterBounds;CGFloat _mineRasterScale;
  uint64_t _mineRasterGeneration,_mineSnapshotRasterGeneration;
  NSMutableDictionary *_animations;NSMutableArray *_animationOrder;NSTimer *_clock;MineCALayerClock *_clockTarget;
+ NSString *_cornerCurve;NSUInteger _maskedCorners;
+ CGPathRef _shadowPath;
+ unsigned int _edgeAntialiasingMask;
+ BOOL _allowsEdgeAntialiasing;
+ BOOL _allowsDisplayCompositing;
+ float _minificationFilterBias;
+ id _compositingFilter;
+ NSString *_contentsFormat;
+ NSMutableDictionary *_extraValues;
 }
 + (instancetype)layer{return [[[self alloc] init] autorelease];}
-+ (id)defaultValueForKey:(NSString *)key{if([key isEqualToString:@"opacity"]||[key isEqualToString:@"contentsScale"]||[key isEqualToString:@"rasterizationScale"]||[key isEqualToString:@"speed"])return @1;if([key isEqualToString:@"shouldRasterize"])return @NO;if([key isEqualToString:@"anchorPoint"])return [NSValue valueWithPoint:(CGPoint){.5,.5}];return nil;}
++ (id)defaultValueForKey:(NSString *)key{if([key isEqualToString:@"opacity"]||[key isEqualToString:@"contentsScale"]||[key isEqualToString:@"rasterizationScale"]||[key isEqualToString:@"speed"])return @1;if([key isEqualToString:@"shouldRasterize"])return @NO;if([key isEqualToString:@"anchorPoint"])return [NSValue valueWithPoint:(CGPoint){.5,.5}];if([key isEqualToString:@"cornerCurve"])return kCACornerCurveCircular;if([key isEqualToString:@"maskedCorners"])return @15;return nil;}
 + (id<CAAction>)defaultActionForKey:(NSString *)key{if([@[@"bounds",@"position",@"anchorPoint",@"opacity",@"transform",@"sublayerTransform",@"zPosition",@"rasterizationScale",@"shouldRasterize",@"backgroundColor",@"borderColor",@"borderWidth",@"cornerRadius",@"contents"] containsObject:key])return [CABasicAnimation animationWithKeyPath:key];return nil;}
 + (BOOL)needsDisplayForKey:(NSString *)key{return NO;}
-- (instancetype)init{if((self=[super init])){_anchorPoint=(CGPoint){.5,.5};_contentsScale=1;_rasterizationScale=1;_opacity=1;_speed=1;_doubleSided=YES;_allowsGroupOpacity=YES;_transform=_sublayerTransform=CATransform3DIdentity;_contentsRect=_contentsCenter=(CGRect){{0,0},{1,1}};_shadowOffset=(CGSize){0,-3};_shadowRadius=3;_contentsGravity=[kCAGravityResize copy];_minificationFilter=[kCAFilterLinear copy];_magnificationFilter=[kCAFilterLinear copy];_fillMode=[kCAFillModeRemoved copy];_children=[NSMutableArray new];_animations=[NSMutableDictionary new];_animationOrder=[NSMutableArray new];}return self;}
-- (id)valueForKey:(NSString *)key{if([key isEqualToString:@"transform"])return [NSValue valueWithCATransform3D:_transform];if([key isEqualToString:@"sublayerTransform"])return [NSValue valueWithCATransform3D:_sublayerTransform];return [super valueForKey:key];}
-- (void)setValue:(id)value forKey:(NSString *)key{if([key isEqualToString:@"transform"]){self.transform=[value CATransform3DValue];return;}if([key isEqualToString:@"sublayerTransform"]){self.sublayerTransform=[value CATransform3DValue];return;}[super setValue:value forKey:key];}
+- (instancetype)init{if((self=[super init])){_anchorPoint=(CGPoint){.5,.5};_contentsScale=1;_rasterizationScale=1;_opacity=1;_speed=1;_doubleSided=YES;_allowsGroupOpacity=YES;_transform=_sublayerTransform=CATransform3DIdentity;_contentsRect=_contentsCenter=(CGRect){{0,0},{1,1}};_shadowOffset=(CGSize){0,-3};_shadowRadius=3;_contentsGravity=[kCAGravityResize copy];_minificationFilter=[kCAFilterLinear copy];_magnificationFilter=[kCAFilterLinear copy];_fillMode=[kCAFillModeRemoved copy];_cornerCurve=[kCACornerCurveCircular copy];_maskedCorners=15;_edgeAntialiasingMask=15;_allowsEdgeAntialiasing=YES;_children=[NSMutableArray new];_animations=[NSMutableDictionary new];_animationOrder=[NSMutableArray new];}return self;}
+- (id)valueForKey:(NSString *)key{if([key isEqualToString:@"transform"])return [NSValue valueWithCATransform3D:_transform];if([key isEqualToString:@"sublayerTransform"])return [NSValue valueWithCATransform3D:_sublayerTransform];if([key isEqualToString:@"backgroundColor"])return (id)_backgroundColor;if([key isEqualToString:@"borderColor"])return (id)_borderColor;if([key isEqualToString:@"shadowColor"])return (id)_shadowColor;return [super valueForKey:key];}
+- (void)setValue:(id)value forKey:(NSString *)key{if([key isEqualToString:@"transform"]){self.transform=[value CATransform3DValue];return;}if([key isEqualToString:@"sublayerTransform"]){self.sublayerTransform=[value CATransform3DValue];return;}if([key isEqualToString:@"backgroundColor"]){self.backgroundColor=(CGColorRef)value;return;}if([key isEqualToString:@"borderColor"]){self.borderColor=(CGColorRef)value;return;}if([key isEqualToString:@"shadowColor"]){self.shadowColor=(CGColorRef)value;return;}[super setValue:value forKey:key];}
+- (id)valueForUndefinedKey:(NSString *)key {
+    if (!key) return nil;
+    id stored = _extraValues[key];
+    return stored ?: [[self class] defaultValueForKey:key];
+}
+- (void)setValue:(id)value forUndefinedKey:(NSString *)key {
+    if (!key) return;
+    if (value) {
+        if (!_extraValues) _extraValues = [NSMutableDictionary new];
+        _extraValues[key] = value;
+    } else {
+        [_extraValues removeObjectForKey:key];
+    }
+}
+static id mineTransformComponent(CATransform3D t, NSString *sub) {
+    if ([sub isEqualToString:@"rotation"] || [sub isEqualToString:@"rotation.z"]) return @(atan2(t.m12, t.m11));
+    if ([sub isEqualToString:@"rotation.x"]) return @(atan2(t.m23, t.m22));
+    if ([sub isEqualToString:@"rotation.y"]) return @(atan2(-t.m13, sqrt(t.m11*t.m11 + t.m12*t.m12)));
+    if ([sub isEqualToString:@"scale"] || [sub isEqualToString:@"scale.x"]) return @(sqrt(t.m11*t.m11 + t.m12*t.m12 + t.m13*t.m13));
+    if ([sub isEqualToString:@"scale.y"]) return @(sqrt(t.m21*t.m21 + t.m22*t.m22 + t.m23*t.m23));
+    if ([sub isEqualToString:@"scale.z"]) return @(sqrt(t.m31*t.m31 + t.m32*t.m32 + t.m33*t.m33));
+    if ([sub isEqualToString:@"translation"]) return [NSValue valueWithSize:(CGSize){t.m41, t.m42}];
+    if ([sub isEqualToString:@"translation.x"]) return @(t.m41);
+    if ([sub isEqualToString:@"translation.y"]) return @(t.m42);
+    if ([sub isEqualToString:@"translation.z"]) return @(t.m43);
+    return nil;
+}
+static BOOL mineSetTransformComponent(CATransform3D *t, NSString *sub, id value) {
+    if ([sub isEqualToString:@"translation"]) {
+        CGSize s = [value sizeValue];
+        t->m41 = s.width; t->m42 = s.height;
+        return YES;
+    }
+    double v = [value doubleValue];
+    if ([sub isEqualToString:@"translation.x"]) { t->m41 = v; return YES; }
+    if ([sub isEqualToString:@"translation.y"]) { t->m42 = v; return YES; }
+    if ([sub isEqualToString:@"translation.z"]) { t->m43 = v; return YES; }
+    if ([sub isEqualToString:@"rotation"] || [sub isEqualToString:@"rotation.z"]) {
+        double old = atan2(t->m12, t->m11);
+        *t = CATransform3DRotate(*t, v - old, 0, 0, 1);
+        return YES;
+    }
+    if ([sub isEqualToString:@"rotation.x"]) {
+        double old = atan2(t->m23, t->m22);
+        *t = CATransform3DRotate(*t, v - old, 1, 0, 0);
+        return YES;
+    }
+    if ([sub isEqualToString:@"rotation.y"]) {
+        double old = atan2(-t->m13, sqrt(t->m11*t->m11 + t->m12*t->m12));
+        *t = CATransform3DRotate(*t, v - old, 0, 1, 0);
+        return YES;
+    }
+    if ([sub isEqualToString:@"scale"] || [sub hasPrefix:@"scale."]) {
+        NSString *axis = [sub substringFromIndex:5];
+        double x = 1, y = 1, z = 1;
+        if (!axis.length || [axis isEqualToString:@".x"]) {
+            double old = sqrt(t->m11*t->m11 + t->m12*t->m12 + t->m13*t->m13);
+            x = old ? v / old : v;
+        }
+        if (!axis.length || [axis isEqualToString:@".y"]) {
+            double old = sqrt(t->m21*t->m21 + t->m22*t->m22 + t->m23*t->m23);
+            y = old ? v / old : v;
+        }
+        if (!axis.length || [axis isEqualToString:@".z"]) {
+            double old = sqrt(t->m31*t->m31 + t->m32*t->m32 + t->m33*t->m33);
+            z = old ? v / old : v;
+        }
+        *t = CATransform3DScale(*t, x, y, z);
+        return YES;
+    }
+    return NO;
+}
+static id mineRectComponent(CGRect r, NSString *sub) {
+    if ([sub isEqualToString:@"origin"]) return [NSValue valueWithPoint:r.origin];
+    if ([sub isEqualToString:@"size"]) return [NSValue valueWithSize:r.size];
+    if ([sub isEqualToString:@"origin.x"] || [sub isEqualToString:@"x"]) return @(r.origin.x);
+    if ([sub isEqualToString:@"origin.y"] || [sub isEqualToString:@"y"]) return @(r.origin.y);
+    if ([sub isEqualToString:@"size.width"] || [sub isEqualToString:@"width"]) return @(r.size.width);
+    if ([sub isEqualToString:@"size.height"] || [sub isEqualToString:@"height"]) return @(r.size.height);
+    return nil;
+}
+static BOOL mineSetRectComponent(CGRect *r, NSString *sub, id value) {
+    if ([sub isEqualToString:@"origin"]) { r->origin = [value pointValue]; return YES; }
+    if ([sub isEqualToString:@"size"]) { r->size = [value sizeValue]; return YES; }
+    if ([sub isEqualToString:@"origin.x"] || [sub isEqualToString:@"x"]) { r->origin.x = [value doubleValue]; return YES; }
+    if ([sub isEqualToString:@"origin.y"] || [sub isEqualToString:@"y"]) { r->origin.y = [value doubleValue]; return YES; }
+    if ([sub isEqualToString:@"size.width"] || [sub isEqualToString:@"width"]) { r->size.width = [value doubleValue]; return YES; }
+    if ([sub isEqualToString:@"size.height"] || [sub isEqualToString:@"height"]) { r->size.height = [value doubleValue]; return YES; }
+    return NO;
+}
+- (id)valueForKeyPath:(NSString *)keyPath {
+    if ([keyPath hasPrefix:@"position."]) {
+        NSString *sub = [keyPath substringFromIndex:9];
+        if ([sub isEqualToString:@"x"]) return @(_position.x);
+        if ([sub isEqualToString:@"y"]) return @(_position.y);
+    } else if ([keyPath hasPrefix:@"anchorPoint."]) {
+        NSString *sub = [keyPath substringFromIndex:12];
+        if ([sub isEqualToString:@"x"]) return @(_anchorPoint.x);
+        if ([sub isEqualToString:@"y"]) return @(_anchorPoint.y);
+    } else if ([keyPath hasPrefix:@"shadowOffset."]) {
+        NSString *sub = [keyPath substringFromIndex:13];
+        if ([sub isEqualToString:@"width"]) return @(_shadowOffset.width);
+        if ([sub isEqualToString:@"height"]) return @(_shadowOffset.height);
+    } else if ([keyPath hasPrefix:@"bounds."]) {
+        id v = mineRectComponent(_bounds, [keyPath substringFromIndex:7]);
+        if (v) return v;
+    } else if ([keyPath hasPrefix:@"frame."]) {
+        id v = mineRectComponent(self.frame, [keyPath substringFromIndex:6]);
+        if (v) return v;
+    } else if ([keyPath hasPrefix:@"contentsRect."]) {
+        id v = mineRectComponent(_contentsRect, [keyPath substringFromIndex:13]);
+        if (v) return v;
+    } else if ([keyPath hasPrefix:@"contentsCenter."]) {
+        id v = mineRectComponent(_contentsCenter, [keyPath substringFromIndex:15]);
+        if (v) return v;
+    } else if ([keyPath hasPrefix:@"transform."]) {
+        id v = mineTransformComponent(_transform, [keyPath substringFromIndex:10]);
+        if (v) return v;
+    } else if ([keyPath hasPrefix:@"sublayerTransform."]) {
+        id v = mineTransformComponent(_sublayerTransform, [keyPath substringFromIndex:18]);
+        if (v) return v;
+    }
+    return [super valueForKeyPath:keyPath];
+}
+- (void)setValue:(id)value forKeyPath:(NSString *)keyPath {
+    if ([keyPath hasPrefix:@"position."]) {
+        NSString *sub = [keyPath substringFromIndex:9];
+        CGPoint p = _position;
+        if ([sub isEqualToString:@"x"]) { p.x = [value doubleValue]; self.position = p; return; }
+        if ([sub isEqualToString:@"y"]) { p.y = [value doubleValue]; self.position = p; return; }
+    } else if ([keyPath hasPrefix:@"anchorPoint."]) {
+        NSString *sub = [keyPath substringFromIndex:12];
+        CGPoint p = _anchorPoint;
+        if ([sub isEqualToString:@"x"]) { p.x = [value doubleValue]; self.anchorPoint = p; return; }
+        if ([sub isEqualToString:@"y"]) { p.y = [value doubleValue]; self.anchorPoint = p; return; }
+    } else if ([keyPath hasPrefix:@"shadowOffset."]) {
+        NSString *sub = [keyPath substringFromIndex:13];
+        CGSize s = _shadowOffset;
+        if ([sub isEqualToString:@"width"]) { s.width = [value doubleValue]; self.shadowOffset = s; return; }
+        if ([sub isEqualToString:@"height"]) { s.height = [value doubleValue]; self.shadowOffset = s; return; }
+    } else if ([keyPath hasPrefix:@"bounds."]) {
+        CGRect r = _bounds;
+        if (mineSetRectComponent(&r, [keyPath substringFromIndex:7], value)) { self.bounds = r; return; }
+    } else if ([keyPath hasPrefix:@"frame."]) {
+        CGRect r = self.frame;
+        if (mineSetRectComponent(&r, [keyPath substringFromIndex:6], value)) { self.frame = r; return; }
+    } else if ([keyPath hasPrefix:@"contentsRect."]) {
+        CGRect r = _contentsRect;
+        if (mineSetRectComponent(&r, [keyPath substringFromIndex:13], value)) { self.contentsRect = r; return; }
+    } else if ([keyPath hasPrefix:@"contentsCenter."]) {
+        CGRect r = _contentsCenter;
+        if (mineSetRectComponent(&r, [keyPath substringFromIndex:15], value)) { self.contentsCenter = r; return; }
+    } else if ([keyPath hasPrefix:@"transform."]) {
+        CATransform3D t = _transform;
+        if (mineSetTransformComponent(&t, [keyPath substringFromIndex:10], value)) { self.transform = t; return; }
+    } else if ([keyPath hasPrefix:@"sublayerTransform."]) {
+        CATransform3D t = _sublayerTransform;
+        if (mineSetTransformComponent(&t, [keyPath substringFromIndex:18], value)) { self.sublayerTransform = t; return; }
+    }
+    [super setValue:value forKeyPath:keyPath];
+}
 #define MINE_CA_LAYER_KEYS(X) X(bounds) X(position) X(anchorPoint) X(contentsScale) X(rasterizationScale) \
     X(shouldRasterize) X(contentsRect) X(contentsCenter) X(contentsGravity) X(zPosition) \
     X(anchorPointZ) X(opacity) X(hidden) X(opaque) X(masksToBounds) \
-    X(geometryFlipped) X(doubleSided) X(allowsGroupOpacity) X(needsDisplayOnBoundsChange) X(name) \
+    X(geometryFlipped) X(doubleSided) X(allowsGroupOpacity) X(needsDisplayOnBoundsChange) X(drawsAsynchronously) X(name) \
     X(cornerRadius) X(borderWidth) X(shadowOpacity) X(shadowOffset) X(shadowRadius) \
     X(transform) X(sublayerTransform) X(minificationFilter) X(magnificationFilter) X(speed) \
     X(beginTime) X(duration) X(timeOffset) X(repeatCount) X(repeatDuration) \
@@ -251,6 +423,22 @@ static id addValues(id a,id b,double scale){if([a isKindOfClass:NSNumber.class]&
     self.contents=[layer contents];
     self.mask=[layer mask];
     self.layoutManager=[layer layoutManager];
+    if ([layer isKindOfClass:CALayer.class]) {
+        CALayer *srcLayer = (CALayer *)layer;
+        [_cornerCurve release]; _cornerCurve = [srcLayer->_cornerCurve copy];
+        _maskedCorners = srcLayer->_maskedCorners;
+        CGPathRelease(_shadowPath); _shadowPath = srcLayer->_shadowPath ? CGPathRetain(srcLayer->_shadowPath) : NULL;
+        _edgeAntialiasingMask = srcLayer->_edgeAntialiasingMask;
+        _allowsEdgeAntialiasing = srcLayer->_allowsEdgeAntialiasing;
+        _allowsDisplayCompositing = srcLayer->_allowsDisplayCompositing;
+        _minificationFilterBias = srcLayer->_minificationFilterBias;
+        [_compositingFilter release]; _compositingFilter = [srcLayer->_compositingFilter retain];
+        [_contentsFormat release]; _contentsFormat = [srcLayer->_contentsFormat copy];
+        if (srcLayer->_extraValues.count) {
+            [_extraValues release];
+            _extraValues = [srcLayer->_extraValues mutableCopy];
+        }
+    }
     _delegate=[layer delegate];
     _suppressActions=NO;
     return self;
@@ -263,8 +451,8 @@ static id addValues(id a,id b,double scale){if([a isKindOfClass:NSNumber.class]&
   if(!schema) {
    NSMutableDictionary *fields=[NSMutableDictionary dictionary];
    for(NSString *name in @[@"bounds",@"position",@"anchorPoint",@"contentsRect",@"contentsCenter",@"shadowOffset",@"transform",@"sublayerTransform",@"startPoint",@"endPoint",@"tileSize"])fields[name]=NSValue.class;
-   for(NSString *name in @[@"name",@"contentsGravity",@"minificationFilter",@"magnificationFilter",@"fillMode",@"type",@"fillRule",@"lineCap",@"lineJoin",@"alignmentMode",@"truncationMode",@"scrollMode"])fields[name]=NSString.class;
-   for(NSString *name in @[@"contentsScale",@"rasterizationScale",@"shouldRasterize",@"zPosition",@"anchorPointZ",@"opacity",@"hidden",@"opaque",@"masksToBounds",@"geometryFlipped",@"doubleSided",@"allowsGroupOpacity",@"needsDisplayOnBoundsChange",@"cornerRadius",@"borderWidth",@"shadowOpacity",@"shadowRadius",@"speed",@"beginTime",@"duration",@"timeOffset",@"repeatCount",@"repeatDuration",@"autoreverses",@"lineWidth",@"miterLimit",@"strokeStart",@"strokeEnd",@"lineDashPhase",@"fontSize",@"wrapped",@"allowsFontSubpixelQuantization",@"levelsOfDetail",@"levelsOfDetailBias"])fields[name]=NSNumber.class;
+   for(NSString *name in @[@"name",@"contentsGravity",@"minificationFilter",@"magnificationFilter",@"fillMode",@"cornerCurve",@"type",@"fillRule",@"lineCap",@"lineJoin",@"alignmentMode",@"truncationMode",@"scrollMode"])fields[name]=NSString.class;
+   for(NSString *name in @[@"contentsScale",@"rasterizationScale",@"shouldRasterize",@"zPosition",@"anchorPointZ",@"opacity",@"hidden",@"opaque",@"masksToBounds",@"geometryFlipped",@"doubleSided",@"allowsGroupOpacity",@"needsDisplayOnBoundsChange",@"cornerRadius",@"maskedCorners",@"borderWidth",@"shadowOpacity",@"shadowRadius",@"speed",@"beginTime",@"duration",@"timeOffset",@"repeatCount",@"repeatDuration",@"autoreverses",@"lineWidth",@"miterLimit",@"strokeStart",@"strokeEnd",@"lineDashPhase",@"fontSize",@"wrapped",@"allowsFontSubpixelQuantization",@"levelsOfDetail",@"levelsOfDetailBias"])fields[name]=NSNumber.class;
    for(NSString *name in @[@"filters",@"backgroundFilters",@"constraints",@"colors",@"locations",@"lineDashPattern",@"sublayers"])fields[name]=NSArray.class;
    fields[@"actions"]=NSDictionary.class;fields[@"style"]=NSDictionary.class;
    fields[@"autoresizingMask"]=NSNumber.class;
@@ -410,8 +598,20 @@ static id addValues(id a,id b,double scale){if([a isKindOfClass:NSNumber.class]&
 - (void)mineSurfaceContentsChanged{[self mineInvalidateHost];}
 - (id)mineCachedContentsAtVersion:(NSUInteger)version{return version==_mineContentsVersion?_mineContentsCache:nil;}
 - (void)mineCacheContents:(id)value version:(NSUInteger)version{[_mineContentsCache release];_mineContentsCache=[value retain];_mineContentsVersion=version;}
-- (void)setOpacity:(float)value{float clamped=isnan(value)?0:fmaxf(0,fminf(1,value));if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"opacity" old:@(_opacity) value:@(clamped)];_opacity=clamped;[self mineInvalidateComposite];}
-#define CA_SCALAR_SET(type,Name,key) - (void)set##Name:(type)value{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@#key old:@(_##key) value:@(value)];_##key=value;[self mineInvalidateHost];}
+- (void)setOpacity:(float)value {
+    float clamped = isnan(value) ? 0 : fmaxf(0, fminf(1, value));
+    if (_opacity == clamped) return;
+    if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"opacity" old:@(_opacity) value:@(clamped)];
+    _opacity = clamped;
+    [self mineInvalidateComposite];
+}
+#define CA_SCALAR_SET(type,Name,key) \
+- (void)set##Name:(type)value { \
+    if (_##key == value) return; \
+    if ([self mineShouldRunImplicitActions]) [self mineWillChange:@#key old:@(_##key) value:@(value)]; \
+    _##key = value; \
+    [self mineInvalidateHost]; \
+}
 CA_SCALAR_SET(double,ContentsScale,contentsScale)
 CA_SCALAR_SET(float,ShadowOpacity,shadowOpacity)
 CA_SCALAR_SET(CGFloat,ShadowRadius,shadowRadius)
@@ -421,6 +621,58 @@ CA_SCALAR_SET(CGFloat,BorderWidth,borderWidth)
 CA_SCALAR_SET(BOOL,MasksToBounds,masksToBounds)
 CA_SCALAR_SET(BOOL,Opaque,opaque)
 #undef CA_SCALAR_SET
+- (NSString *)cornerCurve { return _cornerCurve ?: kCACornerCurveCircular; }
+- (void)setCornerCurve:(NSString *)value {
+    NSString *copy=[(value ?: kCACornerCurveCircular) copy];
+    [_cornerCurve release]; _cornerCurve=copy;
+    [self mineInvalidateHost];
+}
+- (NSUInteger)maskedCorners { return _maskedCorners; }
+- (void)setMaskedCorners:(NSUInteger)value { _maskedCorners=value; [self mineInvalidateHost]; }
+- (CGPathRef)shadowPath { return _shadowPath; }
+- (void)setShadowPath:(CGPathRef)path {
+    if (path != _shadowPath) {
+        if (path) CGPathRetain(path);
+        CGPathRelease(_shadowPath);
+        _shadowPath = path;
+        [self mineInvalidateHost];
+    }
+}
+- (unsigned int)edgeAntialiasingMask { return _edgeAntialiasingMask; }
+- (void)setEdgeAntialiasingMask:(unsigned int)mask { _edgeAntialiasingMask = mask; }
+- (BOOL)allowsEdgeAntialiasing { return _allowsEdgeAntialiasing; }
+- (void)setAllowsEdgeAntialiasing:(BOOL)flag { _allowsEdgeAntialiasing = flag; }
+- (BOOL)allowsDisplayCompositing { return _allowsDisplayCompositing; }
+- (void)setAllowsDisplayCompositing:(BOOL)flag { _allowsDisplayCompositing = flag; }
+- (float)minificationFilterBias { return _minificationFilterBias; }
+- (void)setMinificationFilterBias:(float)bias { _minificationFilterBias = bias; }
+- (id)compositingFilter { return _compositingFilter; }
+- (void)setCompositingFilter:(id)filter {
+    if (filter != _compositingFilter) {
+        [_compositingFilter release];
+        _compositingFilter = [filter retain];
+        [self mineInvalidateHost];
+    }
+}
+- (NSString *)contentsFormat { return _contentsFormat; }
+- (void)setContentsFormat:(NSString *)format {
+    if (format != _contentsFormat) {
+        [_contentsFormat release];
+        _contentsFormat = [format copy];
+    }
+}
+- (BOOL)contentsAreFlipped {
+    BOOL flipped = NO;
+    for (CALayer *layer = self; layer; layer = layer->_parent)
+        flipped ^= layer->_geometryFlipped;
+    return flipped;
+}
+- (void)scrollPoint:(CGPoint)p {
+    CGRect b = self.bounds;
+    b.origin = p;
+    self.bounds = b;
+}
+- (void)scrollRectToVisible:(CGRect)r { (void)r; }
 - (void)setShouldRasterize:(BOOL)value {
     if(_shouldRasterize==value)return;
     if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"shouldRasterize" old:@(_shouldRasterize) value:@(value)];
@@ -433,9 +685,23 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
     if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"rasterizationScale" old:@(_rasterizationScale) value:@(value)];
     _rasterizationScale=value;[self mineInvalidateHost];
 }
-- (void)setZPosition:(double)value{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"zPosition" old:@(_zPosition) value:@(value)];_zPosition=value;[self mineInvalidateComposite];}
-- (void)setHidden:(BOOL)value{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"hidden" old:@(_hidden) value:@(value)];_hidden=value;[self mineInvalidateComposite];}
-- (void)setShadowOffset:(CGSize)value{_shadowOffset=value;[self mineInvalidateHost];}
+- (void)setZPosition:(double)value {
+    if (_zPosition == value) return;
+    if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"zPosition" old:@(_zPosition) value:@(value)];
+    _zPosition = value;
+    [self mineInvalidateComposite];
+}
+- (void)setHidden:(BOOL)value {
+    if (_hidden == value) return;
+    if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"hidden" old:@(_hidden) value:@(value)];
+    _hidden = value;
+    [self mineInvalidateComposite];
+}
+- (void)setShadowOffset:(CGSize)value {
+    if (CGSizeEqualToSize(_shadowOffset, value)) return;
+    _shadowOffset = value;
+    [self mineInvalidateHost];
+}
 - (void)setMinificationFilter:(NSString *)value {
     if ([_minificationFilter isEqual:value]) return;
     NSString *copy=[value copy];[_minificationFilter release];_minificationFilter=copy;
@@ -446,8 +712,20 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
     NSString *copy=[value copy];[_magnificationFilter release];_magnificationFilter=copy;
     [self mineInvalidateComposite];
 }
-- (void)setPosition:(CGPoint)p{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"position" old:[NSValue valueWithPoint:_position] value:[NSValue valueWithPoint:p]];_position=p;[self mineInvalidateComposite];}
-- (void)setAnchorPoint:(CGPoint)p{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"anchorPoint" old:[NSValue valueWithPoint:_anchorPoint] value:[NSValue valueWithPoint:p]];_anchorPoint=p;[self mineInvalidateComposite];}
+- (void)setPosition:(CGPoint)position {
+    if (CGPointEqualToPoint(_position, position)) return;
+    if ([self mineShouldRunImplicitActions])
+        [self mineWillChange:@"position" old:[NSValue valueWithPoint:_position] value:[NSValue valueWithPoint:position]];
+    _position = position;
+    [self mineInvalidateComposite];
+}
+- (void)setAnchorPoint:(CGPoint)point {
+    if (CGPointEqualToPoint(_anchorPoint, point)) return;
+    if ([self mineShouldRunImplicitActions])
+        [self mineWillChange:@"anchorPoint" old:[NSValue valueWithPoint:_anchorPoint] value:[NSValue valueWithPoint:point]];
+    _anchorPoint = point;
+    [self mineInvalidateComposite];
+}
 - (void)setBounds:(CGRect)bounds {
     CGRect old = _bounds;
     if (CGRectEqualToRect(old,bounds)) return;
@@ -464,8 +742,20 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
 }
 - (CGRect)frame{return (CGRect){((CGPoint){_position.x-_bounds.size.width*_anchorPoint.x,_position.y-_bounds.size.height*_anchorPoint.y}),_bounds.size};}
 - (void)setFrame:(CGRect)f{CGRect b=_bounds;b.size=f.size;self.bounds=b;self.position=(CGPoint){f.origin.x+f.size.width*_anchorPoint.x,f.origin.y+f.size.height*_anchorPoint.y};}
-- (void)setTransform:(CATransform3D)t{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"transform" old:[NSValue valueWithCATransform3D:_transform] value:[NSValue valueWithCATransform3D:t]];_transform=t;[self mineInvalidateComposite];}
-- (void)setSublayerTransform:(CATransform3D)t{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"sublayerTransform" old:[NSValue valueWithCATransform3D:_sublayerTransform] value:[NSValue valueWithCATransform3D:t]];_sublayerTransform=t;[self mineInvalidateHost];}
+- (void)setTransform:(CATransform3D)transform {
+    if (CATransform3DEqualToTransform(_transform, transform)) return;
+    if ([self mineShouldRunImplicitActions])
+        [self mineWillChange:@"transform" old:[NSValue valueWithCATransform3D:_transform] value:[NSValue valueWithCATransform3D:transform]];
+    _transform = transform;
+    [self mineInvalidateComposite];
+}
+- (void)setSublayerTransform:(CATransform3D)transform {
+    if (CATransform3DEqualToTransform(_sublayerTransform, transform)) return;
+    if ([self mineShouldRunImplicitActions])
+        [self mineWillChange:@"sublayerTransform" old:[NSValue valueWithCATransform3D:_sublayerTransform] value:[NSValue valueWithCATransform3D:transform]];
+    _sublayerTransform = transform;
+    [self mineInvalidateHost];
+}
 - (void)setBackgroundColor:(CGColorRef)c{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"backgroundColor" old:(id)_backgroundColor value:(id)c];if(c!=_backgroundColor){CGColorRetain(c);CGColorRelease(_backgroundColor);_backgroundColor=c;[self setNeedsDisplay];}}
 - (void)setBorderColor:(CGColorRef)c{if ([self mineShouldRunImplicitActions]) [self mineWillChange:@"borderColor" old:(id)_borderColor value:(id)c];if(c!=_borderColor){CGColorRetain(c);CGColorRelease(_borderColor);_borderColor=c;[self setNeedsDisplay];}}
 - (void)setShadowColor:(CGColorRef)c{if(c!=_shadowColor){CGColorRetain(c);CGColorRelease(_shadowColor);_shadowColor=c;[self mineInvalidateHost];}}
@@ -473,7 +763,23 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
 - (void)setAffineTransform:(CGAffineTransform)t{self.transform=CATransform3DMakeAffineTransform(t);}
 - (CALayer *)superlayer{return _parent;}
 - (NSArray *)sublayers{return _children.count?[[_children copy] autorelease]:nil;}
-- (void)setSublayers:(NSArray *)layers{if(layers&&![layers isKindOfClass:NSArray.class])mineRaise(NSInvalidArgumentException,@"Sublayers must be an array");NSArray *copy=[layers copy];for(id layer in copy)if(![layer isKindOfClass:CALayer.class]){[copy release];mineRaise(NSInvalidArgumentException,@"Sublayers must contain layers");}for(CALayer *layer in self.sublayers)[layer removeFromSuperlayer];for(CALayer *layer in copy)[self addSublayer:layer];[copy release];[self setNeedsLayout];[self mineInvalidateHost];}
+- (void)setSublayers:(NSArray *)layers {
+    if (layers && ![layers isKindOfClass:NSArray.class])
+        mineRaise(NSInvalidArgumentException, @"Sublayers must be an array");
+    if ((!layers.count && !_children.count) || [layers isEqualToArray:_children]) return;
+    NSArray *copy = [layers copy];
+    @try {
+        for (id layer in copy)
+            if (![layer isKindOfClass:CALayer.class])
+                mineRaise(NSInvalidArgumentException, @"Sublayers must contain layers");
+        for (CALayer *layer in self.sublayers) [layer removeFromSuperlayer];
+        for (CALayer *layer in copy) [self addSublayer:layer];
+        [self setNeedsLayout];
+        [self mineInvalidateHost];
+    } @finally {
+        [copy release];
+    }
+}
 - (void)mineSetHost:(id)view{_host=view;}
 - (id)mineHost{return _host;}
 - (BOOL)mineIsComposited{for(CALayer *layer=self;layer;layer=layer->_parent)if(layer->_host)return YES;return NO;}
@@ -550,7 +856,44 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
 - (void)setNeedsDisplayInRect:(CGRect)rect{[self setNeedsDisplay];}
 - (BOOL)needsDisplay{return _dirty;}
 - (void)displayIfNeeded{if(_dirty||_mineDeferredCPUDisplay){_dirty=NO;_mineDeferredCPUDisplay=NO;[self display];}}
-- (void)display{if([_delegate respondsToSelector:@selector(displayLayer:)])[_delegate displayLayer:self];}
+- (void)display {
+    id delegate = self.delegate;
+    if ([delegate respondsToSelector:@selector(displayLayer:)]) {
+        [delegate displayLayer:self];
+        return;
+    }
+    SEL draw = @selector(drawInContext:);
+    if (![delegate respondsToSelector:@selector(drawLayer:inContext:)] &&
+        class_getMethodImplementation(object_getClass(self), draw) ==
+            class_getMethodImplementation(CALayer.class, draw))
+        return;
+    CGRect bounds = self.bounds;
+    CGFloat scale = self.contentsScale;
+    double width = ceil(bounds.size.width * scale), height = ceil(bounds.size.height * scale);
+    if (!(scale > 0) || !(width > 0 && height > 0) ||
+        width > INT32_MAX || height > INT32_MAX || width * height > (double)(SIZE_MAX / 4))
+        return;
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, (size_t)width, (size_t)height, 8, 0, color,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(color);
+    if (!bitmap) return;
+    CGImageRef image = NULL;
+    @try {
+        if (self.contentsAreFlipped) {
+            CGContextTranslateCTM(bitmap, 0, height);
+            CGContextScaleCTM(bitmap, 1, -1);
+        }
+        CGContextScaleCTM(bitmap, width / bounds.size.width, height / bounds.size.height);
+        CGContextTranslateCTM(bitmap, -bounds.origin.x, -bounds.origin.y);
+        [self drawInContext:bitmap];
+        image = CGBitmapContextCreateImage(bitmap);
+        if (image) self.contents = (id)image;
+    } @finally {
+        CGImageRelease(image);
+        CGContextRelease(bitmap);
+    }
+}
 - (void)drawInContext:(CGContextRef)c{if([_delegate respondsToSelector:@selector(drawLayer:inContext:)])[_delegate drawLayer:self inContext:c];}
 - (void)setNeedsLayout{_layoutDirty=YES;[self mineInvalidateHost];}
 - (BOOL)needsLayout{return _layoutDirty;}
@@ -661,9 +1004,29 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
  if([key isEqualToString:@"shadowColor"]){self.shadowColor=(CGColorRef)value;return;}
  [self setValue:value forKeyPath:key];
 }
+static NSString *animationKeyPath(CAPropertyAnimation *animation) {
+    NSString *key = animation.keyPath;
+    CAValueFunction *function = animation.valueFunction;
+    if ([key isEqualToString:@"transform"] && [function isKindOfClass:CAValueFunction.class] &&
+        [function.name isEqualToString:kCAValueFunctionRotateZ])
+        return @"transform.rotation.z";
+    return key;
+}
 - (void)minePrepareAnimation:(CAAnimation *)animation base:(CALayer *)base{
  if([animation isKindOfClass:CAAnimationGroup.class]){for(CAAnimation *child in [(CAAnimationGroup *)animation animations]){if(child.duration==0)child.duration=animation.duration;[self minePrepareAnimation:child base:base];}return;}
- if([animation isKindOfClass:CABasicAnimation.class]){CABasicAnimation *a=(CABasicAnimation *)animation;if(!a.keyPath.length)mineRaise(NSInvalidArgumentException,@"Property animation needs a key path");id current=[base mineAnimationValueForKeyPath:a.keyPath];if(!a.fromValue&&!a.toValue){a.fromValue=current;a.toValue=a.byValue?addValues(current,a.byValue,1):current;}else if(!a.fromValue)a.fromValue=a.byValue?addValues(a.toValue,a.byValue,-1):current;else if(!a.toValue)a.toValue=a.byValue?addValues(a.fromValue,a.byValue,1):current;}
+ if ([animation isKindOfClass:CABasicAnimation.class]) {
+     CABasicAnimation *basic = (CABasicAnimation *)animation;
+     if (!basic.keyPath.length) mineRaise(NSInvalidArgumentException, @"Property animation needs a key path");
+     id current = [base mineAnimationValueForKeyPath:animationKeyPath(basic)];
+     if (!basic.fromValue && !basic.toValue) {
+         basic.fromValue = current;
+         basic.toValue = basic.byValue ? addValues(current, basic.byValue, 1) : current;
+     } else if (!basic.fromValue) {
+         basic.fromValue = basic.byValue ? addValues(basic.toValue, basic.byValue, -1) : current;
+     } else if (!basic.toValue) {
+         basic.toValue = basic.byValue ? addValues(basic.fromValue, basic.byValue, 1) : current;
+     }
+ }
  if([animation isKindOfClass:CAKeyframeAnimation.class]){CAKeyframeAnimation *a=(CAKeyframeAnimation *)animation;if(!a.keyPath.length)mineRaise(NSInvalidArgumentException,@"Keyframe animation needs a key path");if(a.path){NSData *path=mineCAKeyframePathData(a.path);[a setValue:path forKey:@"org.mine.CA.keyframePath"];if(a.keyTimes&&a.keyTimes.count!=mineCAKeyframePathSegmentCount(path)+1)mineRaise(NSInvalidArgumentException,@"Path keyframe times count differs from segment endpoints");}if(!a.path&&a.keyTimes&&a.keyTimes.count!=a.values.count)mineRaise(NSInvalidArgumentException,@"Keyframe times and values count differ");double last=-INFINITY;for(NSNumber *time in a.keyTimes){double t=time.doubleValue;if(t<0||t>1||t<last||!isfinite(t))mineRaise(NSInvalidArgumentException,@"Invalid keyframe times");last=t;}}
 }
 - (BOOL)mineNeedsDisplayClock { return NO; }
@@ -699,7 +1062,19 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
 - (void)mineApplyAnimation:(CAAnimation *)animation atTime:(double)time base:(CALayer *)base{
  BOOL visible,done;double t=mineCATimingFraction(animation,time,&visible,&done);if(!visible)return;
  if([animation isKindOfClass:CAAnimationGroup.class]){double local=t*animation.duration;for(CAAnimation *child in [(CAAnimationGroup *)animation animations])[self mineApplyAnimation:child atTime:local-child.beginTime base:base];return;}
- if([animation isKindOfClass:CABasicAnimation.class]){CABasicAnimation *a=(CABasicAnimation *)animation;id value=mineCAInterpolate(a.fromValue,a.toValue,t);if(a.cumulative&&a.duration>0){double cycles=floor(fmax(0,time*a.speed+a.timeOffset)/(a.duration*(a.autoreverses?2:1)));value=addValues(value,addValues(a.toValue,a.fromValue,-1),cycles);}if(a.additive)value=addValues([base mineAnimationValueForKeyPath:a.keyPath],value,1);[self mineSetAnimationValue:value forKeyPath:a.keyPath];return;}
+ if ([animation isKindOfClass:CABasicAnimation.class]) {
+     CABasicAnimation *basic = (CABasicAnimation *)animation;
+     NSString *key = animationKeyPath(basic);
+     id value = mineCAInterpolate(basic.fromValue, basic.toValue, t);
+     if (basic.cumulative && basic.duration > 0) {
+         double period = basic.duration * (basic.autoreverses ? 2 : 1);
+         double cycles = floor(fmax(0, time * basic.speed + basic.timeOffset) / period);
+         value = addValues(value, addValues(basic.toValue, basic.fromValue, -1), cycles);
+     }
+     if (basic.additive) value = addValues([base mineAnimationValueForKeyPath:key], value, 1);
+     [self mineSetAnimationValue:value forKeyPath:key];
+     return;
+ }
  if([animation isKindOfClass:CAKeyframeAnimation.class]){CAKeyframeAnimation *a=(CAKeyframeAnimation *)animation;
  if(a.path){BOOL paced=[a.calculationMode isEqualToString:kCAAnimationPaced]||[a.calculationMode isEqualToString:kCAAnimationCubicPaced];double angle=0;CGPoint point=mineCAKeyframePathSample([a valueForKey:@"org.mine.CA.keyframePath"],t,a.keyTimes,paced,[a.calculationMode isEqualToString:kCAAnimationDiscrete],&angle);id value=[NSValue valueWithPoint:point];if(a.additive)value=addValues([base mineAnimationValueForKeyPath:a.keyPath],value,1);[self mineSetAnimationValue:value forKeyPath:a.keyPath];if(a.rotationMode){if([a.rotationMode isEqualToString:kCAAnimationRotateAutoReverse])angle+=3.141592653589793;self.transform=CATransform3DRotate(base.transform,angle,0,0,1);}return;}
  NSArray *values=a.values;NSUInteger n=values.count;if(!n)return;NSUInteger index=0;double local=0;if(n>1){if(a.keyTimes.count==n){while(index+1<n-1&&[a.keyTimes[index+1] doubleValue]<=t)++index;double lo=[a.keyTimes[index] doubleValue],hi=[a.keyTimes[index+1] doubleValue];local=hi>lo?unit((t-lo)/(hi-lo)):0;}else{double at=t*(n-1);index=(NSUInteger)floor(at);if(index>=n-1)index=n-2;local=at-index;}}id value=values[index];if(n>1&&![a.calculationMode isEqualToString:kCAAnimationDiscrete]){if(index<a.timingFunctions.count)local=timing(a.timingFunctions[index],local);if([a.calculationMode isEqualToString:kCAAnimationCubic]||[a.calculationMode isEqualToString:kCAAnimationCubicPaced]){id p0=values[index?index-1:0],p1=values[index],p2=values[index+1],p3=values[index+2<n?index+2:n-1];double v=local,u=v*v,w=u*v;id delta=addValues(addValues(addValues(p1,p0,-1),p2,0),p3,0);value=addValues(p1,addValues(p2,p0,-1),.5*v);delta=addValues(addValues(addValues(p0,p1,-2.5),p2,2),p3,-.5);value=addValues(value,delta,u);delta=addValues(addValues(addValues(p0,p1,-3),p2,3),p3,-1);value=addValues(value,delta,-.5*w);}else value=mineCAInterpolate(values[index],values[index+1],local);}if(a.additive)value=addValues([base mineAnimationValueForKeyPath:a.keyPath],value,1);[self mineSetAnimationValue:value forKeyPath:a.keyPath];return;}
@@ -808,7 +1183,7 @@ CA_SCALAR_SET(BOOL,Opaque,opaque)
         }
     } @finally { CGContextRestoreGState(context); }
 }
-- (void)dealloc{[_clock invalidate];[_clock release];if(_clockTarget)_clockTarget->layer=nil;[_clockTarget release];for(MineCAAnimationState *state in _animations.allValues)for(MineCACompletion *completion in state->completions)[completion finish];for(CALayer *child in _children)child->_parent=nil;[_animations release];[_animationOrder release];[_mineContentsCache release];CGImageRelease(_mineRasterImage);[_mineRasterRepresentation release];[_mineGPURasterRepresentation release];if([_contents respondsToSelector:@selector(mineRemoveContentsObserver:)])[_contents mineRemoveContentsObserver:self];[_contents release];[_children release];[_name release];[_contentsGravity release];[_minificationFilter release];[_magnificationFilter release];CGColorRelease(_backgroundColor);CGColorRelease(_borderColor);CGColorRelease(_shadowColor);[_mask release];[_actions release];[_style release];[_filters release];[_backgroundFilters release];[_constraints release];[_layoutManager release];[_fillMode release];[super dealloc];}
+- (void)dealloc{[_clock invalidate];[_clock release];if(_clockTarget)_clockTarget->layer=nil;[_clockTarget release];for(MineCAAnimationState *state in _animations.allValues)for(MineCACompletion *completion in state->completions)[completion finish];for(CALayer *child in _children)child->_parent=nil;[_animations release];[_animationOrder release];[_mineContentsCache release];CGImageRelease(_mineRasterImage);[_mineRasterRepresentation release];[_mineGPURasterRepresentation release];if([_contents respondsToSelector:@selector(mineRemoveContentsObserver:)])[_contents mineRemoveContentsObserver:self];[_contents release];[_children release];[_name release];[_contentsGravity release];[_minificationFilter release];[_magnificationFilter release];CGColorRelease(_backgroundColor);CGColorRelease(_borderColor);CGColorRelease(_shadowColor);[_mask release];[_actions release];[_style release];[_filters release];[_backgroundFilters release];[_constraints release];[_layoutManager release];[_fillMode release];[_cornerCurve release];CGPathRelease(_shadowPath);[_compositingFilter release];[_contentsFormat release];[_extraValues release];[super dealloc];}
 @end
 
 static CGRect mineRasterBounds(CALayer *layer) {

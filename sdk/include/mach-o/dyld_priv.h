@@ -35,6 +35,7 @@ bool dyld_program_minos_at_least(dyld_build_version_t);
 const char *dyld_image_path_containing_address(const void *);
 const struct mach_header *dyld_image_header_containing_address(const void *);
 const void *_dyld_get_shared_cache_range(size_t *);
+bool _dyld_shared_cache_contains_path(const char *);
 bool dyld_shared_cache_some_image_overridden(void);
 const char *_dyld_get_objc_selector(const char *);
 #ifdef __BLOCKS__

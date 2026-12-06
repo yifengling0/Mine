@@ -100,7 +100,13 @@ void initializeRecord(Payload &payload, const Identifier &device, const Identifi
     requireSystem(pthread_mutexattr_init(&attributes) == 0,
                   "initialize shared Metal event mutex attributes");
     int status = pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED);
+#ifdef __OHOS__
+    // The OHOS SDK does not export robust mutex attributes. The shared
+    // broker record must recover its lock if its peer exits while holding it.
+    if (!status) status = ENOTSUP;
+#else
     if (!status) status = pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST);
+#endif
     if (!status) status = pthread_mutex_init(&record.mutex, &attributes);
     pthread_mutexattr_destroy(&attributes);
     requireSystem(!status, "initialize shared Metal event mutex");

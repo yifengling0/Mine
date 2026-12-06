@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from build_swift_runtime import swift_source_paths, swift_guest_paths, swift_target_info
 
@@ -17,18 +18,21 @@ def digest(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('module', choices=['Accelerate', 'Darwin', 'ObjectiveC', 'NaturalLanguage', 'UniformTypeIdentifiers', 'os', 'OSLog', 'SceneKit', '_errno', 'CoreFoundation', 'Dispatch', 'CloudKit', 'CoreML', 'CoreData'])
+    parser.add_argument('module', choices=['Accessibility', 'Accelerate', 'AppKit', 'Darwin', 'ObjectiveC', 'NaturalLanguage', 'UniformTypeIdentifiers', 'os', 'OSLog', 'SceneKit', '_errno', 'CoreFoundation', 'Dispatch', 'CloudKit', 'CoreML', 'CoreData', 'CoreTransferable'])
     for name in ['root', 'build', 'guest-build', 'swift-build', 'runtime', 'linker']:
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--foundation-build', type=Path)
     parser.add_argument('--clang', type=Path)
     parser.add_argument('--dispatch-concurrency', action='store_true')
+    parser.add_argument('--dispatch-combine', action='store_true')
     args = parser.parse_args()
     root, build, guest, swift, runtime = (
         getattr(args, key).resolve() for key in
         ['root', 'build', 'guest_build', 'swift_build', 'runtime'])
     build.mkdir(parents=True, exist_ok=True)
     dispatch = args.module == 'Dispatch'
+    if args.dispatch_combine and not dispatch:
+        parser.error('--dispatch-combine requires Dispatch')
     uti = args.module == 'UniformTypeIdentifiers'
     darwin = args.module == 'Darwin'
     errno_overlay = args.module == '_errno'
@@ -40,11 +44,15 @@ def main():
     cloudkit = args.module == 'CloudKit'
     coreml = args.module == 'CoreML'
     coredata = args.module == 'CoreData'
-    needs_foundation = args.module == 'NaturalLanguage' or uti or legacy_os or oslog_store or scenekit or cloudkit or coreml or coredata
+    appkit = args.module == 'AppKit'
+    transferable = args.module == 'CoreTransferable'
+    accessibility = args.module == 'Accessibility'
+    standalone_framework = transferable or accessibility
+    needs_foundation = args.module == 'NaturalLanguage' or uti or legacy_os or oslog_store or scenekit or cloudkit or coreml or coredata or appkit or standalone_framework
     foundation = args.foundation_build.resolve() if args.foundation_build else None
     if needs_foundation and foundation is None:
         parser.error('--foundation-build is required for Foundation-dependent overlays')
-    if (legacy_os or oslog_store or dispatch or cloudkit or coreml or coredata) and args.clang is None:
+    if (legacy_os or oslog_store or dispatch or cloudkit or coreml or coredata or appkit) and args.clang is None:
         parser.error('--clang is required for this overlay')
     lock_name = {
         'Accelerate': 'swift-accelerate', 'Darwin': 'swift-darwin', 'UniformTypeIdentifiers': 'swift-uniformtypeidentifiers', 'os': 'swift-os',
@@ -52,17 +60,28 @@ def main():
         'CloudKit': 'swift-cloudkit',
         'CoreML': 'swift-coreml',
         'CoreData': 'swift-coredata',
+        'AppKit': 'swift-appkit',
+        'CoreTransferable': 'swift-coretransferable',
+        'Accessibility': 'swift-accessibility',
     }.get(args.module, 'swift-sdk-overlays')
     lock_path = root / 'third_party' / (lock_name + '.lock.json')
     lock = json.loads(lock_path.read_text())
     entry = lock['overlays'][args.module]
     sources = [entry['source'], *entry.get('additional_sources', [])]
+    if args.dispatch_combine:
+        sources.append(lock['combine_scheduler'])
     for item in lock['licenses'] + lock['shared_inputs'] + sources:
         if digest(root / item['path']) != item['sha256']:
             raise RuntimeError('source/license differs from reviewed lock: ' + item['path'])
+    source_files = [root / item['path'] for item in sources]
 
     core_record_path = swift / 'build-record.json'
-    _, host, core_record = swift_source_paths(swift)
+    upstream_source, host, core_record = swift_source_paths(swift)
+    for name in entry.get('upstream_sources', []):
+        path = upstream_source / name
+        if digest(path) != lock['upstream']['sources'][name]:
+            raise RuntimeError('upstream source differs from reviewed lock: ' + name)
+        source_files.append(path)
     arch, _ = swift_target_info(core_record['target'])
     headers = swift_guest_paths(guest, arch)
     runtime_clang = host / 'bin/clang' if arch == 'arm64' else args.clang
@@ -86,6 +105,27 @@ def main():
     libraries = [core, runtime / 'usr/lib/libSystem.B.dylib']
     if not (darwin or accelerate or errno_overlay):
         libraries.insert(1, runtime / 'usr/lib/libobjc.A.dylib')
+    if appkit:
+        record['foundation'] = require_outputs(foundation / 'final-record.json')
+        record['coregraphics'] = require_outputs(foundation / 'coregraphics-record.json')
+        record['objectivec'] = require_outputs(guest / ('swift-arm64-objectivec' if arch == 'arm64' else 'swift-sdk-overlays') / 'ObjectiveC-record.json')
+        frameworks = runtime / 'System/Library/Frameworks'
+        libraries += [frameworks / 'Foundation.framework/Versions/C/Foundation',
+                      frameworks / 'CoreGraphics.framework/Versions/A/CoreGraphics',
+                      runtime / 'usr/lib/swift/libswiftObjectiveC.dylib']
+    if transferable:
+        record['foundation'] = require_outputs(foundation / 'final-record.json')
+        record['uti'] = require_outputs(guest / ('swift-arm64-uniformtypeidentifiers' if arch == 'arm64' else 'swift-sdk-overlays') / 'UniformTypeIdentifiers-record.json')
+        libraries += [runtime / 'System/Library/Frameworks/Foundation.framework/Versions/C/Foundation',
+                      runtime / 'System/Library/Frameworks/Combine.framework/Versions/A/Combine',
+                      runtime / 'usr/lib/swift/libswiftObjectiveC.dylib',
+                      runtime / 'usr/lib/swift/libswiftUniformTypeIdentifiers.dylib',
+                      runtime / 'usr/lib/swift/libswift_Concurrency.dylib']
+    if accessibility:
+        record['foundation'] = require_outputs(foundation / 'final-record.json')
+        record['appkit'] = require_outputs(guest / ('swift-arm64-appkit' if arch == 'arm64' else 'swift-appkit') / 'AppKit-record.json')
+        libraries += [runtime / 'System/Library/Frameworks/Foundation.framework/Versions/C/Foundation',
+                      runtime / 'System/Library/Frameworks/AppKit.framework/Versions/C/AppKit']
     if dispatch:
         record['objectivec'] = require_outputs(guest / ('swift-arm64-objectivec' if arch == 'arm64' else 'swift-sdk-overlays') / 'ObjectiveC-record.json')
         c_dispatch = runtime / 'usr/lib/system/libdispatch.dylib'
@@ -108,6 +148,10 @@ def main():
     if dispatch and args.dispatch_concurrency:
         record['concurrency'] = require_outputs(guest / ('swift-arm64-concurrency' if arch == 'arm64' else 'swift-concurrency') / 'build-record.json')
         libraries.append(runtime / 'usr/lib/swift/libswift_Concurrency.dylib')
+    if args.dispatch_combine:
+        combine = guest / ('swift-arm64-combine' if arch == 'arm64' else 'swift-combine')
+        record['combine'] = require_outputs(combine / 'Combine-record.json')
+        libraries.append(runtime / 'System/Library/Frameworks/Combine.framework/Versions/A/Combine')
     if darwin:
         record['errno'] = require_outputs(build.parent / ('swift-arm64-errno' if arch == 'arm64' else 'swift-errno') / '_errno-record.json')
         errno_image = runtime / 'usr/lib/swift/libswift_errno.dylib'
@@ -243,6 +287,49 @@ def main():
         if result.returncode:
             raise RuntimeError(f'{name} failed ({result.returncode}); see {build / (name + ".stderr")}')
 
+    if darwin:
+        platform = upstream_source / 'stdlib/public/Platform/Platform.swift'
+        posix_errors = upstream_source / 'stdlib/public/Platform/POSIXError.swift'
+        math_constants = upstream_source / 'stdlib/public/Platform/Math.swift'
+        math_template = upstream_source / 'stdlib/public/Platform/tgmath.swift.gyb'
+        for path in (platform, posix_errors, math_constants, math_template):
+            relpath = path.relative_to(upstream_source).as_posix()
+            if digest(path) != lock['upstream']['sources'][relpath]:
+                raise RuntimeError('upstream source differs from reviewed lock: ' + relpath)
+        upstream = platform.read_text()
+        stdio = upstream.split('public var stdin : UnsafeMutablePointer<FILE> {', 1)[1].split('#elseif os(OpenBSD)', 1)[0]
+        process = upstream.split('@available(*, unavailable, message: "Please use threads or posix_spawn*()")', 1)[1]
+        process = process.split('#endif', 1)[0]
+        signals = upstream.split('public var SIG_DFL: sig_t?', 1)[1].split('#elseif os(OpenBSD)', 1)[0]
+        time = upstream.split('@available(SwiftStdlib 5.7, *)\nextension timespec', 1)[1]
+        time = time.split('\n#endif\n\n//===', 1)[0]
+        generated_platform = build / 'DarwinPlatform.swift'
+        generated_platform.write_text(
+            upstream.split('import SwiftShims', 1)[0]
+            + 'public var stdin : UnsafeMutablePointer<FILE> {' + stdio
+            + '@available(*, unavailable, message: "Please use threads or posix_spawn*()")' + process
+            + 'public var SIG_DFL: sig_t?' + signals
+            + '@available(macOS 13.0, *)\nextension timespec'
+            + time.replace('@available(SwiftStdlib 5.7, *)', '@available(macOS 13.0, *)') + '\n')
+        generated_math = build / 'DarwinTGMath.swift'
+        generated_constants = build / 'DarwinMathConstants.swift'
+        generated_constants.write_text(math_constants.read_text().removeprefix('@_exported import _math\n'))
+        generated_errors = build / 'DarwinPOSIXError.swift'
+        errors = posix_errors.read_text()
+        darwin_errors, remaining_errors = errors.split('#elseif os(Linux) || os(Android)', 1)
+        darwin_errors = darwin_errors.replace(
+            '  case ETIME           = 101\n',
+            '''  case ETIME           = 101
+  case _EOPNOTSUPP_UNIX2003 = 102
+  public static var EOPNOTSUPP: POSIXErrorCode { return ._EOPNOTSUPP_UNIX2003 }
+''').replace(
+            '  public static var ELAST: POSIXErrorCode { return EQFULL }',
+            '  case ENOTCAPABLE = 107\n  public static var ELAST: POSIXErrorCode { return .ENOTCAPABLE }')
+        generated_errors.write_text(darwin_errors + '#elseif os(Linux) || os(Android)' + remaining_errors)
+        run([sys.executable, upstream_source / 'utils/gyb', '--line-directive=', '-o', generated_math,
+             math_template], 'darwin-math-source')
+        source_files += [generated_platform, generated_constants, generated_errors, generated_math]
+
     resource = swift / 'resource'
     view = build / (args.module + '-resource')
     if view.exists():
@@ -260,11 +347,22 @@ def main():
         names += ['macosx/_errno.swiftmodule']
     if dispatch:
         names += ['macosx/ObjectiveC.swiftmodule']
-    if coreml or coredata or (dispatch and args.dispatch_concurrency):
+    if args.dispatch_combine:
+        names += ['macosx/Combine.swiftmodule']
+    if ((needs_foundation and (resource / 'macosx/_Concurrency.swiftmodule').is_file())
+            or transferable or coreml or coredata or (dispatch and args.dispatch_concurrency)):
         names += ['macosx/_Concurrency.swiftmodule']
+    if transferable:
+        names += ['macosx/UniformTypeIdentifiers.swiftmodule']
+    if accessibility:
+        names += ['macosx/AppKit.swiftmodule']
     if needs_foundation:
         names += ['macosx/Combine.swiftmodule', 'macosx/CoreGraphics.swiftmodule',
                   'macosx/Foundation.swiftmodule', 'macosx/ObjectiveC.swiftmodule']
+        # The final Foundation module imports the regex runtime even when the
+        # overlay itself disables Swift's implicit regex import.
+        names += [name for name in ('macosx/_StringProcessing.swiftmodule', 'macosx/_RegexParser.swiftmodule')
+                  if (resource / name).is_file()]
     for name in names:
         (view / name).symlink_to(resource / name, target_is_directory=(resource / name).is_dir())
     # Module header ownership must match the installed SDK, where the generated
@@ -292,14 +390,16 @@ def main():
     obj = build / (args.module + '.o')
     targets = {'Accelerate': '10.15', 'Darwin': X86_DEPLOYMENT_TARGET, 'ObjectiveC': X86_DEPLOYMENT_TARGET, 'NaturalLanguage': '10.14',
                'UniformTypeIdentifiers': '11.0', 'os': '15.0', 'SceneKit': '15.0', '_errno': X86_DEPLOYMENT_TARGET, 'CoreFoundation': X86_DEPLOYMENT_TARGET, 'Dispatch': X86_DEPLOYMENT_TARGET,
-               'CloudKit': '12.0', 'CoreML': '12.0', 'CoreData': '10.15', 'OSLog': '12.0'}
+               'CloudKit': '12.0', 'CoreML': '12.0', 'CoreData': '10.15', 'OSLog': '12.0', 'AppKit': '11.0',
+               'CoreTransferable': '13.0', 'Accessibility': '14.0'}
     link_names = {'Dispatch': 'swiftDispatch', '_errno': 'swift_errno', 'CoreML': 'swiftCoreML',
-                  'CoreData': 'swiftCoreData', 'OSLog': 'swiftOSLog'}
+                  'CoreData': 'swiftCoreData', 'OSLog': 'swiftOSLog', 'AppKit': 'swiftAppKit'}
     target = targets[args.module]
     if arch == 'arm64' and int(target.split('.')[0]) < 11: target = '11.0'
     record['target'] = arch + '-apple-macosx' + target
     run([frontend, '-emit-object', '-emit-module', '-emit-module-path', module, '-o', obj,
-         '-target', arch + '-apple-macosx' + target, '-enable-objc-interop', '-import-underlying-module',
+         '-target', arch + '-apple-macosx' + target, '-enable-objc-interop',
+         *([] if standalone_framework else ['-import-underlying-module']),
          '-module-name', args.module,
          *(['-module-link-name', link_names[args.module]] if args.module in link_names else []),
          '-enable-library-evolution', '-parse-as-library', '-O',
@@ -313,7 +413,7 @@ def main():
          '-Xcc', '-nostdinc', '-Xcc', '-I' + str(sdk),
          *(['-Xcc', '-I' + str(swift / 'include')] if scenekit else []),
          '-Xcc', '-I' + str(headers['objc']), '-Xcc', '-isystem', '-Xcc', host / 'lib/clang/17/include',
-         *[root / item['path'] for item in sources]], 'swift-' + args.module)
+         *source_files], 'swift-' + args.module)
     objects = [obj]
     if legacy_os:
         backend = build / 'OSBackend.o'
@@ -332,8 +432,11 @@ def main():
              '-fno-stack-protector', '-DSWIFT_SDK_OVERLAY_DISPATCH_EPOCH=2', '-O1',
              '-c', root / entry['backend'], '-o', backend], 'Dispatch-ObjC')
         objects.append(backend)
-    destination = runtime / 'usr/lib/swift' / ('libswift' + args.module + '.dylib')
-    if runtime_clang:
+    install_name = '/usr/lib/swift/libswift' + args.module + '.dylib'
+    if standalone_framework:
+        install_name = f'/System/Library/Frameworks/{args.module}.framework/Versions/A/{args.module}'
+    destination = runtime / install_name.lstrip('/')
+    if runtime_clang and not standalone_framework:
         force_src = build / (args.module + '-force-load.s')
         force_obj = build / (args.module + '-force-load.o')
         symbol = '__swift_FORCE_LOAD_$_' + destination.name[3:-6]
@@ -356,33 +459,19 @@ def main():
         record['C_' + framework + '_objects'] = [{'path': str(path), 'sha256': digest(path)} for path in guest_objects]
         image = runtime / install_name.lstrip('/')
         image.parent.mkdir(parents=True, exist_ok=True)
-        if coredata and arch == 'arm64':
-            # The ARM64 runtime build owns this framework image and rebuilds it
-            # from the ObjC sources alone, so a merge here would be overwritten
-            # on the next framework rebuild and the Swift conformance would
-            # disappear. Swift clients import through libswiftCoreData (ordinal
-            # 4 via -module-link-name), so keep the overlay objects there and
-            # only re-export the plain ObjC image from that dylib.
-            record['merged_into_image'] = False
-            objects = [obj, force_obj]
-            # The merged framework link used to supply these through the normal
-            # framework recipe; a direct dylib link needs them explicitly.
-            libraries = ['-reexport_library', image, *libraries,
-                         runtime / 'usr/lib/swift/libswiftCore.dylib',
-                         runtime / 'usr/lib/libobjc.A.dylib',
-                         runtime / 'usr/lib/libSystem.B.dylib']
-        else:
-            pending = image.with_name(framework + '.swift.tmp')
-            # The normal guest recipe already names the target runtime root
-            # (build/runtime for x86_64, build/runtime/arm64 for ARM).
-            command = [str(arg) for arg in recipes[0]]
-            command[command.index('-o') + 1] = str(pending)
-            command[command.index('-o'):command.index('-o')] = [str(obj), *map(str, libraries)]
-            run(command, 'link-' + framework + '-framework')
-            pending.replace(image)
-            record['merged_into_image'] = True
-            objects = [force_obj]
-            libraries = ['-reexport_library', image]
+        pending = image.with_name(framework + '.swift.tmp')
+        command = [str(arg) for arg in recipes[0]]
+        output_index = command.index('-o')
+        command[output_index:output_index + 2] = [str(obj), *map(str, libraries), '-o', str(pending)]
+        run(command, 'link-' + framework + '-framework')
+        pending.replace(image)
+        for path, target_path in [(image.parents[1] / 'Current', 'A'),
+                                  (image.parents[2] / framework, 'Versions/Current/' + framework)]:
+            if not path.is_symlink():
+                path.symlink_to(target_path)
+        record['merged_into_image'] = True
+        objects = [force_obj]
+        libraries = ['-reexport_library', image]
     if cloudkit:
         install_name = '/System/Library/Frameworks/CloudKit.framework/Versions/A/CloudKit'
         recipes = [c for c in manifest['commands'] if '-install_name' in c and c[c.index('-install_name') + 1] == install_name]
@@ -405,15 +494,73 @@ def main():
                 path.symlink_to(target_path)
         objects = [force_obj]
         libraries = ['-reexport_library', image]
+    if appkit:
+        # New clients import Swift entries from AppKit.framework. Older
+        # clients reach the same metadata through libswiftAppKit's re-export.
+        appkit_name = '/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit'
+        image = runtime / appkit_name.lstrip('/')
+        recipes = [command for command in manifest['commands'] if '-install_name' in command and
+                   command[command.index('-install_name') + 1] == appkit_name]
+        if len(recipes) != 1:
+            raise RuntimeError('expected one normal Guest AppKit framework link recipe')
+        command = list(recipes[0])
+        # The base link uses bootstrap Foundation and CoreGraphics. Use their
+        # final images so Swift metadata binds alongside ObjC.
+        for dependency in libraries:
+            suffix = '/' + dependency.relative_to(runtime).as_posix()
+            command = [str(dependency) if item.endswith(suffix) else item for item in command]
+        pending_framework = build / 'AppKit.framework.tmp'
+        output = command.index('-o')
+        command[output:output + 2] = [str(obj), *map(str, libraries), '-o', str(pending_framework)]
+        run(command, 'link-AppKit-framework')
+        objects = [force_obj]
+        libraries = ['-reexport_library', pending_framework]
+    destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_destination = destination.with_name(destination.name + '.tmp')
+    aliases = []
+    if transferable:
+        # The encoder/decoder are fixed. Mine adds their Combine conformances
+        # retroactively, which changes the mangled name of this initializer,
+        # while callers still pass the same item metadata and two arguments.
+        initializer = '_$s16CoreTransferable21CodableRepresentationV3for11contentTypeACyx10Foundation11JSONEncoderCAF11JSONDecoderC'
+        signature = 'Gxm_07UniformG11Identifiers6UTTypeVtcAHRs_AJRs0_rlufC'
+        retroactive = 'AH7Combine15TopLevelEncoderAAyHCg2_AjK0lM7DecoderAAyHCg3_'
+        aliases = ['-alias', initializer + retroactive + signature, initializer + signature]
     run([args.linker, '-Z', '-arch', arch, '-platform_version', 'macos', target, SDK_VERSION,
          '-no_fixup_chains', '-no_implicit_dylibs', '-syslibroot', runtime, '-L', headers['host_stub'].parent,
-         '-dylib', '-install_name', '/usr/lib/swift/' + destination.name,
-         *versions, *objects, *libraries, '-o', temporary_destination], 'link-' + args.module)
+         '-dylib', '-install_name', install_name,
+         *versions, *aliases, *objects, *libraries, '-o', temporary_destination], 'link-' + args.module)
+    if appkit:
+        image.parent.mkdir(parents=True, exist_ok=True)
+        pending_framework.replace(image)
     temporary_destination.replace(destination)
+    if standalone_framework or appkit:
+        framework = image if appkit else destination
+        bundle = framework.parents[2]
+        for path, target_path in [(bundle / 'Versions/Current', framework.parent.name),
+                                  (bundle / args.module, 'Versions/Current/' + args.module)]:
+            if not path.is_symlink():
+                path.symlink_to(target_path)
     outputs = [destination, module, *objects]
-    if cloudkit or coreml or coredata:
+    if cloudkit or coreml or coredata or appkit:
         outputs += [image, obj]
+    if darwin:
+        for index in (1, 2, 3):
+            name = f'swift_DarwinFoundation{index}'
+            symbol = '__swift_FORCE_LOAD_$_' + name
+            source = build / (name + '.s')
+            marker = build / (name + '.o')
+            source.write_text(f'.section __DATA,__data\n.globl {symbol}\n.p2align 3\n{symbol}:\n.quad 1\n')
+            run([runtime_clang, '-target', arch + '-apple-macos' + target, '-c', source, '-o', marker],
+                name + '-force-load')
+            library = destination.with_name('lib' + name + '.dylib')
+            pending = library.with_suffix('.dylib.tmp')
+            run([args.linker, '-dylib', '-arch', arch, '-platform_version', 'macos', target, SDK_VERSION,
+                 '-no_fixup_chains', '-Z', '-syslibroot', runtime,
+                 '-install_name', '/usr/lib/swift/' + library.name, marker,
+                 '-reexport_library', destination, '-o', pending], name + '-link')
+            pending.replace(library)
+            outputs.append(library)
     record['outputs'] = [{'path': str(p), 'sha256': digest(p)} for p in outputs]
     (build / (args.module + '-record.json')).write_text(json.dumps(record, indent=2) + '\n')
     print(json.dumps({'module': args.module, 'source_built': True,

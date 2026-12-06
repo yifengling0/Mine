@@ -55,3 +55,18 @@ extension String.Encoding : Hashable {
     }
 }
 
+extension String {
+    public static var availableStringEncodings: [Encoding] {
+        guard let encodings = NSString.availableStringEncodings() else { return [] }
+        return (0...).lazy.map { encodings[$0] }.prefix { $0 != 0 }.map(Encoding.init(rawValue:))
+    }
+
+    public static func localizedName(of encoding: Encoding) -> String {
+        NSString.localizedName(ofStringEncoding: encoding.rawValue)
+    }
+}
+
+extension String.Encoding: CustomStringConvertible {
+    public var description: String { String.localizedName(of: self) }
+}
+

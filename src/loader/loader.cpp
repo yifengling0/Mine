@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "loader.hpp"
+#include "native_tls.hpp"
 #include "commpage.hpp"
 #include "../arm64/cpu.hpp"
 #include "../bridge/vm.hpp"
+#include "../bridge/signals.hpp"
 #include "../bridge/thread_entry.h"
 #include "../launcher/supervisor.hpp"
 #include "../platform/font_resources.hpp"
@@ -80,95 +82,6 @@ void prepareGuestEnvironment(char **environment, std::vector<char *> &pointers, 
 }
 }
 Loader *active_loader = nullptr;
-Image::~Image() {
-    if (translation)
-        translation->invalidateTranslations(reinterpret_cast<uintptr_t>(mapping), mapping_size);
-    if (mapping)
-        deallocate_guest_vm(current_task_port, reinterpret_cast<uintptr_t>(mapping), mapping_size);
-}
-bool Image::contains(uintptr_t address, size_t length) const {
-    for (const auto &segment : file.segments) {
-        auto start = slide + segment.address;
-        if (segment.name != "__PAGEZERO" && address >= start && address - start < segment.size &&
-            length <= segment.size - (address - start))
-            return true;
-    }
-    return false;
-}
-bool Image::contains_instructions(uintptr_t address) const {
-    // Read-only data can also live in an executable __TEXT segment.
-    constexpr uint32_t instructionFlags = 0x80000400; // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
-    for (const auto &segment : file.segments) {
-        const uintptr_t start = slide + segment.address;
-        if (!(segment.prot & VM_PROT_EXECUTE) || address < start || address - start >= segment.size)
-            continue;
-        for (const auto &section : segment.sections) {
-            const uintptr_t sectionStart = slide + section.address;
-            if (address >= sectionStart && address - sectionStart < section.size &&
-                ((section.flags & instructionFlags) || (section.flags & 255) == 8)) // S_SYMBOL_STUBS
-                return true;
-        }
-    }
-    return false;
-}
-Image::AddressIndex Image::index_symbols() const {
-    AddressIndex index;
-    index.exports.reserve(exports.size());
-    for (const auto &[export_name, symbol] : exports)
-        if (!(symbol.flags & 0x1b)) // Skip TLV, absolute, reexport and resolver entries.
-            index.exports.push_back({symbol.value, export_name.c_str() + export_name.starts_with('_')});
-    for (const auto &segment : file.segments)
-        for (const auto &section : segment.sections)
-            index.sections.push_back({slide + section.address, section.size, {}});
-    for (const auto &symbol : file.symbols) {
-        if ((symbol.type & 0xe0) || (symbol.type & 0x0e) != 0x0e || !symbol.section ||
-            symbol.section > index.sections.size() || symbol.name.empty())
-            continue;
-        auto target = slide + symbol.value;
-        auto &section = index.sections[symbol.section - 1];
-        if (target >= section.start && target - section.start < section.size)
-            section.symbols.push_back({target, symbol.name.c_str() + symbol.name.starts_with('_')});
-    }
-    // Keep iteration order among aliases so the last same-address name wins.
-    auto order = [](auto &symbols) {
-        std::stable_sort(symbols.begin(), symbols.end(), [](const auto &left, const auto &right) {
-            return left.address < right.address;
-        });
-    };
-    order(index.exports);
-    for (auto &section : index.sections)
-        order(section.symbols);
-    return index;
-}
-std::pair<const char *, uintptr_t> Image::symbol_at_address(uintptr_t address) const {
-    if (!addressIndex) {
-        try {
-            addressIndex = std::make_unique<AddressIndex>(index_symbols());
-        } catch (const std::bad_alloc &) {
-            return {};
-        }
-    }
-    // Repeated stack walks resolve the same return PCs in immutable image tables.
-    auto &cached = addressIndex->recent[((address >> 2) ^ (address >> 9)) % addressIndex->recent.size()];
-    if (cached.valid && cached.pc == address)
-        return {cached.symbol.name, cached.symbol.address};
-    auto predecessor = [address](const std::vector<AddressSymbol> &symbols) -> AddressSymbol {
-        auto upper = std::ranges::upper_bound(symbols, address, {}, &AddressSymbol::address);
-        return upper == symbols.begin() ? AddressSymbol{0, nullptr} : *std::prev(upper);
-    };
-    auto winner = predecessor(addressIndex->exports);
-    // Only local symbols in the containing section may override an export.
-    for (auto item = addressIndex->sections.rbegin(); item != addressIndex->sections.rend(); ++item) {
-        if (address < item->start || address - item->start >= item->size)
-            continue;
-        const auto local = predecessor(item->symbols);
-        if (local.name && local.address >= winner.address)
-            winner = local;
-        break;
-    }
-    cached = {address, winner, true};
-    return {winner.name, winner.address};
-}
 fs::path Loader::font_directory() const {
     const fs::path mount = "System/Library/Fonts";
     const auto local = runtime / mount;
@@ -279,40 +192,6 @@ bool Loader::find_unwind_sections(uintptr_t address, dyld_unwind_sections &info)
     info = result.second;
     return result.first;
 }
-const dyld_unwind_sections &Image::unwind_sections() const {
-    if (unwindSections) return *unwindSections;
-    // Section ranges stay fixed for the entire lifetime of this mapped image.
-    dyld_unwind_sections info{};
-    info.mh = reinterpret_cast<void *>(header);
-    for (const auto &segment : file.segments)
-        for (const auto &section : segment.sections) {
-            if (!section.size)
-                continue;
-            if (section.name == "__eh_frame") {
-                info.dwarf_section = address(section.address, section.size);
-                info.dwarf_section_length = section.size;
-            } else if (section.name == "__unwind_info") {
-                info.compact_unwind_section = address(section.address, section.size);
-                info.compact_unwind_section_length = section.size;
-            }
-        }
-    return unwindSections.emplace(info);
-}
-uint8_t *Image::address(uint64_t vm, uint64_t size) const {
-    for (auto &s : file.segments)
-        if (s.name != "__PAGEZERO" && vm >= s.address && vm - s.address <= s.size &&
-            size <= s.size - (vm - s.address))
-            return reinterpret_cast<uint8_t *>(slide + vm);
-    malformed("virtual address outside image: " + file.path.string());
-}
-uint8_t *Image::location(size_t seg, uint64_t off, uint64_t size) const {
-    if (seg >= file.segments.size())
-        malformed("invalid fixup segment");
-    const auto &s = file.segments[seg];
-    if (off > s.size || size > s.size - off || s.name == "__PAGEZERO")
-        malformed("fixup exceeds segment");
-    return address(s.address + off, size);
-}
 void Loader::map(Image &image) {
     auto &f = image.file;
     if ((f.cpu != cpu_arm64 && f.cpu != cpu_x86_64) ||
@@ -378,6 +257,11 @@ void Loader::map(Image &image) {
     if (allocation)
         throw Error("map_failed", "guest VM allocation failed: " + std::to_string(allocation),
                     "host");
+    image.release_mapping = [](Image &item) noexcept {
+        if (item.translation)
+            item.translation->invalidateTranslations(reinterpret_cast<uintptr_t>(item.mapping), item.mapping_size);
+        deallocate_guest_vm(current_task_port, reinterpret_cast<uintptr_t>(item.mapping), item.mapping_size);
+    };
     image.mapping = reinterpret_cast<void *>(mapped);
     image.slide = reinterpret_cast<uintptr_t>(image.mapping) - lo;
     for (auto &s : f.segments) {
@@ -398,61 +282,8 @@ void Loader::map(Image &image) {
         malformed("image has no mapped Mach-O header");
 }
 fs::path Loader::locate(const std::string &name, const Image &parent, bool dynamic) const {
-    // Apps commonly ship libswiftCore / overlay dylibs next to the executable.
-    // Mine's Foundation overlay and /usr/lib/swift already provide that ABI.
-    // Loading both copies registers duplicate SwiftObject classes and aborts.
-    auto runtimeSwift = [&](std::string_view leaf) -> fs::path {
-        if (leaf.size() < 12 || !leaf.starts_with("libswift") || !leaf.ends_with(".dylib"))
-            return {};
-        auto candidate = runtime / "usr/lib/swift" / std::string(leaf);
-        return fs::is_regular_file(candidate) ? candidate : fs::path{};
-    };
-    auto expand = [&](const std::string &value) -> fs::path {
-        if (value.starts_with("@loader_path/"))
-            return parent.file.path.parent_path() / value.substr(13);
-        if (value.starts_with("@executable_path/"))
-            return executable.parent_path() / value.substr(17);
-        if (value.starts_with("/usr/lib/") || value.starts_with("/System/Library/"))
-            return runtime / value.substr(1);
-        if (!value.empty() && value[0] == '@')
-            throw Error("library_path", "unsupported install-name token: " + value);
-        fs::path p = value;
-        return p.is_absolute() ? p : parent.file.path.parent_path() / p;
-    };
-    bool relativeOpen = dynamic && !name.empty() && name.front() != '/' && name.front() != '@';
-    if (name.starts_with("@rpath/") || relativeOpen) {
-        const auto suffix = relativeOpen ? name : name.substr(7);
-        if (auto swift = runtimeSwift(suffix); !swift.empty())
-            return swift;
-        for (const auto &r : parent.runpaths) {
-            auto p = r / suffix;
-            if (fs::is_regular_file(p))
-                return p;
-        }
-        // dyld also resolves dependent @rpath entries against the main
-        // executable's LC_RPATH list; bundle plugins rely on that fallback.
-        if (!images.empty() && &parent != images.front().get()) {
-            for (const auto &r : images.front()->runpaths) {
-                auto p = r / suffix;
-                if (fs::is_regular_file(p))
-                    return p;
-            }
-        }
-        if (!relativeOpen)
-            throw Error("missing_library", "cannot resolve " + name + " from " + parent.file.path.string());
-        if (name.find('/') == std::string::npos) {
-            auto fallback = runtime / "usr/lib" / name;
-            if (fs::is_regular_file(fallback)) return fallback;
-        }
-    }
-    auto path = expand(name);
-    if (auto swift = runtimeSwift(path.filename().string()); !swift.empty())
-        return swift;
-    if (!fs::is_regular_file(path))
-        throw Error("missing_library", "cannot resolve " + name + " from " +
-                                           parent.file.path.string() + " (looked in " +
-                                           path.string() + ")");
-    return path;
+    return locate_image_dependency(name, parent, images.empty() ? nullptr : images.front().get(),
+                                   runtime, executable, dynamic);
 }
 Image *Loader::load(const fs::path &path, const std::vector<fs::path> &inherited,
                     std::unique_ptr<MachO> parsed) {
@@ -482,29 +313,11 @@ Image *Loader::load(const fs::path &path, const std::vector<fs::path> &inherited
     // Keep the main executable's snapshot for loaded-code signing checks.
     if (!images.empty())
         image->file.retain_fixup_bytes();
-    for (const auto &segment : image->file.segments)
-        for (const auto &section : segment.sections)
-            if (section.name == "__objc_imageinfo" && section.size >= 8 &&
-                (segment.name == "__DATA" || segment.name == "__DATA_CONST" ||
-                 segment.name == "__DATA_DIRTY"))
-                image->has_objc = true;
+    image->has_objc = image_has_objc(*image);
     loaded.emplace(key, image);
     images.push_back(std::move(value));
     invalidate_image_ranges();
-    // Unusable LC_RPATH entries contribute no directory to the search.
-    for (const auto &r : image->file.rpaths) {
-        if (r.starts_with("@loader_path/"))
-            image->runpaths.push_back(canonical.parent_path() / r.substr(13));
-        else if (r == "@loader_path")
-            image->runpaths.push_back(canonical.parent_path());
-        else if (r.starts_with("@executable_path/"))
-            image->runpaths.push_back(executable.parent_path() / r.substr(17));
-        else if (r == "@executable_path")
-            image->runpaths.push_back(executable.parent_path());
-        else if (!r.empty() && r[0] == '/')
-            image->runpaths.push_back(r);
-    }
-    image->runpaths.insert(image->runpaths.end(), inherited.begin(), inherited.end());
+    configure_image_runpaths(*image, executable, inherited);
     for (auto &d : image->file.dependencies) {
         if (d.name == "/usr/lib/mine/libHost.dylib" ||
             (cpu == cpu_arm64 && d.name == "/usr/lib/mine/libArmHost.dylib")) {
@@ -515,6 +328,12 @@ Image *Loader::load(const fs::path &path, const std::vector<fs::path> &inherited
         try {
             resolved = locate(d.name, *image);
         } catch (const Error &e) {
+            if (e.code == "missing_library") {
+                if (auto *mapped = loaded_runpath_image(d.name, images)) {
+                    image->deps.push_back({mapped, false});
+                    continue;
+                }
+            }
             if (d.weak && e.code == "missing_library") {
                 image->deps.push_back({});
                 continue;
@@ -540,34 +359,7 @@ std::optional<uintptr_t> Loader::host_export(const std::string &name) {
 }
 std::optional<uintptr_t> Loader::exported(Image &image, const std::string &name,
                                           std::unordered_set<Image *> &seen) {
-    if (!seen.insert(&image).second)
-        return std::nullopt;
-    auto it = image.exports.find(name);
-    if (it != image.exports.end()) {
-        auto &e = it->second;
-        if (e.flags & 8) {
-            if (!e.ordinal || e.ordinal > image.deps.size())
-                malformed("invalid re-export ordinal");
-            auto &d = image.deps[e.ordinal - 1];
-            const auto &sym = e.import_name.empty() ? name : e.import_name;
-            return d.host    ? host_export(sym)
-                   : d.image ? exported(*d.image, sym, seen)
-                             : std::nullopt;
-        }
-        if (e.flags & 16)
-            throw Error("symbol_resolver", "stub-and-resolver export unsupported: " + name);
-        return e.value;
-    }
-    for (size_t i = 0; i < image.deps.size(); ++i)
-        if (image.file.dependencies[i].reexport) {
-            auto &d = image.deps[i];
-            auto p = d.host    ? host_export(name)
-                     : d.image ? exported(*d.image, name, seen)
-                               : std::nullopt;
-            if (p)
-                return p;
-        }
-    return std::nullopt;
+    return image_export(image, name, seen, [this](const std::string &symbol) { return host_export(symbol); });
 }
 std::optional<uintptr_t> Loader::resolve(Image &image, const std::string &name, int ordinal,
                                          bool weak, bool forImport) {
@@ -667,54 +459,19 @@ uintptr_t Loader::arm64e_system_entry(uintptr_t address, const std::string &name
     return target->second.value;
 }
 void Loader::setup_tls(Image &image) {
-    uint64_t low = UINT64_MAX, high = 0;
-    size_t alignment = 16;
-    std::vector<uint64_t> initializers;
-    for (auto &seg : image.file.segments)
-        for (auto &s : seg.sections) {
-            auto type = s.flags & 255;
-            if (type == 17 || type == 18) {
-                low = std::min(low, s.address);
-                high = std::max(high, s.address + s.size);
-                alignment = std::max(alignment, size_t(1) << s.align);
-            }
-            if (type == 21) {
-                if (s.size % 8)
-                    malformed("invalid TLS initializer function section");
-                for (uint64_t off = 0; off < s.size; off += 8) {
-                    uint64_t fn = 0;
-                    std::memcpy(&fn, image.address(s.address + off, 8), 8);
-                    if (fn) initializers.push_back(fn);
-                }
-            }
-        }
-    if (high > low) {
-        if (translated)
-            image.tls_key = translated->registerTls(image.address(low, high - low), high - low,
-                                                    alignment, std::move(initializers));
-        else {
-            std::vector<uintptr_t> nativeInits(initializers.begin(), initializers.end());
-            register_tls(image, low, high - low, alignment, std::move(nativeInits));
+    auto tls = image_tls_template(image);
+    uintptr_t thunk = 0;
+    if (tls.size) {
+        auto *bytes = image.address(tls.address, tls.size);
+        if (translated) {
+            image.tls_key = translated->registerTls(bytes, tls.size, tls.alignment, std::move(tls.initializers));
+            thunk = translated->bindHostCall(arm64::Cpu::hostCall("_mine_host_arm64_tlv"));
+        } else {
+            image.tls_key = register_tls(bytes, tls.size, tls.alignment, std::move(tls.initializers));
+            thunk = reinterpret_cast<uintptr_t>(&mine_tlv_thunk);
         }
     }
-    for (auto &seg : image.file.segments)
-        for (auto &s : seg.sections)
-            if ((s.flags & 255) == 19) {
-                if (s.size % 24 || !image.tls_key)
-                    malformed("invalid TLV descriptor section");
-                const uintptr_t thunk = translated
-                    ? translated->bindHostCall(arm64::Cpu::hostCall("_mine_host_arm64_tlv"))
-                    : reinterpret_cast<uintptr_t>(&mine_tlv_thunk);
-                for (uint64_t i = 0; i < s.size; i += 24) {
-                    auto p = image.address(s.address + i, 24);
-                    uint64_t offset;
-                    std::memcpy(&offset, p + 16, 8);
-                    if (offset >= high - low)
-                        malformed("TLV offset exceeds template");
-                    std::memcpy(p, &thunk, 8);
-                    std::memcpy(p + 8, &image.tls_key, 8);
-                }
-            }
+    install_image_tlv(image, tls.size, thunk);
 }
 uintptr_t Loader::bind_slot(Image &image, const LazyBind &binding) {
     // A weak coalescing fixup or another first caller may have patched this slot.
@@ -739,6 +496,26 @@ uintptr_t Loader::resolve_stub(uintptr_t cookie, uint64_t offset) {
     malformed("stub helper supplied unknown image address");
 }
 
+void Loader::read_exports(Image &image) { read_image_exports(image); }
+void Loader::rebase(Image &image) { rebase_image(image); }
+void Loader::bind(Image &image, Range range, bool lazy, bool weak, bool defer) {
+    bind_image(image, range, lazy, weak, defer,
+        [this](Image &source, const std::string &name, int ordinal, bool optional, bool forImport) {
+            return resolve(source, name, ordinal, optional, forImport);
+        });
+}
+void Loader::chained(Image &image) {
+    PointerSigner sign;
+    if (image.translation) {
+        sign = [&image](unsigned key, uintptr_t value, uint64_t modifier) {
+            return image.translation->signPointer(key, value, modifier);
+        };
+    }
+    fixup_chained_image(image,
+        [this](Image &source, const std::string &name, int ordinal, bool optional, bool forImport) {
+            return resolve(source, name, ordinal, optional, forImport);
+        }, sign);
+}
 void Loader::prepare(Image *local_image, bool bind_now) {
     for (auto &image : images)
         if (!image->fixed) {
@@ -939,33 +716,18 @@ void Loader::initialize(Image &image) {
             return;
         startupTrace("objc_load_end", image.file.path.string());
     }
-    for (auto &seg : image.file.segments)
-        for (auto &s : seg.sections)
-            if ((s.flags & 255) == 9 || (s.flags & 255) == 22) {
-                bool offsets = (s.flags & 255) == 22;
-                unsigned stride = offsets ? 4 : 8;
-                if (s.size % stride)
-                    malformed("initializer section size");
-                for (uint64_t i = 0; i < s.size; i += stride) {
-                    uintptr_t ptr = 0;
-                    std::memcpy(&ptr, image.address(s.address + i, stride), stride);
-                    if (offsets && ptr > UINTPTR_MAX - image.header)
-                        malformed("initializer offset overflow");
-                    if (offsets)
-                        ptr += image.header;
-                    if (!ptr || (offsets && !image.contains(ptr)))
-                        malformed("invalid initializer address");
-                    startupTrace("constructor_begin", image.file.path.string(), ptr);
-                    if (translated) {
-                        const uint64_t arguments[] = {uint64_t(argc), uintptr_t(argv), uintptr_t(envp), uintptr_t(apple)};
-                        translated->current().call(ptr, arguments);
-                        if (translated->current().exited())
-                            return;
-                    } else
-                        reinterpret_cast<void (*)(int, char **, char **, char **)>(ptr)(argc, argv, envp, apple);
-                    startupTrace("constructor_end", image.file.path.string(), ptr);
-                }
-            }
+    if (!image_initializers(image, [&](uintptr_t ptr) {
+        startupTrace("constructor_begin", image.file.path.string(), ptr);
+        if (translated) {
+            const uint64_t arguments[] = {uint64_t(argc), uintptr_t(argv), uintptr_t(envp), uintptr_t(apple)};
+            translated->current().call(ptr, arguments);
+            if (translated->current().exited()) return false;
+        } else {
+            reinterpret_cast<void (*)(int, char **, char **, char **)>(ptr)(argc, argv, envp, apple);
+        }
+        startupTrace("constructor_end", image.file.path.string(), ptr);
+        return true;
+    })) return;
     image.initialized = true;
     image.initializing = false;
     init_order.push_back(&image);
@@ -1103,6 +865,8 @@ void finish_unixthread(void *result) {
 } // namespace
 int Loader::run(const fs::path &path, std::vector<std::string> &args, char **environment,
                 std::unique_ptr<MachO> parsed_main) {
+    if (const int error = initialize_guest_signals())
+        throw Error("guest_signals", strerror(error), "host");
     executable = fs::canonical(path);
     std::string guestPlatform;
     std::vector<char *> guestEnvironment;
@@ -1323,7 +1087,15 @@ void *Loader::open(const char *name, int mode, uintptr_t caller_address) {
     }
     const Image *caller = image_containing(caller_address);
     if (!caller) caller = images.front().get();
-    fs::path p = locate(name, *caller, true);
+    fs::path p;
+    try {
+        p = locate(name, *caller, true);
+    } catch (const Error &error) {
+        if (error.code == "missing_library") {
+            if (auto *mapped = loaded_runpath_image(name, images)) return acquire(mapped);
+        }
+        throw;
+    }
     if (mode & 0x10) {
         auto found = loaded.find(fs::canonical(p).string());
         if (found == loaded.end())
@@ -1352,7 +1124,7 @@ void *Loader::open(const char *name, int mode, uintptr_t caller_address) {
     initialize(*image);
     return acquire(image);
 }
-void *Loader::symbol(void *handle, const char *symbol_name, bool arm64eResult) try {
+void *Loader::symbol(void *handle, const char *symbol_name, bool arm64eResult, uintptr_t callerAddress) try {
     std::lock_guard lock(mutex);
     std::string name = "_" + std::string(symbol_name);
     std::unordered_set<Image *> seen;
@@ -1367,35 +1139,30 @@ void *Loader::symbol(void *handle, const char *symbol_name, bool arm64eResult) t
     };
     if (handle == reinterpret_cast<void *>(-2))
         return result(resolve(*images.front(), name, -2, false, false).value());
-    auto *image = reinterpret_cast<Image *>(reinterpret_cast<uintptr_t>(handle) & ~uintptr_t(1));
-    if (!handles.contains(handle))
-        throw Error("dl_handle", "invalid or closed dlopen handle", "input");
-    if (reinterpret_cast<uintptr_t>(handle) & 1) {
-        auto address = exported(*image, name, seen);
-        if (!address)
-            throw Error("missing_symbol", name + " not exported by RTLD_FIRST image");
-        return result(*address);
-    }
-    if (image == images.front().get())
-        return result(resolve(*image, name, -2, false, false).value());
-    std::unordered_set<Image *> searched;
-    std::function<std::optional<uintptr_t>(Image &)> search =
-        [&](Image &current) -> std::optional<uintptr_t> {
-        if (!searched.insert(&current).second)
-            return std::nullopt;
-        seen.clear();
-        if (auto address = exported(current, name, seen))
-            return address;
-        for (auto &dependency : current.deps) {
-            auto address = dependency.host    ? host_export(name)
-                           : dependency.image ? search(*dependency.image)
-                                              : std::nullopt;
-            if (address)
-                return address;
+    bool next = handle == reinterpret_cast<void *>(-1);
+    bool self = handle == reinterpret_cast<void *>(-3);
+    Image *image;
+    if (next || self) {
+        image = const_cast<Image *>(image_containing(callerAddress));
+        if (!image)
+            throw Error("dl_handle", "caller-relative symbol lookup from unknown image", "input");
+    } else {
+        if (!handles.contains(handle))
+            throw Error("dl_handle", "invalid or closed dlopen handle", "input");
+        image = reinterpret_cast<Image *>(reinterpret_cast<uintptr_t>(handle) & ~uintptr_t(1));
+        if (reinterpret_cast<uintptr_t>(handle) & 1) {
+            auto address = exported(*image, name, seen);
+            if (!address)
+                throw Error("missing_symbol", name + " not exported by RTLD_FIRST image");
+            return result(*address);
         }
-        return std::nullopt;
-    };
-    auto p = search(*image);
+        if (image == images.front().get())
+            return result(resolve(*image, name, -2, false, false).value());
+    }
+    // Darwin searches the calling image's dependency graph. RTLD_NEXT
+    // excludes its own exports while RTLD_SELF includes them.
+    auto p = search_image_dependencies(*image, name,
+        [this](const std::string &symbol) { return host_export(symbol); }, !next);
     if (!p)
         throw Error("missing_symbol", name + " not exported by dlopen image");
     return result(*p);
@@ -1457,26 +1224,14 @@ bool Loader::unloadable_now(Image &image) {
     return true;
 }
 void Loader::run_image_terminators(Image &image) {
-    // __mod_term_func lists (S_MOD_TERM_FUNC_POINTERS) run in reverse order of
-    // the initializers, matching dyld's teardown of the same section type.
-    for (auto seg = image.file.segments.rbegin(); seg != image.file.segments.rend(); ++seg)
-        for (auto s = seg->sections.rbegin(); s != seg->sections.rend(); ++s)
-            if ((s->flags & 255) == 10) {
-                if (s->size % 8)
-                    malformed("terminator section size");
-                for (int64_t at = int64_t(s->size) - 8; at >= 0; at -= 8) {
-                    uintptr_t ptr = 0;
-                    std::memcpy(&ptr, image.address(s->address + uint64_t(at), 8), 8);
-                    if (!ptr || !image.contains(ptr))
-                        malformed("invalid terminator address");
-                    if (translated) {
-                        translated->current().call(ptr, {});
-                        if (translated->current().exited())
-                            return;
-                    } else
-                        reinterpret_cast<void (*)()>(ptr)();
-                }
-            }
+    image_terminators(image, [&](uintptr_t function) {
+        if (translated) {
+            translated->current().call(function, {});
+            return !translated->current().exited();
+        }
+        reinterpret_cast<void (*)()>(function)();
+        return true;
+    });
 }
 void Loader::teardown_image(Image &image) {
     // The recursive mutex stays held across guest code, as in open().

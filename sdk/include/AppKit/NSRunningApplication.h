@@ -7,6 +7,7 @@
 + (NSRunningApplication *)runningApplicationWithProcessIdentifier:(pid_t)pid;
 + (NSArray<NSRunningApplication *> *)runningApplicationsWithBundleIdentifier:(NSString *)identifier;
 @property(readonly) pid_t processIdentifier;
+@property(readonly) NSInteger executableArchitecture;
 @property(readonly, copy) NSString *bundleIdentifier, *localizedName;
 @property(readonly, copy) NSURL *bundleURL, *executableURL;
 @property(readonly, getter=isTerminated) BOOL terminated;

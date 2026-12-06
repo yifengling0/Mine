@@ -62,12 +62,43 @@ static void verifyLengths(AVAssetWriter *writer) {
 }
 
 int main(int argc,char **argv) {
-    CHECK(argc==5);
+    CHECK(argc==2 || argc==5);
     @autoreleasepool {
         NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
         NSError *error=nil;
         AVAssetWriter *writer=[AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeQuickTimeMovie error:&error];
         CHECK(writer && !error);
+        NSMutableDictionary *aacSettings = [@{
+            AVFormatIDKey: @(kAudioFormatMPEG4AAC), AVSampleRateKey: @48000,
+            AVNumberOfChannelsKey: @2, AVEncoderBitRateKey: @128000,
+        } mutableCopy];
+        if ([writer canApplyOutputSettings:aacSettings forMediaType:AVMediaTypeAudio]) {
+            aacSettings[AVEncoderBitRatePerChannelKey] = @64000;
+            CHECK(![writer canApplyOutputSettings:aacSettings forMediaType:AVMediaTypeAudio]);
+            [aacSettings removeObjectForKey:AVEncoderBitRateKey];
+            CHECK([writer canApplyOutputSettings:aacSettings forMediaType:AVMediaTypeAudio]);
+            aacSettings[AVEncoderBitRatePerChannelKey] = @64000.5;
+            CHECK(![writer canApplyOutputSettings:aacSettings forMediaType:AVMediaTypeAudio]);
+            aacSettings[AVEncoderBitRatePerChannelKey] = @300000;
+            CHECK(![writer canApplyOutputSettings:aacSettings forMediaType:AVMediaTypeAudio]);
+            if (argc == 2) {
+                aacSettings[AVEncoderBitRatePerChannelKey] = @64000;
+                AVAssetWriterInput *audio = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio
+                                                                             outputSettings:aacSettings];
+                CHECK([writer canAddInput:audio]);
+                [writer addInput:audio];
+                CHECK([writer startWriting]);
+                [writer cancelWriting];
+            }
+        } else if (argc == 2) {
+            [aacSettings release];
+            return 77;
+        }
+        [aacSettings release];
+        if (argc == 2) {
+            puts("asset writer: per-channel AAC bit rate supported");
+            return 0;
+        }
         verifyLengths(writer);
         int interval=atoi(argv[2]),initial=atoi(argv[3]);
         CMTime steady=interval?CMTimeMake(interval,1000):kCMTimeInvalid;

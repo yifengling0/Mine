@@ -17,10 +17,24 @@ extern long mine_host_arm64_pathconf(const char *, int);
 long pathconf(const char *path, int name) { return mine_host_arm64_pathconf(path, name); }
 
 extern int mine_host_arm64_terminal_size(int, struct winsize *);
+extern int mine_dispatch_ioctl(int, unsigned long, void *);
 int ioctl(int fd, unsigned long request, ...) {
-    if (request != TIOCGWINSZ) { errno = ENOTTY; return -1; }
+    if (request != TIOCGWINSZ && request != TIOCSWINSZ && request != FIONBIO && request != FIONREAD) {
+        errno = ENOTTY;
+        return -1;
+    }
     va_list args;
     va_start(args, request);
+    if (request == TIOCSWINSZ) {
+        const struct winsize *value = va_arg(args, const struct winsize *);
+        va_end(args);
+        return mine_dispatch_ioctl(fd, request, (void *)value);
+    }
+    if (request != TIOCGWINSZ) {
+        int *value = va_arg(args, int *);
+        va_end(args);
+        return mine_dispatch_ioctl(fd, request, value);
+    }
     struct winsize *size = va_arg(args, struct winsize *);
     va_end(args);
     return mine_host_arm64_terminal_size(fd, size);
@@ -32,15 +46,21 @@ int ioctl(int fd, unsigned long request, ...) {
 #include <unistd.h>
 
 extern int mine_host_arm64_access(const char *, int);
+extern int mine_host_arm64_faccessat(int, const char *, int, int);
 extern int mine_host_arm64_unlinkat(int, const char *, int);
 extern int mine_host_arm64_chdir(const char *);
+extern int mine_host_arm64_pthread_chdir_np(const char *);
+extern int mine_host_arm64_pthread_fchdir_np(int);
+extern int mine_host_arm64_fchdir(int);
 extern int mine_host_arm64_chown(const char *, uid_t, gid_t);
+extern int mine_host_arm64_fchownat(int, const char *, uid_t, gid_t, int);
 extern int mine_host_arm64_mkdirat(int, const char *, unsigned);
 extern int mine_host_arm64_renameatx(int, const char *, int, const char *, unsigned);
 extern int mine_host_arm64_chmodat(int, const char *, unsigned, int);
 extern int mine_host_arm64_fchown(int, uid_t, gid_t);
-extern int mine_host_arm64_link(const char *, const char *);
-extern int mine_host_arm64_symlink(const char *, const char *);
+extern int mine_host_arm64_linkat(int, const char *, int, const char *, int);
+extern int mine_host_arm64_symlinkat(const char *, int, const char *);
+extern ssize_t mine_host_arm64_readlinkat(int, const char *, char *, size_t);
 extern int mine_host_arm64_statvfs(const char *, int, struct statvfs *);
 extern int mine_host_arm64_statfs(const char *, struct statfs *);
 extern int mine_host_arm64_fstatfs(int, struct statfs *);
@@ -49,12 +69,12 @@ extern int mine_host_arm64_utimensat(int, const char *, const struct timespec *,
 extern char *mine_host_arm64_getcwd(char *, size_t);
 extern char *mine_host_arm64_realpath(const char *, char *);
 extern int mine_host_arm64_temporary(char *, int);
-extern int mine_host_arm64_fcopyfile(int, int, copyfile_flags_t);
+extern int mine_host_arm64_fcopyfile(int, int, copyfile_flags_t, off_t *);
+extern int mine_host_arm64_copyfile(const char *, const char *, copyfile_flags_t, off_t *);
+extern int mine_host_arm64_truncate(const char *, off_t);
+extern int mine_host_arm64_mkfifoat(int, const char *, mode_t);
 extern int mine_host_arm64_clonefile(int, const char *, int, const char *, uint32_t);
 extern int mine_host_arm64_file_upload_snapshot(int, int, int, const uint64_t *, uint64_t);
-extern ssize_t mine_host_arm64_getxattr(const char *, const char *, void *, size_t, uint32_t, int);
-extern int mine_host_arm64_removexattr(const char *, const char *, int);
-extern int mine_host_arm64_fsetxattr(int, const char *, const void *, size_t, uint32_t, int);
 extern int mine_host_arm64_file_is_alias(const char *);
 extern int mine_host_arm64_file_set_birth_time(const char *,const struct mine_file_time *,unsigned);
 extern int mine_host_arm64_file_set_immutable(const char *,unsigned,unsigned);
@@ -68,6 +88,9 @@ _Static_assert(sizeof(struct statfs) == sizeof(struct mine_statfs), "Darwin stat
 _Static_assert(sizeof(struct statvfs) == sizeof(struct mine_statvfs), "Darwin statvfs");
 
 int access(const char *path, int how) { return mine_host_arm64_access(path, how); }
+int faccessat(int fd, const char *path, int mode, int flags) {
+    return mine_host_arm64_faccessat(fd, path, mode, flags);
+}
 int unlinkat(int fd, const char *path, int flags) { return mine_host_arm64_unlinkat(fd, path, flags); }
 int unlink(const char *path) { return unlinkat(AT_FDCWD, path, 0); }
 int rmdir(const char *path) { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
@@ -80,7 +103,16 @@ int remove(const char *path) {
     return unlinkat(AT_FDCWD, path, AT_REMOVEDIR);
 }
 int chdir(const char *path) { return mine_host_arm64_chdir(path); }
+int pthread_chdir_np(const char *path) { return mine_host_arm64_pthread_chdir_np(path); }
+int pthread_fchdir_np(int fd) { return mine_host_arm64_pthread_fchdir_np(fd); }
+int fchdir(int fd) { return mine_host_arm64_fchdir(fd); }
 int chown(const char *path, uid_t uid, gid_t gid) { return mine_host_arm64_chown(path, uid, gid); }
+int fchownat(int fd, const char *path, uid_t uid, gid_t gid, int flags) {
+    return mine_host_arm64_fchownat(fd, path, uid, gid, flags);
+}
+int lchown(const char *path, uid_t uid, gid_t gid) {
+    return fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW);
+}
 int mkdirat(int fd, const char *path, mode_t mode) { return mine_host_arm64_mkdirat(fd, path, mode); }
 int mkdir(const char *path, mode_t mode) { return mkdirat(AT_FDCWD, path, mode); }
 int renameatx_np(int from, const char *path, int to, const char *newPath, unsigned flags) {
@@ -100,39 +132,33 @@ int chmod(const char *path, mode_t mode) { return fchmodat(AT_FDCWD, path, mode,
 int lchmod(const char *path, mode_t mode) { return fchmodat(AT_FDCWD, path, mode, AT_SYMLINK_NOFOLLOW); }
 int fchmod(int fd, mode_t mode) { return fchmodat(fd, NULL, mode, 0); }
 int fchown(int fd, uid_t uid, gid_t gid) { return mine_host_arm64_fchown(fd, uid, gid); }
-int link(const char *from, const char *to) { return mine_host_arm64_link(from, to); }
-int symlink(const char *target, const char *path) { return mine_host_arm64_symlink(target, path); }
+int linkat(int from, const char *source, int to, const char *dest, int flags) {
+    return mine_host_arm64_linkat(from, source, to, dest, flags);
+}
+int link(const char *from, const char *to) {
+    return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+}
+int symlinkat(const char *target, int fd, const char *path) {
+    return mine_host_arm64_symlinkat(target, fd, path);
+}
+int symlink(const char *target, const char *path) {
+    return symlinkat(target, AT_FDCWD, path);
+}
+ssize_t readlinkat(int fd, const char *path, char *output, size_t capacity) {
+    return mine_host_arm64_readlinkat(fd, path, output, capacity);
+}
 int statvfs(const char *path, struct statvfs *out) { return mine_host_arm64_statvfs(path, -1, out); }
 int fstatvfs(int fd, struct statvfs *out) { return mine_host_arm64_statvfs(NULL, fd, out); }
 int statfs(const char *path, struct statfs *out) { return mine_host_arm64_statfs(path, out); }
 int fstatfs(int fd, struct statfs *out) { return mine_host_arm64_fstatfs(fd, out); }
 int flock(int fd, int operation) { return mine_host_arm64_flock(fd, operation); }
+int truncate(const char *path, off_t length) { return mine_host_arm64_truncate(path, length); }
+int mkfifoat(int fd, const char *path, mode_t mode) { return mine_host_arm64_mkfifoat(fd, path, mode); }
+int mkfifo(const char *path, mode_t mode) { return mkfifoat(AT_FDCWD, path, mode); }
 int utimensat(int fd, const char *path, const struct timespec times[2], int flags) {
     return mine_host_arm64_utimensat(fd, path, times, flags);
 }
 int futimens(int fd, const struct timespec times[2]) { return utimensat(fd, NULL, times, 0); }
-// Darwin's utimes uses the same setattr path with microsecond precision.
-int utimes(const char *path, const struct timeval times[2]) {
-    if (!times) return utimensat(AT_FDCWD, path, NULL, 0);
-    struct timespec values[2] = {{times[0].tv_sec, times[0].tv_usec * 1000},
-                                 {times[1].tv_sec, times[1].tv_usec * 1000}};
-    if (values[0].tv_nsec < 0 || values[1].tv_nsec < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    return utimensat(AT_FDCWD, path, values, 0);
-}
-int futimes(int fd, const struct timeval times[2]) {
-    if (!times) return utimensat(fd, NULL, NULL, 0);
-    struct timespec values[2] = {{times[0].tv_sec, times[0].tv_usec * 1000},
-                                 {times[1].tv_sec, times[1].tv_usec * 1000}};
-    if (values[0].tv_nsec < 0 || values[1].tv_nsec < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    return utimensat(fd, NULL, values, 0);
-}
-
 char *getcwd(char *out, size_t capacity) {
     if (out) return mine_host_arm64_getcwd(out, capacity);
     // Allocate the result in the translated address space.
@@ -152,10 +178,92 @@ char *realpath(const char *path, char *out) {
 }
 char *mkdtemp(char *path) { return mine_host_arm64_temporary(path, 1) == 0 ? path : NULL; }
 int mkstemp(char *path) { return mine_host_arm64_temporary(path, 0); }
-int fcopyfile(int from, int to, copyfile_state_t state, copyfile_flags_t flags) {
-    if (!state) return mine_host_arm64_fcopyfile(from, to, flags);
-    errno = ENOTSUP;
+struct _copyfile_state {
+    int source, destination;
+    off_t copied;
+    char *source_name, *destination_name;
+    const void *context;
+};
+copyfile_state_t copyfile_state_alloc(void) {
+    copyfile_state_t state = calloc(1, sizeof(*state));
+    if (state) state->source = state->destination = -1;
+    return state;
+}
+int copyfile_state_free(copyfile_state_t state) {
+    if (state) {
+        free(state->source_name);
+        free(state->destination_name);
+    }
+    free(state);
+    return 0;
+}
+int copyfile_state_get(copyfile_state_t state, uint32_t flag, void *value) {
+    if (state && value) switch (flag) {
+        case COPYFILE_STATE_SRC_FD: *(int *)value = state->source; return 0;
+        case COPYFILE_STATE_DST_FD: *(int *)value = state->destination; return 0;
+        case COPYFILE_STATE_COPIED: *(off_t *)value = state->copied; return 0;
+        case COPYFILE_STATE_SRC_FILENAME: *(const char **)value = state->source_name; return 0;
+        case COPYFILE_STATE_DST_FILENAME: *(const char **)value = state->destination_name; return 0;
+        case COPYFILE_STATE_STATUS_CTX: *(const void **)value = state->context; return 0;
+        case COPYFILE_STATE_STATUS_CB: *(copyfile_callback_t *)value = NULL; return 0;
+    }
+    errno = EINVAL;
     return -1;
+}
+int copyfile_state_set(copyfile_state_t state, uint32_t flag, const void *value) {
+    if (!state) { errno = EINVAL; return -1; }
+    switch (flag) {
+    case COPYFILE_STATE_SRC_FD:
+    case COPYFILE_STATE_DST_FD:
+        if (!value) { errno = EINVAL; return -1; }
+        if (flag == COPYFILE_STATE_SRC_FD) state->source = *(const int *)value;
+        else state->destination = *(const int *)value;
+        return 0;
+    case COPYFILE_STATE_SRC_FILENAME:
+    case COPYFILE_STATE_DST_FILENAME: {
+        char **slot = flag == COPYFILE_STATE_SRC_FILENAME ? &state->source_name : &state->destination_name;
+        char *name = value ? strdup(value) : NULL;
+        if (value && !name) return -1;
+        free(*slot);
+        *slot = name;
+        return 0;
+    }
+    case COPYFILE_STATE_STATUS_CTX:
+        state->context = value;
+        return 0;
+    case COPYFILE_STATE_STATUS_CB:
+        if (!value) return 0;
+        errno = ENOTSUP;
+        return -1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+int fcopyfile(int from, int to, copyfile_state_t state, copyfile_flags_t flags) {
+    if (state) {
+        state->source = from;
+        state->destination = to;
+        state->copied = 0;
+    }
+    return mine_host_arm64_fcopyfile(from, to, flags, state ? &state->copied : NULL);
+}
+int copyfile(const char *from, const char *to, copyfile_state_t state, copyfile_flags_t flags) {
+    if (!from || (!to && !(flags & COPYFILE_CHECK))) { errno = EINVAL; return -1; }
+    if (state) {
+        char *source = strdup(from);
+        if (!source) return -1;
+        char *destination = to ? strdup(to) : NULL;
+        if (to && !destination) { free(source); return -1; }
+        free(state->source_name);
+        free(state->destination_name);
+        state->source_name = source;
+        state->destination_name = destination;
+        state->copied = 0;
+        from = source;
+        to = destination;
+    }
+    return mine_host_arm64_copyfile(from, to, flags, state ? &state->copied : NULL);
 }
 int clonefile(const char *from, const char *to, uint32_t flags) {
     return clonefileat(AT_FDCWD, from, AT_FDCWD, to, flags);
@@ -169,17 +277,6 @@ int fclonefileat(int source, int tofd, const char *to, uint32_t flags) {
 }
 int mine_file_upload_snapshot(int source, int destination, int staging, const uint64_t *cancel, uint64_t generation) {
     return mine_host_arm64_file_upload_snapshot(source, destination, staging, cancel, generation);
-}
-ssize_t getxattr(const char *path, const char *name, void *data, size_t bytes,
-                 uint32_t position, int options) {
-    return mine_host_arm64_getxattr(path, name, data, bytes, position, options);
-}
-int removexattr(const char *path, const char *name, int options) {
-    return mine_host_arm64_removexattr(path, name, options);
-}
-int fsetxattr(int fd, const char *name, const void *data, size_t bytes, uint32_t position, int options) {
-    if (fd < 0) { errno = EBADF; return -1; }
-    return mine_host_arm64_fsetxattr(fd, name, data, bytes, position, options);
 }
 int mine_file_is_alias(const char *path) { return mine_host_arm64_file_is_alias(path); }
 int mine_file_set_birth_time(const char *path,const struct mine_file_time *time,unsigned nofollow) {

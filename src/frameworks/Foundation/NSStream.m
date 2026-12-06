@@ -6,14 +6,31 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mine/dispatch_linux.h>
+#include <netdb.h>
+#include <arpa/inet.h>
 #include <poll.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 NSStreamPropertyKey const NSStreamDataWrittenToMemoryStreamKey =
     @"NSStreamDataWrittenToMemoryStreamKey";
 NSStreamPropertyKey const NSStreamFileCurrentOffsetKey = @"NSStreamFileCurrentOffsetKey";
+NSStreamPropertyKey const NSStreamSocketSecurityLevelKey = @"kCFStreamPropertySocketSecurityLevel";
+NSStreamPropertyKey const NSStreamSOCKSProxyConfigurationKey = @"kCFStreamPropertySOCKSProxy";
+NSStreamPropertyKey const NSStreamNetworkServiceType = @"NSStreamNetworkServiceType";
+NSString *const NSStreamSOCKSProxyHostKey = @"SOCKSProxy";
+NSString *const NSStreamSOCKSProxyPortKey = @"SOCKSPort";
+NSString *const NSStreamSOCKSProxyUserKey = @"SOCKSUser";
+NSString *const NSStreamSOCKSProxyPasswordKey = @"SOCKSPassword";
+NSString *const NSStreamNetworkServiceTypeBackground = @"NSStreamNetworkServiceTypeBackground";
+NSString *const NSStreamNetworkServiceTypeVideo = @"NSStreamNetworkServiceTypeVideo";
+NSString *const NSStreamNetworkServiceTypeVoIP = @"NSStreamNetworkServiceTypeVoIP";
+NSString *const NSStreamNetworkServiceTypeVoice = @"NSStreamNetworkServiceTypeVoice";
+
+#include "NSStreamSocket.inc"
 
 @interface MineStreamSchedule : NSObject {
   @public
@@ -50,6 +67,7 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
     BOOL _connectedSocket;
     int _socketDirection;
   @private
+    MineStreamConnection *_connection;
     __weak id<NSStreamDelegate> _streamDelegate;
     NSMutableArray<MineStreamSchedule *> *_streamSchedules;
     MineStreamSource *_streamSource;
@@ -59,6 +77,7 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
     BOOL _watchReadyDisarmed, _deliveringEvent;
 }
 - (instancetype)mineSocket:(int)fd closeDirection:(int)direction;
+- (void)mineOpenConnection;
 - (void)mineDeliverStreamEvent:(MineStreamSource *)source;
 @end
 
@@ -72,6 +91,25 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
 @end
 
 @implementation NSStream
++ (void)getStreamsToHostWithName:(NSString *)host port:(NSInteger)port
+                    inputStream:(NSInputStream **)input outputStream:(NSOutputStream **)output {
+    if (input) *input = nil;
+    if (output) *output = nil;
+    if ((!input && !output) || ![host isKindOfClass:NSString.class] || !host.length || port < 1 || port > 65535)
+        return;
+    MineStreamConnection *connection = [[[MineStreamConnection alloc] initWithHost:host port:(uint16_t)port
+        directions:(input ? mineReadDirection : 0) | (output ? mineWriteDirection : 0)] autorelease];
+    if (input) {
+        NSInputStream *stream = [[[NSInputStream alloc] mineSocket:-1 closeDirection:SHUT_RD] autorelease];
+        ((NSStream *)stream)->_connection = [connection retain];
+        *input = stream;
+    }
+    if (output) {
+        NSOutputStream *stream = [[[NSOutputStream alloc] mineSocket:-1 closeDirection:SHUT_WR] autorelease];
+        ((NSStream *)stream)->_connection = [connection retain];
+        *output = stream;
+    }
+}
 - (instancetype)init {
     if ((self = [super init]))
         _fd = -1;
@@ -332,6 +370,22 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
     return -1;
 }
 - (void)open {
+    if (_connection) {
+        BOOL scheduled;
+        @synchronized(self) {
+            if (_status != NSStreamStatusNotOpen) return;
+            _status = NSStreamStatusOpening;
+            scheduled = [self mineHasStreamSchedule];
+        }
+        if (scheduled) {
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                @autoreleasepool { [self mineOpenConnection]; }
+            });
+        } else {
+            [self mineOpenConnection];
+        }
+        return;
+    }
     if (_connectedSocket) {
         @synchronized(self) {
             if (_status != NSStreamStatusNotOpen) return;
@@ -359,10 +413,32 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
     }
     _status = NSStreamStatusOpen;
 }
+- (void)mineOpenConnection {
+    int error = 0;
+    int fd = [_connection takeDirection:_socketDirection error:&error];
+    @synchronized(self) {
+        if (_status != NSStreamStatusOpening) {
+            if (fd >= 0) {
+                shutdown(fd, _socketDirection);
+                close(fd);
+            }
+            return;
+        }
+        if (fd < 0) {
+            [self mineFail:error];
+            return;
+        }
+        _fd = fd;
+        _status = NSStreamStatusOpen;
+        _streamEvents |= NSStreamEventOpenCompleted;
+        [self mineRefreshStreamEvents];
+    }
+}
 - (void)close {
     @synchronized(self) {
         [self mineRemoveStreamScheduling];
         [self mineReleaseDescriptor];
+        [_connection discardDirection:_socketDirection];
         _status = NSStreamStatusClosed;
     }
 }
@@ -382,6 +458,14 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
     return _error;
 }
 - (id)propertyForKey:(NSString *)k {
+    if (_connectedSocket && [k isEqual:@"kCFStreamPropertySocketNativeHandle"]) {
+        @synchronized(self) {
+            return _fd >= 0 ? [NSData dataWithBytes:&_fd length:sizeof(_fd)] : nil;
+        }
+    }
+    if (_connection && [k isEqual:NSStreamSOCKSProxyConfigurationKey]) return [_connection socksProxy];
+    if (_connection && [k isEqual:NSStreamNetworkServiceType]) return [_connection serviceType];
+    if (_connection && [k isEqual:NSStreamSocketSecurityLevelKey]) return @"kCFStreamSocketSecurityLevelNone";
     if ([k isEqual:@"kCFStreamPropertyAppendToFile"] && _path && (_flags & O_WRONLY)) return @((_flags & O_APPEND) != 0);
     if (_fd < 0 && _status == NSStreamStatusNotOpen && _path && _hasInitialOffset && [k isEqual:NSStreamFileCurrentOffsetKey]) return @(_initialOffset);
     if (_path && _fd >= 0 && [k isEqual:NSStreamFileCurrentOffsetKey]) {
@@ -391,6 +475,15 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
     return nil;
 }
 - (BOOL)setProperty:(id)value forKey:(NSString *)k {
+    if (_connection) {
+        @synchronized(self) {
+            if (_status != NSStreamStatusNotOpen) return NO;
+            if ([k isEqual:NSStreamSOCKSProxyConfigurationKey]) return [_connection configureSOCKSProxy:value];
+            if ([k isEqual:NSStreamNetworkServiceType]) return [_connection configureServiceType:value];
+            if ([k isEqual:NSStreamSocketSecurityLevelKey])
+                return !value || [value isEqual:@"kCFStreamSocketSecurityLevelNone"];
+        }
+    }
     if (!_path || ![value isKindOfClass:NSNumber.class]) return NO;
     if ([k isEqual:@"kCFStreamPropertyAppendToFile"]) {
         if (!(_flags & O_WRONLY) || _status != NSStreamStatusNotOpen) return NO;
@@ -415,6 +508,8 @@ enum { socketPollError = 0x008, socketPeerWriteClosed = 0x2000 };
 - (void)dealloc {
     [self mineRemoveStreamScheduling];
     [self mineReleaseDescriptor];
+    [_connection discardDirection:_socketDirection];
+    [_connection release];
     [_path release];
     [_error release];
     [super dealloc];

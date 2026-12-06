@@ -88,10 +88,15 @@ int main(void) {
         [manager addTextContainer:a];
         [manager addTextContainer:b];
         [storage addLayoutManager:manager];
+        CHECK(manager.firstUnlaidCharacterIndex == 0 && manager.firstUnlaidGlyphIndex == 0);
         NSRange first = [manager glyphRangeForTextContainer:a],
                 second = [manager glyphRangeForTextContainer:b];
         CHECK(first.length && second.location == NSMaxRange(first) &&
               NSMaxRange(second) == manager.numberOfGlyphs);
+        CHECK(manager.firstUnlaidCharacterIndex == storage.length);
+        CHECK([manager textContainerForGlyphAtIndex:second.location effectiveRange:NULL] == b);
+        CHECK([manager characterIndexForGlyphAtIndex:second.location] == 7);
+        CHECK([manager glyphIndexForCharacterAtIndex:7] == second.location);
         NSRange effective;
         NSRect r = [manager lineFragmentRectForGlyphAtIndex:0 effectiveRange:&effective];
         CHECK(r.size.width == width && r.size.height > 0 && NSEqualRanges(first, effective));
@@ -113,6 +118,30 @@ int main(void) {
               r.size.height);
         [storage removeLayoutManager:manager];
         CHECK(!manager.textStorage && !manager.numberOfGlyphs);
+        NSTextView *label = [[[NSTextView alloc] initWithFrame:NSZeroRect] autorelease];
+        label.string = @"中文 label";
+        CHECK(label.selectionAffinity == NSSelectionAffinityDownstream);
+        [label setSelectedRange:NSMakeRange(1, 2) affinity:NSSelectionAffinityUpstream stillSelecting:YES];
+        CHECK(label.selectionAffinity == NSSelectionAffinityUpstream);
+        CHECK(NSEqualRanges([label.selectedRanges.firstObject rangeValue], NSMakeRange(1, 2)));
+        label.selectedRange = NSMakeRange(2, 0);
+        CHECK(label.selectionAffinity == NSSelectionAffinityDownstream);
+        label.textContainerInset = NSMakeSize(6, 3);
+        CHECK(NSEqualPoints(label.textContainerOrigin, NSMakePoint(6, 3)));
+        CHECK([label characterIndexForInsertionAtPoint:label.textContainerOrigin] == 0);
+        label.textContainer.heightTracksTextView = YES;
+        [label setFrameSize:NSMakeSize(160, 0)];
+        [label.layoutManager ensureLayoutForTextContainer:label.textContainer];
+        CHECK(NSHeight([label.layoutManager usedRectForTextContainer:label.textContainer]) > 0);
+        NSTextStorage *original = label.textStorage;
+        NSLayoutManager *replacement = [[[NSLayoutManager alloc] init] autorelease];
+        [label.textContainer replaceLayoutManager:replacement];
+        CHECK(label.layoutManager == replacement && replacement.textStorage == original);
+        CHECK(original.layoutManagers.count == 1 && replacement.textContainers.firstObject == label.textContainer);
+        NSTextContainer *container = [[[NSTextContainer alloc] init] autorelease];
+        [label replaceTextContainer:container];
+        CHECK(container.textView == label && container.layoutManager == replacement);
+        CHECK(replacement.textContainers.count == 1 && [label.string isEqual:@"中文 label"]);
         NSMutableParagraphStyle *style =
             [[NSParagraphStyle.defaultParagraphStyle mutableCopy] autorelease];
         style.alignment = NSTextAlignmentRight;

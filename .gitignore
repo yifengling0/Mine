@@ -2,5 +2,6 @@
 /.cache/
 /artifacts/
 /work/
+/.hvigor/
 __pycache__/
 *.pyc

@@ -958,7 +958,8 @@ static BOOL recordingTime(CMTime time) {
     if (![self.connections containsObject:connection]) return @[];
     NSString *type=connection.inputPorts.firstObject.mediaType;
     if ([type isEqual:AVMediaTypeVideo]) return @[AVVideoCodecKey,AVVideoCompressionPropertiesKey,AVVideoColorPropertiesKey];
-    return @[AVFormatIDKey,AVSampleRateKey,AVNumberOfChannelsKey,AVEncoderBitRateKey];
+    return @[AVFormatIDKey, AVSampleRateKey, AVNumberOfChannelsKey,
+             AVEncoderBitRateKey, AVEncoderBitRatePerChannelKey];
 }
 - (NSDictionary *)outputSettingsForConnection:(AVCaptureConnection *)connection {
     if (![self.connections containsObject:connection]) return nil;

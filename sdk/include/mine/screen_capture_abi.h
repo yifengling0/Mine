@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MIT -- authorized screen frames and explicit frame ownership. */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include "capture_abi.h"
 #include "decode_abi.h"
 enum { MINE_SCREEN_TIMEOUT=100, MINE_SCREEN_CANCELLED=101,
        MINE_SCREEN_MEMORY_CPU=1, MINE_SCREEN_MEMORY_MEMFD=2, MINE_SCREEN_MEMORY_DMABUF=3 };
 enum { MINE_SCREEN_SOURCE_DISPLAY=0, MINE_SCREEN_SOURCE_OWN_WINDOW=1 };
+enum { MINE_SCREEN_MATRIX_ITU_709=0, MINE_SCREEN_MATRIX_ITU_601=1, MINE_SCREEN_MATRIX_SMPTE_240M=2 };
 typedef struct {
     uint32_t struct_size;
     union { uint32_t display_id, window_id; };
@@ -18,7 +20,9 @@ typedef struct {
     double input_scale; /* zero means 1.0; applies when output dimensions are absent. */
     uint32_t scaling_mode; /* 0: resize, 1: centered aspect fill. */
     uint32_t source_kind; /* Previously reserved, zero preserves existing callers. */
+    uint32_t color_matrix;
 } mine_screen_request;
+#define MINE_SCREEN_REQUEST_BASE_SIZE offsetof(mine_screen_request, color_matrix)
 typedef struct {
     const void *data; /* Borrowed until frame_release(token), or NULL for token-only copy. */
     uint64_t size,offset,modifier;

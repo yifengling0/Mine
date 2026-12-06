@@ -3,6 +3,7 @@
 @_exported import AVFoundation // Clang module
 import Foundation
 import CoreMedia
+import CoreGraphics
 import _Concurrency
 
 @available(macOS 12.0, *)
@@ -55,6 +56,29 @@ extension AVPartialAsyncProperty where Root: AVAsset {
 
     public static var tracks: AVAsyncProperty<Root, [AVAssetTrack]> {
         AVAsyncProperty(key: "tracks") { [AVAssetTrack]._unconditionallyBridgeFromObjectiveC($0.tracks) }
+    }
+}
+
+@available(macOS 12.0, *)
+extension AVPartialAsyncProperty where Root: AVAssetTrack {
+    public static var naturalSize: AVAsyncProperty<Root, CGSize> {
+        AVAsyncProperty(key: "naturalSize", read: { $0.naturalSize })
+    }
+
+    public static var preferredTransform: AVAsyncProperty<Root, CGAffineTransform> {
+        AVAsyncProperty(key: "preferredTransform", read: { $0.preferredTransform })
+    }
+
+    public static var nominalFrameRate: AVAsyncProperty<Root, Float> {
+        AVAsyncProperty(key: "nominalFrameRate", read: { $0.nominalFrameRate })
+    }
+
+    public static var estimatedDataRate: AVAsyncProperty<Root, Float> {
+        AVAsyncProperty(key: "estimatedDataRate", read: { $0.estimatedDataRate })
+    }
+
+    public static var timeRange: AVAsyncProperty<Root, CMTimeRange> {
+        AVAsyncProperty(key: "timeRange", read: { $0.timeRange })
     }
 }
 

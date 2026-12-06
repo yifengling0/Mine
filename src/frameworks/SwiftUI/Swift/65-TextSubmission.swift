@@ -110,15 +110,61 @@ public struct TextField<Label: View>: PrimitiveView {
     var text: Binding<String>
     var label: Label
     var prompt: Text?
+    var axis: Axis
+    var restoresFormattedValue: Bool
     var editing: (Bool) -> Void
     var commit: () -> Void
 
-    fileprivate init(text: Binding<String>, label: Label, prompt: Text?, editing: @escaping (Bool) -> Void,
-                     commit: @escaping () -> Void) {
-        self.text = text; self.label = label; self.prompt = prompt; self.editing = editing; self.commit = commit
+    fileprivate init(text: Binding<String>, label: Label, prompt: Text?, axis: Axis = .horizontal,
+                     restoresFormattedValue: Bool = false, editing: @escaping (Bool) -> Void = { _ in },
+                     commit: @escaping () -> Void = {}) {
+        self.text = text
+        self.label = label
+        self.prompt = prompt
+        self.axis = axis
+        self.restoresFormattedValue = restoresFormattedValue
+        self.editing = editing
+        self.commit = commit
     }
-    public init(text: Binding<String>, @ViewBuilder label: () -> Label) {
-        self.init(text: text, label: label(), prompt: nil, editing: { _ in }, commit: {})
+
+    nonisolated public init(text: Binding<String>, @ViewBuilder label: () -> Label) {
+        self.init(text: text, prompt: nil, label: label)
+    }
+
+    nonisolated public init(text: Binding<String>, prompt: Text? = nil, @ViewBuilder label: () -> Label) {
+        self.init(text: text, label: label(), prompt: prompt)
+    }
+
+    nonisolated public init(text: Binding<String>, prompt: Text? = nil, axis: Axis,
+                            @ViewBuilder label: () -> Label) {
+        self.init(text: text, label: label(), prompt: prompt, axis: axis)
+    }
+
+    nonisolated public init<F: ParseableFormatStyle>(value: Binding<F.FormatInput>, format: F,
+                                                     prompt: Text? = nil, @ViewBuilder label: () -> Label)
+    where F.FormatOutput == String {
+        let text = Binding<String>(get: { format.format(value.wrappedValue) }, set: { string, transaction in
+            guard let parsed = try? format.parseStrategy.parse(string) else { return }
+            var binding = value
+            binding.transaction = transaction
+            binding.wrappedValue = parsed
+        })
+        self.init(text: text, label: label(), prompt: prompt, restoresFormattedValue: true)
+    }
+
+    nonisolated public init<F: ParseableFormatStyle>(value: Binding<F.FormatInput?>, format: F,
+                                                     prompt: Text? = nil, @ViewBuilder label: () -> Label)
+    where F.FormatOutput == String {
+        let text = Binding<String>(get: { value.wrappedValue.map(format.format) ?? "" }, set: { string, transaction in
+            var binding = value
+            binding.transaction = transaction
+            if string.isEmpty {
+                binding.wrappedValue = nil
+            } else if let parsed = try? format.parseStrategy.parse(string) {
+                binding.wrappedValue = parsed
+            }
+        })
+        self.init(text: text, label: label(), prompt: prompt, restoresFormattedValue: true)
     }
 
     nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
@@ -128,6 +174,7 @@ public struct TextField<Label: View>: PrimitiveView {
             inputs.context.environment.fieldStyle = nil
             defer { inputs.context.environment = environment }
             let field = TextField<_Label>(text: value.text, label: _Label(value.label), prompt: value.prompt,
+                                          axis: value.axis, restoresFormattedValue: value.restoresFormattedValue,
                                           editing: value.editing, commit: value.commit)
             return AnyView._makeView(view: inputs.context.source(style(field), path: inputs.path + "/text-field-style"),
                                      inputs: .init(context: inputs.context, path: inputs.path + "/text-field-style"))
@@ -137,13 +184,30 @@ public struct TextField<Label: View>: PrimitiveView {
         let title = label.frames().filter { $0.kind == "text" }.map(\.text).joined(separator: " ")
         let prompt = value.prompt?.plainString ?? title
         let field = inputs.context.textField(path: inputs.path)
-        field.configure(text: value.text, prompt: prompt, editing: value.editing, commit: value.commit,
-                        environment: environment)
-        return .init(LayoutNode(.textField(field.view)))
+        field.configure(text: value.text, prompt: prompt, axis: value.axis, editing: value.editing,
+                        commit: value.commit, restoresFormattedValue: value.restoresFormattedValue, environment: environment)
+        let node = LayoutNode(.textField(field.view))
+        node.controlScale = environment.controlSize.scale
+        if value.axis == .vertical, let font = field.view.font {
+            let lineHeight = ceil(font.ascender - font.descender + font.leading)
+            node.minimumTextFieldHeight = environment.textLineBounds.reservedHeight(
+                singleLine: max(lineHeight, 20 * node.controlScale), lineHeight: lineHeight)
+        }
+        return .init(node)
     }
 }
 
 extension TextField where Label == Text {
+    @_disfavoredOverload
+    nonisolated public init(_ title: LocalizedStringResource, text: Binding<String>) {
+        self.init(title, text: text, prompt: nil)
+    }
+
+    @_disfavoredOverload
+    nonisolated public init(_ title: LocalizedStringResource, text: Binding<String>, prompt: Text?) {
+        self.init(text: text, label: Text(title), prompt: prompt, editing: { _ in }, commit: {})
+    }
+
     public init<S: StringProtocol>(_ title: S, text: Binding<String>, onEditingChanged: @escaping (Bool) -> Void = { _ in },
                                   onCommit: @escaping () -> Void = {}) {
         self.init(text: text, label: Text(title), prompt: nil, editing: onEditingChanged, commit: onCommit)
@@ -154,6 +218,75 @@ extension TextField where Label == Text {
     }
     public init(_ titleKey: LocalizedStringKey, text: Binding<String>, prompt: Text? = nil) {
         self.init(text: text, label: Text(titleKey), prompt: prompt, editing: { _ in }, commit: {})
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S: StringProtocol>(_ title: S, text: Binding<String>, prompt: Text?) {
+        self.init(text: text, prompt: prompt) { Text(title) }
+    }
+
+    nonisolated public init(_ titleKey: LocalizedStringKey, text: Binding<String>, axis: Axis) {
+        self.init(titleKey, text: text, prompt: nil, axis: axis)
+    }
+
+    nonisolated public init(_ titleKey: LocalizedStringKey, text: Binding<String>, prompt: Text?, axis: Axis) {
+        self.init(text: text, prompt: prompt, axis: axis) { Text(titleKey) }
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S: StringProtocol>(_ title: S, text: Binding<String>, axis: Axis) {
+        self.init(title, text: text, prompt: nil, axis: axis)
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S: StringProtocol>(_ title: S, text: Binding<String>, prompt: Text?, axis: Axis) {
+        self.init(text: text, prompt: prompt, axis: axis) { Text(title) }
+    }
+
+    @_disfavoredOverload
+    nonisolated public init(_ title: LocalizedStringResource, text: Binding<String>, axis: Axis) {
+        self.init(title, text: text, prompt: nil, axis: axis)
+    }
+
+    @_disfavoredOverload
+    nonisolated public init(_ title: LocalizedStringResource, text: Binding<String>, prompt: Text?, axis: Axis) {
+        self.init(text: text, prompt: prompt, axis: axis) { Text(title) }
+    }
+
+    nonisolated public init<F: ParseableFormatStyle>(_ titleKey: LocalizedStringKey, value: Binding<F.FormatInput>,
+                                                     format: F, prompt: Text? = nil) where F.FormatOutput == String {
+        self.init(value: value, format: format, prompt: prompt) { Text(titleKey) }
+    }
+
+    nonisolated public init<F: ParseableFormatStyle>(_ titleKey: LocalizedStringKey, value: Binding<F.FormatInput?>,
+                                                     format: F, prompt: Text? = nil) where F.FormatOutput == String {
+        self.init(value: value, format: format, prompt: prompt) { Text(titleKey) }
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S: StringProtocol, F: ParseableFormatStyle>(_ title: S, value: Binding<F.FormatInput>,
+                                                                       format: F, prompt: Text? = nil)
+    where F.FormatOutput == String {
+        self.init(value: value, format: format, prompt: prompt) { Text(title) }
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S: StringProtocol, F: ParseableFormatStyle>(_ title: S, value: Binding<F.FormatInput?>,
+                                                                       format: F, prompt: Text? = nil)
+    where F.FormatOutput == String {
+        self.init(value: value, format: format, prompt: prompt) { Text(title) }
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<F: ParseableFormatStyle>(_ title: LocalizedStringResource, value: Binding<F.FormatInput>,
+                                                     format: F, prompt: Text? = nil) where F.FormatOutput == String {
+        self.init(value: value, format: format, prompt: prompt) { Text(title) }
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<F: ParseableFormatStyle>(_ title: LocalizedStringResource, value: Binding<F.FormatInput?>,
+                                                     format: F, prompt: Text? = nil) where F.FormatOutput == String {
+        self.init(value: value, format: format, prompt: prompt) { Text(title) }
     }
 }
 
@@ -176,6 +309,7 @@ package final class MountedTextField: NSObject, NSTextFieldDelegate, MountedReco
     private var plain: Bool?
     private var valid = true
     private var disableAutocorrection: Bool?
+    private var restoresFormattedValue = false
 
     init(context: HostingContext) {
         subgraph = Subgraph(graph: context.graph)
@@ -187,18 +321,24 @@ package final class MountedTextField: NSObject, NSTextFieldDelegate, MountedReco
         view.isContinuous = _cocoaBool(true)
     }
 
-    func configure(text: Binding<String>, prompt: String, editing: @escaping (Bool) -> Void,
-                   commit: @escaping () -> Void, environment: EnvironmentValues) {
+    func configure(text: Binding<String>, prompt: String, axis: Axis, editing: @escaping (Bool) -> Void,
+                   commit: @escaping () -> Void, restoresFormattedValue: Bool, environment: EnvironmentValues) {
         value = text
         self.editing = editing
+        self.restoresFormattedValue = restoresFormattedValue
         disableAutocorrection = environment.disableAutocorrection
         applyAutocorrection()
         view.isEnabled = _cocoaBool(environment.isEnabled)
+        view.controlSize = environment.controlSize.appKitSize
+        view.usesSingleLineMode = _cocoaBool(axis == .horizontal)
+        view.wraps = _cocoaBool(axis == .vertical)
+        view.maximumNumberOfLines = axis == .vertical ? (environment.lineLimit ?? 0) : 1
         let actions = environment[SubmitHandlerKey.self].filter { $0.triggers.contains(.text) }
         submitted = { actions.forEach { $0.action() }; commit() }
         if view.placeholderString != prompt { view.placeholderString = prompt }
         if view.currentEditor == nil && view.stringValue != text.wrappedValue { view.stringValue = text.wrappedValue }
-        let desiredFont = environment.font ?? .body
+        let desiredFont = environment.font ?? (environment.controlSize == .regular
+            ? .body : .system(size: 13 * environment.controlSize.scale))
         if font != desiredFont { font = desiredFont; view.font = desiredFont.platformFont() }
         let desiredPlain = environment[PlainFieldKey.self]
         if plain != desiredPlain {
@@ -221,8 +361,21 @@ package final class MountedTextField: NSObject, NSTextFieldDelegate, MountedReco
         editing?(true)
     }
     @objc package func controlTextDidChange(_ notification: NSNotification) { synchronize() }
-    @objc package func controlTextDidEndEditing(_ notification: NSNotification) { synchronize(); editing?(false) }
-    @objc private func commitText(_ sender: NSTextField) { synchronize(); submitted?() }
+    @objc package func controlTextDidEndEditing(_ notification: NSNotification) {
+        finishEditing()
+        editing?(false)
+    }
+    @objc private func commitText(_ sender: NSTextField) {
+        finishEditing()
+        submitted?()
+    }
+
+    private func finishEditing() {
+        synchronize()
+        if restoresFormattedValue, let value, view.currentEditor == nil {
+            view.stringValue = value.wrappedValue
+        }
+    }
 
     private func synchronize() {
         if let value, let text = view.stringValue, value.wrappedValue != text { value.wrappedValue = text }

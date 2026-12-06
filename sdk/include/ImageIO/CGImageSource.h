@@ -19,6 +19,7 @@ extern "C" {
 #endif
 extern const CFStringRef kCGImageSourceShouldAllowFloat;
 extern const CFStringRef kCGImageSourceShouldCache;
+extern const CFStringRef kCGImageSourceShouldCacheImmediately;
 extern const CFStringRef kCGImageSourceTypeIdentifierHint;
 extern const CFStringRef kCGImageSourceCreateThumbnailFromImageAlways;
 extern const CFStringRef kCGImageSourceCreateThumbnailWithTransform;
@@ -28,6 +29,8 @@ CFArrayRef CGImageSourceCopyTypeIdentifiers(void);
 CGImageSourceRef CGImageSourceCreateWithData(CFDataRef,CFDictionaryRef);
 CGImageSourceRef CGImageSourceCreateWithDataProvider(CGDataProviderRef,CFDictionaryRef);
 CGImageSourceRef CGImageSourceCreateWithURL(CFURLRef,CFDictionaryRef);
+CGImageSourceRef CGImageSourceCreateIncremental(CFDictionaryRef);
+void CGImageSourceUpdateData(CGImageSourceRef, CFDataRef, bool final);
 CFStringRef CGImageSourceGetType(CGImageSourceRef);
 size_t CGImageSourceGetCount(CGImageSourceRef);
 CGImageSourceStatus CGImageSourceGetStatus(CGImageSourceRef);

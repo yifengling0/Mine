@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 @_exported import Foundation
+import Darwin
 
 /// Describes an error type that specifically provides a domain, code,
 /// and user-info dictionary.
@@ -161,6 +162,22 @@ public protocol _BridgedStoredNSError :
   /// The \c error must have the appropriate domain for this error
   /// type.
   init(_nsError error: NSError)
+}
+
+@available(macOS 10.10, iOS 8.0, watchOS 2.0, tvOS 9.0, *)
+public struct POSIXError: _BridgedStoredNSError {
+  public typealias Code = Darwin.POSIXErrorCode
+  public let _nsError: NSError
+
+  public init(_nsError error: NSError) {
+    _nsError = error
+  }
+
+  public static var errorDomain: String { NSPOSIXErrorDomain as String }
+}
+
+extension Darwin.POSIXErrorCode: _ErrorCodeProtocol {
+  public typealias _ErrorType = POSIXError
 }
 
 /// Various helper implementations for _BridgedStoredNSError

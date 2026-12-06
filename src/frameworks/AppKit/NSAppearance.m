@@ -57,7 +57,8 @@ static NSAppearance *explicitThreadAppearance(void) {
     return mineThemeColor(_mineTheme,name,values);
 }
 + (NSAppearance *)currentDrawingAppearance {
-    return explicitThreadAppearance() ?: [NSGraphicsContext.currentContext mineColorAppearance] ?: NSApp.effectiveAppearance;
+    return explicitThreadAppearance() ?: [NSGraphicsContext.currentContext mineColorAppearance] ?:
+        NSApp.effectiveAppearance ?: [self appearanceNamed:NSAppearanceNameAqua];
 }
 + (NSAppearance *)currentAppearance { return self.currentDrawingAppearance; }
 + (void)setCurrentAppearance:(NSAppearance *)value {
@@ -77,28 +78,30 @@ static NSAppearance *explicitThreadAppearance(void) {
 + (instancetype)appearanceNamed:(NSAppearanceName)name {
     unsigned traits = appearanceTraits(name);
     if (!traits) return nil;
-    NSAppearance *value = [[[self alloc] init] autorelease];
-    value->_name = [name copy];
-    value->_mineTraits = traits;
-    return value;
+    static char builtinsKey;
+    @synchronized(self) {
+        NSMutableDictionary *builtins=objc_getAssociatedObject(self,&builtinsKey);
+        if (!builtins) {
+            builtins=[NSMutableDictionary dictionary];
+            objc_setAssociatedObject(self,&builtinsKey,builtins,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSAppearance *value=builtins[name];
+        if (!value) {
+            value=[[[self alloc] init] autorelease];
+            value->_name=[name copy];
+            value->_mineTraits=traits;
+            builtins[name]=value;
+        }
+        return value;
+    }
 }
 - (BOOL)allowsVibrancy { return (_mineTraits & appearanceVibrant) != 0; }
 - (BOOL)mineIsDark { return (_mineTraits & appearanceDark) != 0; }
 - (BOOL)mineIsHighContrast { return (_mineTraits & appearanceHighContrast) != 0; }
 - (NSAppearanceName)bestMatchFromAppearancesWithNames:(NSArray *)names {
     if ([names containsObject:_name]) return _name;
-    NSAppearanceName best = names.firstObject;
-    unsigned score = appearanceBuiltin;
-    for (NSAppearanceName name in names) {
-        unsigned traits = appearanceTraits(name);
-        if (!traits) continue;
-        unsigned difference = (traits ^ _mineTraits) & (appearanceBuiltin - 1);
-        if (difference < score) {
-            best = name;
-            score = difference;
-        }
-    }
-    return best;
+    NSAppearanceName family = self.mineIsDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    return [names containsObject:family] ? family : nil;
 }
 - (void)dealloc { [_name release];[_mineTheme release];[super dealloc]; }
 @end
@@ -144,6 +147,26 @@ static void setAppearance(id object,NSAppearance *appearance) {
 }
 @end
 @implementation NSVisualEffectView
+- (void)mineWindowKeyStateChanged:(NSNotification *)notification {
+    if (_state == NSVisualEffectStateFollowsWindowActiveState &&
+        _blendingMode == NSVisualEffectBlendingModeWithinWindow)
+        [self setNeedsDisplayInRect:self.bounds];
+}
+- (void)viewWillMoveToWindow:(NSWindow *)window {
+    if (self.window) {
+        [NSNotificationCenter.defaultCenter removeObserver:self name:NSWindowDidBecomeKeyNotification object:self.window];
+        [NSNotificationCenter.defaultCenter removeObserver:self name:NSWindowDidResignKeyNotification object:self.window];
+    }
+    [super viewWillMoveToWindow:window];
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (!self.window) return;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mineWindowKeyStateChanged:)
+                                               name:NSWindowDidBecomeKeyNotification object:self.window];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mineWindowKeyStateChanged:)
+                                               name:NSWindowDidResignKeyNotification object:self.window];
+}
 - (void)setMaterial:(NSVisualEffectMaterial)value { _material=value;self.needsDisplay=YES; }
 - (void)setBlendingMode:(NSVisualEffectBlendingMode)value { _blendingMode=value;self.needsDisplay=YES; }
 - (void)setState:(NSVisualEffectState)value { _state=value;self.needsDisplay=YES; }
@@ -155,9 +178,9 @@ static void setAppearance(id object,NSAppearance *appearance) {
     BOOL dark=_material==NSVisualEffectMaterialDark || (_material==NSVisualEffectMaterialAppearanceBased &&
         [self.effectiveAppearance mineIsDark]);
     BOOL active=_state==NSVisualEffectStateActive || (_state==NSVisualEffectStateFollowsWindowActiveState && self.window.keyWindow);
-    // xdg-shell cannot sample other windows. Both blending modes currently use
-    // this translucent tint fallback; no backdrop blur or vibrancy is claimed.
-    NSColor *color=[NSColor colorWithCalibratedWhite:dark ? .16 : .92 alpha:active ? .85 : .70];
+    // The current host ABI has no behind-window backdrop capability.
+    CGFloat alpha = _blendingMode == NSVisualEffectBlendingModeBehindWindow ? 1 : (active ? .85 : .70);
+    NSColor *color=[NSColor colorWithCalibratedWhite:dark ? .16 : .92 alpha:alpha];
     NSRect bounds = self.bounds;
     NSGraphicsContext *context = NSGraphicsContext.currentContext;
     void (^fill)(void) = ^{
@@ -178,5 +201,9 @@ static void setAppearance(id object,NSAppearance *appearance) {
         [_maskImage mineDrawMaskInRect:bounds];
     }];
 }
-- (void)dealloc { [_maskImage release];[super dealloc]; }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_maskImage release];
+    [super dealloc];
+}
 @end

@@ -61,6 +61,7 @@ static NSString *const stackKey = @"org.mine.AppKit.animationGroups";
     NSMutableArray *stack = [self mineStack];
     NSAnimationContext *group = [[[self alloc] init] autorelease];
     group.duration = self.currentContext.duration;
+    group.allowsImplicitAnimation = self.currentContext.allowsImplicitAnimation;
     [CATransaction begin];
     [stack addObject:group];
 }

@@ -146,6 +146,58 @@ static BOOL liveJob(NSDictionary *record) {
         pid.intValue > 0 && start.unsignedLongLongValue && mine_app_start_ticks(pid.intValue) == start.unsignedLongLongValue;
 }
 
+static NSDictionary *jobDictionary(NSDictionary *record, const char *filename) {
+    NSDictionary *job = record[@"job"];
+    if (![job isKindOfClass:NSDictionary.class]) return nil;
+    NSString *name = recordName(job[@"Label"]);
+    if (!name || strcmp(name.UTF8String, filename)) return nil;
+    NSMutableDictionary *result = [[job mutableCopy] autorelease];
+    if (liveJob(record)) result[@"PID"] = record[@"pid"];
+    return result;
+}
+
+CFDictionaryRef mineLaunchJobCopyDictionary(NSString *label) {
+    NSString *name = recordName(label);
+    if (!name) return NULL;
+    JobCatalog catalog;
+    int status = openCatalog(NO, &catalog);
+    @try {
+        if (status) return NULL;
+        const char *filename = name.UTF8String;
+        return (CFDictionaryRef)[jobDictionary(readRecord(catalog.directory, filename), filename) copy];
+    } @finally { closeCatalog(catalog); }
+}
+
+CFArrayRef mineLaunchJobCopyAllDictionaries(void) {
+    JobCatalog catalog;
+    int status = openCatalog(NO, &catalog);
+    @try {
+        if (status == ENOENT) return (CFArrayRef)[[NSArray alloc] init];
+        if (status) return NULL;
+        int cursor = openat(catalog.directory, ".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+        if (cursor < 0) return NULL;
+        DIR *entries = fdopendir(cursor);
+        if (!entries) {
+            close(cursor);
+            return NULL;
+        }
+        @try {
+            NSMutableArray *jobs = [NSMutableArray array];
+            for (;;) {
+                errno = 0;
+                struct dirent *entry = readdir(entries);
+                if (!entry) return errno ? NULL : (CFArrayRef)[jobs copy];
+                @autoreleasepool {
+                    size_t length = strlen(entry->d_name);
+                    if (length < 7 || strcmp(entry->d_name + length - 6, ".plist")) continue;
+                    NSDictionary *job = jobDictionary(readRecord(catalog.directory, entry->d_name), entry->d_name);
+                    if (job) [jobs addObject:[[job copy] autorelease]];
+                }
+            }
+        } @finally { closedir(entries); }
+    } @finally { closeCatalog(catalog); }
+}
+
 static BOOL trustedProgram(NSString *path) {
     struct stat info;
     if (lstat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) ||

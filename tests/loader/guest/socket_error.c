@@ -19,8 +19,52 @@ static int bound(struct sockaddr_in *a) {
 static int connecting(struct sockaddr_in *a) {
  int s=socket(AF_INET,SOCK_STREAM,0);if(s<0)return -1;
  int f=fcntl(s,F_GETFL,0);if(f<0||fcntl(s,F_SETFL,f|O_NONBLOCK)){close(s);return -1;}
- errno=0;int q=connect(s,(void*)a,sizeof(*a));if(q && errno!=EINPROGRESS){close(s);return -1;}
+ sa_endpoints_t endpoints = {.sae_dstaddr = (void *)a, .sae_dstaddrlen = sizeof(*a)};
+ errno=0;int q=connectx(s,&endpoints,SAE_ASSOCID_ANY,0,NULL,0,NULL,NULL);
+ if(q && errno!=EINPROGRESS){close(s);return -1;}
  struct pollfd p={s,POLLOUT,0};if(poll(&p,1,2000)<1){close(s);return -1;}return s;
+}
+static int connectionFamily(void) {
+ struct sockaddr_in destination;
+ int listener = bound(&destination);
+ CHECK(listener >= 0 && !listen(listener, 1));
+ struct sockaddr_in source = destination;
+ source.sin_port = 0;
+ sa_endpoints_t endpoints = {.sae_srcaddr = (void *)&source, .sae_srcaddrlen = sizeof(source),
+                              .sae_dstaddr = (void *)&destination, .sae_dstaddrlen = sizeof(destination)};
+ int client = socket(AF_INET, SOCK_STREAM, 0);
+ CHECK(client >= 0);
+ const char first[] = "connect", second[] = "x";
+ struct iovec vectors[] = {{(void *)first, sizeof(first) - 1}, {(void *)second, sizeof(second)}};
+ size_t length = 99;
+ CHECK(connectx(client, &endpoints, SAE_ASSOCID_ANY, 0, vectors, 2, NULL, NULL) == -1 &&
+       errno == EINVAL);
+ CHECK(connectx(client, &endpoints, SAE_ASSOCID_ANY, CONNECT_RESUME_ON_READ_WRITE,
+                NULL, 0, NULL, NULL) == -1 && errno == EOPNOTSUPP);
+ sae_connid_t connection = SAE_CONNID_ALL;
+ CHECK(!connectx(client, &endpoints, SAE_ASSOCID_ANY, CONNECT_RESUME_ON_READ_WRITE,
+                 vectors, 2, &length, &connection) && length == sizeof("connectx") &&
+       connection == SAE_CONNID_ANY);
+ struct sockaddr_in peer;
+ socklen_t peerSize = sizeof(peer);
+ int accepted = accept(listener, (void *)&peer, &peerSize);
+ CHECK(accepted >= 0 && peer.sin_addr.s_addr == source.sin_addr.s_addr);
+ char message[sizeof("connectx")];
+ CHECK(recv(accepted, message, sizeof(message), MSG_WAITALL) == sizeof(message) &&
+       !memcmp(message, "connectx", sizeof(message)));
+ CHECK(!disconnectx(client, SAE_ASSOCID_ANY, SAE_CONNID_ANY));
+ socklen_t addressSize = sizeof(peer);
+ CHECK(getpeername(client, (void *)&peer, &addressSize) == -1 && errno == ENOTCONN);
+ close(accepted);
+ close(client);
+ close(listener);
+ int datagram = socket(AF_INET, SOCK_DGRAM, 0);
+ CHECK(datagram >= 0);
+ CHECK(!connectx(datagram, &endpoints, SAE_ASSOCID_ANY, 0, NULL, 0, NULL, NULL));
+ CHECK(!disconnectx(datagram, SAE_ASSOCID_ANY, SAE_CONNID_ANY));
+ CHECK(disconnectx(datagram, SAE_ASSOCID_ANY, SAE_CONNID_ANY) == -1 && errno == ENOTCONN);
+ close(datagram);
+ return 0;
 }
 int main(void) {
  CHECK(sizeof(socklen_t)==4);CHECK(SO_ERROR==0x1007);
@@ -38,5 +82,6 @@ int main(void) {
  value=0;n=4;errno=0;CHECK(getsockopt(-1,SOL_SOCKET,SO_ERROR,&value,&n)==-1);CHECK(errno==EBADF);
  int plain=socket(AF_INET,SOCK_STREAM,0);CHECK(plain>=0);errno=0;CHECK(getsockopt(plain,SOL_SOCKET,SO_ERROR,&value,0)==-1);CHECK(errno==EFAULT);
  n=4;errno=0;CHECK(getsockopt(plain,SOL_SOCKET,0x7777,&value,&n)==-1);CHECK(errno==ENOPROTOOPT);close(plain);
+ if (connectionFamily()) return 1;
  printf("socket-error:%u checks ready connect refused clear translated partial null acceptconn\n",checks);return 0;
 }

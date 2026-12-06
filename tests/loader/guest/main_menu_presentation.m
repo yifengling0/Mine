@@ -31,6 +31,18 @@ static int checks;
 - (void)menuAction:(id)item{actions++;sender=item;}
 - (BOOL)validateMenuItem:(NSMenuItem *)item{validation++;return item.tag!=99;}
 @end
+@interface MenuApplication : NSApplication {
+@public
+    NSUInteger executions;
+}
+- (void)executeCommand:(id)sender;
+@end
+@implementation MenuApplication
+- (void)executeCommand:(id)sender { (void)sender; ++executions; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return [super validateMenuItem:item] && item.tag != 99;
+}
+@end
 @interface CustomControl:NSControl { @public int downs,drags,ups,keys;unsigned lastKey; }
 @end
 @implementation CustomControl
@@ -114,10 +126,27 @@ static void menuLookup(void) {
  CHECK([menu indexOfItemWithTarget:second andAction:@selector(menuAction:)]==-1);
  CHECK([nested indexOfItemWithTarget:second andAction:@selector(menuAction:)]==0);
 }
+static void applicationMenuValidation(void) {
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Commands"] autorelease];
+    MenuApplication *target = (MenuApplication *)NSApp;
+    NSMenuItem *item = [menu addItemWithTitle:@"Execute" action:@selector(executeCommand:) keyEquivalent:@""];
+    item.target = target;
+    [menu update];
+    CHECK(item.enabled && target->executions == 0);
+    item.tag = 99;
+    [menu update];
+    CHECK(!item.enabled && target->executions == 0);
+    item.tag = 0;
+    [menu update];
+    CHECK(item.enabled && target->executions == 0);
+    [menu performActionForItemAtIndex:0];
+    CHECK(target->executions == 1);
+}
 int main(void){@autoreleasepool{
  menuLookup();
- [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];TestWindow *owner=[[TestWindow alloc] initWithContentRect:NSMakeRect(10,20,320,180) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];owner.releasedWhenClosed=NO;
+ [MenuApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];TestWindow *owner=[[TestWindow alloc] initWithContentRect:NSMakeRect(10,20,320,180) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];owner.releasedWhenClosed=NO;
  TargetView *target=[[[TargetView alloc] initWithFrame:NSMakeRect(0,0,320,180)] autorelease];owner.contentView=target;CHECK([owner makeFirstResponder:target]);[owner makeKeyWindow];[owner makeMainWindow];CHECK(NSApp.keyWindow==owner&&NSApp.mainWindow==owner);
+ applicationMenuValidation();
  stateColumn(owner);
  // Function-key event identifiers need readable labels independent of a PUA
  // font, while the original key still matches and dispatches exactly once.

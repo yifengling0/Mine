@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "loader.hpp"
+#include "../loader/loader.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <deque>
 #include <fcntl.h>
 #include <limits.h>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -83,6 +85,36 @@ inline const Root &root() {
     }
     return cached;
 }
+struct ThreadDirectory {
+    int fd = -1;
+    ~ThreadDirectory() { if (fd >= 0) ::close(fd); }
+    void replace(int next) {
+        if (fd >= 0) ::close(fd);
+        fd = next;
+    }
+};
+inline thread_local ThreadDirectory thread_directory;
+
+inline int set_thread_directory(int fd) {
+    if (fd == -1) {
+        if (thread_directory.fd < 0) return EBADF;
+        thread_directory.replace(-1);
+        return 0;
+    }
+    const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) return errno;
+    struct stat status;
+    const int error = ::fstat(copy, &status) ? errno :
+        !S_ISDIR(status.st_mode) ? ENOTDIR :
+        ::faccessat(copy, ".", X_OK, AT_EACCESS) ? errno : 0;
+    if (error) {
+        ::close(copy);
+        return error;
+    }
+    thread_directory.replace(copy);
+    return 0;
+}
+
 inline std::string descriptor_directory(int fd) {
     char link[64], path[PATH_MAX + 1];
     if (fd == AT_FDCWD) std::snprintf(link, sizeof(link), "/proc/self/cwd");
@@ -97,6 +129,16 @@ inline std::string descriptor_directory(int fd) {
     struct stat type{};
     if (fd != AT_FDCWD && (::fstat(fd, &type) || !S_ISDIR(type.st_mode))) return {};
     return value;
+}
+inline std::string working_directory(int &error) {
+    if (thread_directory.fd >= 0) {
+        auto path = descriptor_directory(thread_directory.fd);
+        error = path.empty() ? ENOENT : 0;
+        return path;
+    }
+    std::unique_ptr<char, decltype(&std::free)> path(::getcwd(nullptr, 0), std::free);
+    error = path ? 0 : errno;
+    return path ? path.get() : std::string{};
 }
 inline void prepend(std::deque<std::string> &pending, std::string_view path) {
     std::deque<std::string> parts;
@@ -149,11 +191,17 @@ class NamespacePath {
     int error_ = 0;
   public:
     explicit NamespacePath(const char *path, int fd = AT_FDCWD, bool follow_last = true)
+        : NamespacePath(path, fd, follow_last, namespace_paths::root()) {}
+    NamespacePath(const char *path, int fd, bool follow_last, const namespace_paths::Root &root)
         : original_(path) {
-        if (!path || !*path || !active_loader) return;
-        if (*path == '/' && !namespace_paths::starts_system_namespace(path)) return;
-        const auto &root = namespace_paths::root();
+        if (!path || !*path) return;
+        if (*path != '/' && fd == AT_FDCWD && namespace_paths::thread_directory.fd >= 0) {
+            fd = namespace_paths::thread_directory.fd;
+            native_ = "/proc/self/fd/" + std::to_string(fd) + "/" + path;
+            mapped_ = true;
+        }
         if (root.physical.empty()) return;
+        if (*path == '/' && !namespace_paths::starts_system_namespace(path)) return;
         std::string current;
         bool entered = false;
         if (*path == '/') {
@@ -237,4 +285,58 @@ class NamespacePath {
     int error() const { return error_; }
     std::string &storage() { return native_; }
 };
+
+inline int changeThreadDirectory(const char *path, const namespace_paths::Root &root) try {
+    if (!path) return EFAULT;
+    NamespacePath name(path, AT_FDCWD, true, root);
+    if (name.error()) return name.error();
+    const int fd = ::open(name.get(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    const int error = namespace_paths::set_thread_directory(fd);
+    ::close(fd);
+    return error;
+} catch (const std::bad_alloc &) {
+    return ENOMEM;
+}
+// Some bundles were authored on a case-insensitive macOS volume. After an
+// exact read fails, search the existing parent for a uniquely named resource.
+// Bundle executables and paths outside the active bundle keep host semantics.
+inline std::string readonly_bundle_resource(const char *path, const fs::path &executable) {
+    if (!path || *path != '/')
+        return {};
+    auto macOS = executable.parent_path();
+    auto contents = macOS.parent_path();
+    if (macOS.filename() != "MacOS" || contents.filename() != "Contents" ||
+        contents.parent_path().extension() != ".app")
+        return {};
+    std::string_view requested(path);
+    if (!namespace_paths::prefix(requested, contents.native()) ||
+        namespace_paths::prefix(requested, macOS.native()) ||
+        requested.find("/../") != requested.npos)
+        return {};
+    fs::path resource(path);
+    if (resource.filename().empty() || resource.filename() == "." || resource.filename() == "..")
+        return {};
+    struct stat exact{};
+    if (!::lstat(path, &exact) || errno != ENOENT)
+        return {};
+    auto asciiLower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c; };
+    auto filename = resource.filename().string();
+    std::error_code error;
+    std::string match;
+    for (fs::directory_iterator entry(resource.parent_path(), error), end;
+         !error && entry != end; entry.increment(error)) {
+        auto candidate = entry->path().filename().string();
+        if (!std::equal(filename.begin(), filename.end(), candidate.begin(), candidate.end(),
+                        [&](unsigned char a, unsigned char b) { return asciiLower(a) == asciiLower(b); }))
+            continue;
+        if (!match.empty())
+            return {};
+        match = entry->path().native();
+    }
+    return error ? std::string{} : match;
+}
+inline std::string readonly_bundle_resource(const char *path) {
+    return active_loader ? readonly_bundle_resource(path, active_loader->executable) : std::string{};
+}
 } // namespace mine

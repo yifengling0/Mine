@@ -15,4 +15,6 @@ typedef int dev_t;
 typedef long long blkcnt_t;
 typedef int blksize_t;
 typedef unsigned short nlink_t;
+typedef unsigned char u_char;
+typedef uint32_t u_int32_t;
 #endif

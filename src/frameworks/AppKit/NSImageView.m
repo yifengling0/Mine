@@ -6,8 +6,30 @@
         self.image = [self.objectValue isKindOfClass:NSImage.class] ? self.objectValue : nil;
         self.imageScaling = [c decodeIntegerForKey:@"NSScale"];
         self.imageAlignment = [c decodeIntegerForKey:@"NSAlign"];
+        self.imageFrameStyle = [c decodeIntegerForKey:@"NSFrameStyle"];
     }
     return self;
+}
+- (NSRect)drawingRectForBounds:(NSRect)bounds {
+    NSRect rect = [super drawingRectForBounds:bounds];
+    if (_imageFrameStyle != NSImageFrameNone) rect = NSInsetRect(rect, 2, 2);
+    return rect;
+}
+- (void)drawWithFrame:(NSRect)frame inView:(NSView *)view {
+    if (_imageFrameStyle != NSImageFrameNone && !NSIsEmptyRect(frame)) {
+        [NSGraphicsContext saveGraphicsState];
+        @try {
+            [NSColor.controlShadowColor set];
+            NSFrameRect(frame);
+            if (_imageFrameStyle == NSImageFrameGroove || _imageFrameStyle == NSImageFrameButton) {
+                [NSColor.controlHighlightColor set];
+                NSFrameRect(NSInsetRect(frame, 1, 1));
+            }
+        } @finally {
+            [NSGraphicsContext restoreGraphicsState];
+        }
+    }
+    [super drawWithFrame:frame inView:view];
 }
 - (void)drawInteriorWithFrame:(NSRect)rect inView:(NSView *)view {
     NSImage *image = self.image;
@@ -47,7 +69,22 @@
     [NSGraphicsContext saveGraphicsState];
     @try {
         NSRectClip(rect);
-        [image drawInRect:(NSRect){p, size}];
+        NSRect destination = (NSRect){p, size};
+        NSColor *tint = image.isTemplate && [view isKindOfClass:NSImageView.class]
+            ? ((NSImageView *)view).contentTintColor : nil;
+        CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+        if (tint && context) {
+            CGContextBeginTransparencyLayerWithRect(context, destination, NULL);
+            @try {
+                [image drawInRect:destination];
+                [tint setFill];
+                NSRectFillUsingOperation(destination, NSCompositeSourceIn);
+            } @finally {
+                CGContextEndTransparencyLayer(context);
+            }
+        } else {
+            [image drawInRect:destination];
+        }
     } @finally {
         [NSGraphicsContext restoreGraphicsState];
     }
@@ -56,10 +93,18 @@
     NSImageCell *copy = [super copyWithZone:zone];
     copy.imageAlignment = self.imageAlignment;
     copy.imageScaling = self.imageScaling;
+    copy.imageFrameStyle = self.imageFrameStyle;
     return copy;
 }
 @end
-@implementation NSImageView
+@implementation NSImageView {
+    NSColor *_contentTintColor;
+}
++ (instancetype)imageViewWithImage:(NSImage *)image {
+    NSImageView *view = [[[self alloc] initWithFrame:(NSRect){NSZeroPoint, image.size}] autorelease];
+    view.image = image;
+    return view;
+}
 + (void)initialize {
     if (self == NSImageView.class)
         [self setCellClass:NSImageCell.class];
@@ -70,6 +115,53 @@
 - (void)setImage:(NSImage *)image {
     self.cell.image = image;
     self.needsDisplay = YES;
+}
+- (NSColor *)contentTintColor {
+    return _contentTintColor;
+}
+- (void)setContentTintColor:(NSColor *)color {
+    if (_contentTintColor == color) return;
+    NSColor *copy = [color copy];
+    [_contentTintColor release];
+    _contentTintColor = copy;
+    self.needsDisplay = YES;
+}
+- (BOOL)isEditable {
+    return self.cell.isEditable;
+}
+- (void)setEditable:(BOOL)editable {
+    self.cell.editable = editable;
+}
+- (BOOL)acceptsFirstResponder {
+    return self.allowsCutCopyPaste && self.enabled;
+}
+- (BOOL)mineCopyImageToPasteboard {
+    if (!self.allowsCutCopyPaste || !self.enabled) return NO;
+    NSData *data = self.image.TIFFRepresentation;
+    if (!data) return NO;
+    NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+    [pasteboard clearContents];
+    return [pasteboard setData:data forType:@"public.tiff"];
+}
+- (void)copy:(id)sender {
+    [self mineCopyImageToPasteboard];
+}
+- (void)cut:(id)sender {
+    if (self.editable && [self mineCopyImageToPasteboard]) {
+        self.image = nil;
+        [self sendAction:self.action to:self.target];
+    }
+}
+- (void)paste:(id)sender {
+    if (!self.allowsCutCopyPaste || !self.enabled || !self.editable) return;
+    NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+    NSData *data = [pasteboard dataForType:NSPasteboardTypePNG] ?: [pasteboard dataForType:@"public.tiff"];
+    if (!data) return;
+    NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
+    if (image) {
+        self.image = image;
+        [self sendAction:self.action to:self.target];
+    }
 }
 - (NSImageAlignment)imageAlignment {
     return [(NSImageCell *)self.cell imageAlignment];
@@ -84,5 +176,18 @@
 - (void)setImageScaling:(NSImageScaling)v {
     [(NSImageCell *)self.cell setImageScaling:v];
     self.needsDisplay = YES;
+}
+- (NSImageFrameStyle)imageFrameStyle {
+    return [(NSImageCell *)self.cell imageFrameStyle];
+}
+- (void)setImageFrameStyle:(NSImageFrameStyle)style {
+    if (self.imageFrameStyle == style) return;
+    [(NSImageCell *)self.cell setImageFrameStyle:style];
+    [self invalidateIntrinsicContentSize];
+    self.needsDisplay = YES;
+}
+- (void)dealloc {
+    [_contentTintColor release];
+    [super dealloc];
 }
 @end

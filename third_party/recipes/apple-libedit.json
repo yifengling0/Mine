@@ -1,0 +1,4 @@
+{
+  "extract_directories": ["src", "local"],
+  "required_source_files": ["config.h", "src/readline.c", "src/histedit.h", "local/fcns.c"]
+}

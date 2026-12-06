@@ -132,6 +132,11 @@ int main(int argc, char **argv) {
         CHECK(state.writer && !VTCompressionSessionCreate(NULL, width, height, codec, (CFDictionaryRef)software,
               (CFDictionaryRef)attributes, NULL, output, &state, &session));
         CFTypeRef property = NULL;
+        CHECK(!VTSessionCopyProperty(session, kVTCompressionPropertyKey_NumberOfPendingFrames, NULL, &property) &&
+              [(NSNumber *)property intValue] == 0);
+        CFRelease(property);
+        CHECK(VTSessionSetProperty(session, kVTCompressionPropertyKey_NumberOfPendingFrames,
+                                   (CFTypeRef)@1) == kVTPropertyReadOnlyErr);
         CHECK(!VTSessionCopyProperty(session, kVTCompressionPropertyKey_EncoderID, NULL, &property) &&
               [(id)property isEqual:encoderID]);
         CFRelease(property);
@@ -161,7 +166,12 @@ int main(int argc, char **argv) {
             if (i == 1) CHECK(!VTCompressionSessionCompleteFrames(session, CMTimeMake(i, fps)));
         }
         CHECK(!VTCompressionSessionCompleteFrames(session, kCMTimeInvalid));
+        CHECK(!VTSessionCopyProperty(session, kVTCompressionPropertyKey_NumberOfPendingFrames, NULL, &property) &&
+              [(NSNumber *)property intValue] == 0);
+        CFRelease(property);
         VTCompressionSessionInvalidate(session);
+        CHECK(VTSessionCopyProperty(session, kVTCompressionPropertyKey_NumberOfPendingFrames, NULL, &property) ==
+              kVTInvalidSessionErr && !property);
         CHECK(!VTCompressionSessionGetPixelBufferPool(session));
         CFRelease(session);
         CMBlockBufferRef retained = CMSampleBufferGetDataBuffer(state.first);

@@ -169,20 +169,31 @@ static BOOL standardAACLayout(NSData *data, unsigned channels) {
     return channels==1 ? (descriptions[0].mChannelLabel==3 || descriptions[0].mChannelLabel==42)
                        : (descriptions[0].mChannelLabel==1 && descriptions[1].mChannelLabel==2);
 }
+static unsigned aacBitRate(NSDictionary *settings, unsigned rate, unsigned channels) {
+    NSNumber *total = settings[AVEncoderBitRateKey];
+    NSNumber *perChannel = settings[AVEncoderBitRatePerChannelKey];
+    if (total && perChannel) return 0;
+    if (!total && !perChannel) return MIN(96000 * channels, 6 * rate * channels);
+    double requested = [(total ?: perChannel) doubleValue];
+    if (!isfinite(requested) || requested != floor(requested)) return 0;
+    if (perChannel) requested *= channels;
+    return requested >= 8000 && requested <= MIN(512000, 6 * rate * channels)
+        ? (unsigned)requested : 0;
+}
 static BOOL aacSettings(NSDictionary *settings) {
     if (![settings isKindOfClass:NSDictionary.class]) return NO;
     for (id key in settings) {
         if ([key isEqual:AVChannelLayoutKey]) continue;
-        if (![@[AVFormatIDKey,AVSampleRateKey,AVNumberOfChannelsKey,AVEncoderBitRateKey] containsObject:key] ||
+        if (![@[AVFormatIDKey, AVSampleRateKey, AVNumberOfChannelsKey,
+                AVEncoderBitRateKey, AVEncoderBitRatePerChannelKey] containsObject:key] ||
             ![settings[key] isKindOfClass:NSNumber.class]) return NO;
     }
     if ([settings[AVFormatIDKey] unsignedIntValue]!=kAudioFormatMPEG4AAC || !mine_host_asset_export_aac_available()) return NO;
-    NSNumber *rate=settings[AVSampleRateKey], *channelCount=settings[AVNumberOfChannelsKey], *bitrate=settings[AVEncoderBitRateKey];
+    NSNumber *rate=settings[AVSampleRateKey], *channelCount=settings[AVNumberOfChannelsKey];
     double channels=channelCount.doubleValue;
     return (channels==1 || channels==2) &&
         [@[@7350,@8000,@11025,@12000,@16000,@22050,@24000,@32000,@44100,@48000,@64000,@88200,@96000] containsObject:rate] &&
-        (!bitrate || (bitrate.doubleValue==floor(bitrate.doubleValue) && bitrate.doubleValue>=8000 &&
-            bitrate.doubleValue<=MIN(512000,6*rate.doubleValue*channels))) &&
+        aacBitRate(settings, rate.unsignedIntValue, (unsigned)channels) &&
         standardAACLayout(settings[AVChannelLayoutKey],(unsigned)channels);
 }
 static NSString *writerMetadataKey(AVMetadataItem *item) {
@@ -575,9 +586,8 @@ static void writerEncoded(void *refcon,void *frame,OSStatus status,VTEncodeInfoF
         for (AVAssetWriterInput *input in _inputs) if ([input.mediaType isEqual:AVMediaTypeAudio]) {
             NSDictionary *settings=input.outputSettings;
             unsigned rate=[settings[AVSampleRateKey]unsignedIntValue],channels=[settings[AVNumberOfChannelsKey]unsignedIntValue];
-            unsigned bitrate=settings[AVEncoderBitRateKey]?[settings[AVEncoderBitRateKey]unsignedIntValue]:MIN(96000*channels,6*rate*channels);
             BOOL aac=[settings[AVFormatIDKey]unsignedIntValue]==kAudioFormatMPEG4AAC;
-            int status=aac?mine_host_asset_export_writer_aac(_native,rate,channels,bitrate,expectsVideo):
+            int status=aac?mine_host_asset_export_writer_aac(_native,rate,channels,aacBitRate(settings,rate,channels),expectsVideo):
                 mine_host_asset_export_writer_audio(_native,rate,channels,expectsVideo);
             if(status)return [self mineFail:writerError(-11838,@"The movie cannot encode or store the requested audio stream.")];
         }
@@ -910,6 +920,36 @@ static NSData *captionSample(NSArray<AVCaption *> *captions) {
     }
     return data;
 }
+
+@implementation AVAssetWriterInputGroup
++ (instancetype)assetWriterInputGroupWithInputs:(NSArray<AVAssetWriterInput *> *)inputs
+                                    defaultInput:(AVAssetWriterInput *)defaultInput {
+    return [[[self alloc] initWithInputs:inputs defaultInput:defaultInput] autorelease];
+}
+- (instancetype)initWithInputs:(NSArray<AVAssetWriterInput *> *)inputs
+                    defaultInput:(AVAssetWriterInput *)defaultInput {
+    self = [super init];
+    if (!self) return nil;
+    if (!inputs.count || (defaultInput && [inputs indexOfObjectIdenticalTo:defaultInput] == NSNotFound)) {
+        [self release];
+        return nil;
+    }
+    for (id input in inputs) {
+        if (![input isKindOfClass:AVAssetWriterInput.class]) {
+            [self release];
+            return nil;
+        }
+    }
+    _inputs = [inputs copy];
+    _defaultInput = [defaultInput retain];
+    return self;
+}
+- (void)dealloc {
+    [_inputs release];
+    [_defaultInput release];
+    [super dealloc];
+}
+@end
 
 @implementation AVAssetWriterInputCaptionAdaptor
 + (instancetype)assetWriterInputCaptionAdaptorWithAssetWriterInput:(AVAssetWriterInput *)input {

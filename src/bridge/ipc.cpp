@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ipc.hpp"
 #include "bootstrap_channel.hpp"
+#include "sockets.hpp"
 #include "../../sdk/include/mach/notify.h"
 #include "../../sdk/include/servers/bootstrap.h"
 #include "../system/threads.hpp"
@@ -45,7 +46,8 @@ struct ReceiveWatch {
     bool signaled=false;
     ~ReceiveWatch() { if(writer>=0)::close(writer);if(reader>=0)::close(reader); }
 };
-using MessageAttachment = std::variant<BootstrapRef, BootstrapDescriptor>;
+using FilePort = std::shared_ptr<BootstrapDescriptor>;
+using MessageAttachment = std::variant<BootstrapRef, BootstrapDescriptor, FilePort>;
 struct Message {
     Message(const uint8_t *begin,const uint8_t *end) : bytes(begin,end) {}
     std::vector<uint8_t> bytes;
@@ -68,7 +70,9 @@ struct Port {
     mach_port_context_t context = 0;
     mach_port_seqno_t sequence = 0;
     const void *domain=nullptr;
+    ipc_info_object_type_t object_type = IPC_OTYPE_UNKNOWN;
     std::shared_ptr<void> owner;
+    FilePort file;
     std::deque<Message> messages;
     size_t oolBytes = 0;
     BootstrapRef remote, transferListener, transferSender;
@@ -453,6 +457,10 @@ kern_return_t insertMember(task_t task, mach_port_t name, mach_port_t set) {
 kern_return_t extractMember(task_t task, mach_port_t name, mach_port_t set) {
     return changeMembership(task, name, set, false);
 }
+kern_return_t guestPortSetStatus(task_t task, mach_port_name_t name, mach_port_name_array_t *members,
+                                 mach_msg_type_number_t *count) {
+    return ipc_get_port_set_status(task, name, members, count, false);
+}
 kern_return_t peekPort(task_t task, mach_port_t name, mach_msg_trailer_type_t trailerType,
                        mach_port_seqno_t *sequence, mach_msg_size_t *size, mach_msg_id_t *id,
                        mach_msg_trailer_info_t trailer, mach_msg_type_number_t *trailerSize) {
@@ -692,6 +700,7 @@ constexpr size_t maxOolMessageBytes = 64 * 1024 * 1024;
 constexpr size_t maxOolQueueBytes = 2 * maxOolMessageBytes;
 constexpr size_t snapshotAlignment = 16384;
 constexpr mach_port_t wireCapability = 1;
+constexpr mach_port_t wireFilePort = 2;
 constexpr mach_msg_bits_t wireAdmission = 0x40000000U;
 constexpr int snapshotSeals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_WRITE | F_SEAL_SEAL;
 static_assert(sizeof(mach_msg_port_descriptor_t) == 12);
@@ -740,6 +749,60 @@ bool transferDisposition(unsigned type) {
     return type == MACH_MSG_TYPE_COPY_SEND || type == MACH_MSG_TYPE_MAKE_SEND ||
            type == MACH_MSG_TYPE_MAKE_SEND_ONCE;
 }
+
+bool filePortDisposition(unsigned type) {
+    return type == MACH_MSG_TYPE_COPY_SEND || type == MACH_MSG_TYPE_MOVE_SEND;
+}
+
+mach_port_t filePortName(FilePort file) {
+    if (!next_name || !file) return MACH_PORT_NULL;
+    auto &port = ports.try_emplace(next_name).first->second;
+    port.receive = false;
+    port.send_refs = 1;
+    port.object_type = IPC_OTYPE_FILEPORT;
+    port.file = std::move(file);
+    const auto name = next_name;
+    next_name += 2;
+    return name;
+}
+
+struct FilePortMoves {
+    std::array<mach_port_t, maxDescriptors> names;
+    size_t count = 0;
+
+    int inspect(const mach_msg_port_descriptor_t &descriptor, FilePort &file) {
+        if (auto it = ports.find(descriptor.name); it != ports.end()) {
+            file = it->second.file;
+            if (!file) return MACH_MSG_SUCCESS;
+            const auto end = names.begin() + count;
+            if (!filePortDisposition(descriptor.disposition) ||
+                it->second.send_refs <= std::count(names.begin(), end, descriptor.name))
+                return MACH_SEND_INVALID_RIGHT;
+            if (descriptor.disposition == MACH_MSG_TYPE_MOVE_SEND)
+                names[count++] = descriptor.name;
+        }
+        return MACH_MSG_SUCCESS;
+    }
+
+    void reserve() const {
+        for (size_t i = 0; i < count; ++i) {
+            auto &port = ports.at(names[i]);
+            --port.send_refs;
+            ++port.inFlightMoves;
+        }
+    }
+
+    void finish(bool delivered) const {
+        for (size_t i = 0; i < count; ++i) {
+            auto entry = ports.find(names[i]);
+            if (entry == ports.end()) continue;
+            auto &port = entry->second;
+            --port.inFlightMoves;
+            if (!delivered) ++port.send_refs;
+            if (!port.send_refs && !port.inFlightMoves) retireUserRefs(entry->first, port);
+        }
+    }
+};
 
 bool copyOption(unsigned option) {
     return option == MACH_MSG_PHYSICAL_COPY || option == MACH_MSG_VIRTUAL_COPY;
@@ -873,6 +936,7 @@ void bootstrapInput(mach_port_t destination, const void *data, size_t size, pid_
     Message incoming(bytes, bytes + size);
     incoming.attachments.reserve(rights.size());
     size_t used = 0;
+    bool hasFilePorts = false;
     auto import = [&]() {
         if (used == rights.size()) return false;
         auto channel = bootstrap_import_channel(rights[used++]);
@@ -885,7 +949,11 @@ void bootstrapInput(mach_port_t destination, const void *data, size_t size, pid_
         const auto [offset, type] = layout.items[i];
         if (type == MACH_MSG_PORT_DESCRIPTOR) {
             const auto descriptor = readDescriptor<mach_msg_port_descriptor_t>(data, offset);
-            if (!transferDisposition(descriptor.disposition) ||
+            if (descriptor.name == wireFilePort) {
+                if (!filePortDisposition(descriptor.disposition) || used == rights.size()) return;
+                incoming.attachments.emplace_back(std::make_shared<BootstrapDescriptor>(std::move(rights[used++])));
+                hasFilePorts = true;
+            } else if (!transferDisposition(descriptor.disposition) ||
                 (descriptor.name != MACH_PORT_NULL && descriptor.name != wireCapability) ||
                 (descriptor.name && !import())) return;
         } else {
@@ -899,7 +967,7 @@ void bootstrapInput(mach_port_t destination, const void *data, size_t size, pid_
             }
         }
     }
-    if (used != rights.size() || acknowledged != (incoming.oolBytes != 0)) return;
+    if (used != rights.size() || acknowledged != (incoming.oolBytes != 0 || hasFilePorts)) return;
 
     std::lock_guard lock(mutex);
     auto target = ports.find(destination);
@@ -990,9 +1058,21 @@ int sendRemote(std::unique_lock<std::mutex> &lock, Port &dest, const mach_msg_he
 
     std::array<BootstrapRef, bootstrap_max_rights> channels;
     std::array<int, bootstrap_max_rights> fds;
+    std::array<FilePort, maxDescriptors> files;
+    FilePortMoves fileMoves;
+    bool hasFilePorts = false;
+    if (prepared) {
+        for (size_t i = 0; i < prepared->layout.count; ++i) {
+            const auto [offset, type] = prepared->layout.items[i];
+            if (type != MACH_MSG_PORT_DESCRIPTOR) continue;
+            const auto descriptor = readDescriptor<mach_msg_port_descriptor_t>(prepared->wire.data(), offset);
+            if (int error = fileMoves.inspect(descriptor, files[i])) return error;
+            hasFilePorts |= bool(files[i]);
+        }
+    }
     size_t used = 0;
     BootstrapDescriptor admission, confirmation;
-    if (prepared && prepared->oolBytes) {
+    if (prepared && (prepared->oolBytes || hasFilePorts)) {
         int pair[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return MACH_MSG_VM_KERNEL;
         admission.value = pair[0];
@@ -1022,10 +1102,15 @@ int sendRemote(std::unique_lock<std::mutex> &lock, Port &dest, const mach_msg_he
                     continue;
                 }
                 auto descriptor = readDescriptor<mach_msg_port_descriptor_t>(prepared->wire.data(), offset);
-                if (!transferDisposition(descriptor.disposition)) return MACH_SEND_INVALID_RIGHT;
-                if (descriptor.name) {
-                    if (int error = addRight(descriptor.name, descriptor.disposition)) return error;
-                    descriptor.name = wireCapability;
+                if (files[i]) {
+                    fds[used++] = files[i]->value;
+                    descriptor.name = wireFilePort;
+                } else {
+                    if (!transferDisposition(descriptor.disposition)) return MACH_SEND_INVALID_RIGHT;
+                    if (descriptor.name) {
+                        if (int error = addRight(descriptor.name, descriptor.disposition)) return error;
+                        descriptor.name = wireCapability;
+                    }
                 }
                 descriptor.pad1 = descriptor.pad2 = 0;
                 writeDescriptor(prepared->wire.data(), offset, descriptor);
@@ -1042,6 +1127,7 @@ int sendRemote(std::unique_lock<std::mutex> &lock, Port &dest, const mach_msg_he
         --dest.send_refs;
         ++dest.inFlightMoves;
     }
+    fileMoves.reserve();
     lock.unlock();
     const bool timed = options & MACH_SEND_TIMEOUT;
     const int wait = timed ? int(std::min<unsigned>(timeout, INT_MAX)) : -1;
@@ -1055,6 +1141,7 @@ int sendRemote(std::unique_lock<std::mutex> &lock, Port &dest, const mach_msg_he
         admitted = awaitAdmission(confirmation.value, timed, deadline);
     }
     lock.lock();
+    fileMoves.finish(!error && !admitted);
     auto it = ports.find(header.msgh_remote_port);
     if (move && it != ports.end()) {
         auto &port = it->second;
@@ -1081,6 +1168,24 @@ int bootstrapService(unsigned operation,mach_port_t bootstrap,const char *name,m
             *output=result;return BOOTSTRAP_SUCCESS;
         }
         if(operation!=0 && operation!=2)return BOOTSTRAP_INVALID_ARGUMENT;
+        if (operation == 2 && provided == MACH_PORT_NULL) {
+            BootstrapRef removed;
+            {
+                std::lock_guard lock(mutex);
+                for (auto &entry : ports) {
+                    auto &port = entry.second;
+                    auto found = std::find_if(port.listeners.begin(), port.listeners.end(),
+                        [name](const auto &listener) { return bootstrap_channel_names_service(listener, name); });
+                    if (found == port.listeners.end()) continue;
+                    removed = std::move(*found);
+                    port.listeners.erase(found);
+                    break;
+                }
+            }
+            if (!removed) return BOOTSTRAP_UNKNOWN_SERVICE;
+            bootstrap_unbind(removed);
+            return BOOTSTRAP_SUCCESS;
+        }
         std::lock_guard lock(mutex);
         if(operation==0 && !next_name)return BOOTSTRAP_NO_MEMORY;
         auto &port=operation==0 ? ports.try_emplace(next_name).first->second :
@@ -1114,12 +1219,7 @@ int send_message(std::unique_lock<std::mutex> &lock, mach_msg_header_t header, c
         return MACH_SEND_INVALID_HEADER;
     if (header.msgh_local_port)
         return MACH_SEND_INVALID_REPLY;
-    if (prepared) {
-        if (header.msgh_size != size) return MACH_SEND_INVALID_HEADER;
-        for (size_t i = 0; i < prepared->layout.count; ++i)
-            if (prepared->layout.items[i].type == MACH_MSG_PORT_DESCRIPTOR)
-                return MACH_SEND_INVALID_TYPE; // Local port descriptor copyin remains separate.
-    }
+    if (prepared && header.msgh_size != size) return MACH_SEND_INVALID_HEADER;
     auto disposition = header.msgh_bits & 31;
     auto onceDestination = remotePort == ports.end() ? MACH_PORT_NULL : remotePort->second.local_once_destination;
     if (disposition != MACH_MSG_TYPE_COPY_SEND && disposition != MACH_MSG_TYPE_MOVE_SEND &&
@@ -1156,16 +1256,33 @@ int send_message(std::unique_lock<std::mutex> &lock, mach_msg_header_t header, c
         return MACH_SEND_INVALID_DEST;
     if (it->second.messages.size() >= kernelQueueLimit)
         return options & MACH_SEND_TIMEOUT && !timeout ? MACH_SEND_TIMED_OUT : MACH_SEND_NO_BUFFER;
+    FilePortMoves fileMoves;
     try {
         if (prepared) {
             const auto *start = prepared->wire.data();
             Message incoming(start, start + size);
             incoming.oolBytes = prepared->oolBytes;
             incoming.attachments.reserve(prepared->layout.count);
-            for (auto &entry : prepared->memory)
-                if (entry.file.value >= 0) incoming.attachments.emplace_back(std::move(entry.file));
+            for (size_t i = 0; i < prepared->layout.count; ++i) {
+                const auto [offset, type] = prepared->layout.items[i];
+                if (type == MACH_MSG_OOL_DESCRIPTOR) {
+                    auto &file = prepared->memory[i].file;
+                    if (file.value >= 0) incoming.attachments.emplace_back(std::move(file));
+                    continue;
+                }
+                auto descriptor = readDescriptor<mach_msg_port_descriptor_t>(incoming.data(), offset);
+                FilePort file;
+                if (int error = fileMoves.inspect(descriptor, file)) return error;
+                if (!file) return MACH_SEND_INVALID_TYPE;
+                incoming.attachments.emplace_back(std::move(file));
+                descriptor.name = wireFilePort;
+                descriptor.pad1 = descriptor.pad2 = 0;
+                writeDescriptor(incoming.data(), offset, descriptor);
+            }
             it->second.messages.push_back(std::move(incoming));
             it->second.oolBytes += prepared->oolBytes;
+            fileMoves.reserve();
+            fileMoves.finish(true);
         } else {
             const auto *start = static_cast<const uint8_t *>(data);
             it->second.messages.emplace_back(start, start + size);
@@ -1236,7 +1353,11 @@ mach_msg_return_t copyoutAttachments(mach_msg_header_t *destination, const Messa
                 auto descriptor = readDescriptor<mach_msg_port_descriptor_t>(source.data(), offset);
                 descriptor.disposition = descriptor.disposition == MACH_MSG_TYPE_MAKE_SEND_ONCE ?
                     MACH_MSG_TYPE_MOVE_SEND_ONCE : MACH_MSG_TYPE_MOVE_SEND;
-                if (descriptor.name) descriptor.name = import(descriptor.disposition);
+                if (descriptor.name == wireFilePort) {
+                    descriptor.name = filePortName(std::get<FilePort>(source.attachments[used++]));
+                    if (!descriptor.name) throw std::bad_alloc{};
+                    imported[names++] = descriptor.name;
+                } else if (descriptor.name) descriptor.name = import(descriptor.disposition);
                 writeDescriptor(delivered.data(), offset, descriptor);
             } else {
                 auto descriptor = readDescriptor<mach_msg_ool_descriptor_t>(source.data(), offset);
@@ -1435,7 +1556,7 @@ kern_return_t createSemaphore(task_t task,semaphore_t *out,int policy,int initia
     if (!out || initial<0) return KERN_INVALID_ARGUMENT;
     *out=MACH_PORT_NULL;
     if (policy!=SYNC_POLICY_FIFO) return KERN_NOT_SUPPORTED;
-    try { *out=ipc_reference(&semaphoreDomain,std::make_shared<MachSemaphore>(initial)); }
+    try { *out=ipc_reference(&semaphoreDomain,std::make_shared<MachSemaphore>(initial), IPC_OTYPE_SEMAPHORE); }
     catch(const std::bad_alloc &) { return KERN_RESOURCE_SHORTAGE; }
     return *out ? KERN_SUCCESS : KERN_RESOURCE_SHORTAGE;
 }
@@ -1497,6 +1618,7 @@ kern_return_t timedWaitSemaphore(semaphore_t name, mach_timespec_t timeout) {
     return waitSemaphoreUntil(name, &deadline);
 }
 } // namespace
+audit_token_t ipc_self_audit_token() { return senderToken(getpid(), geteuid(), getegid()); }
 kern_return_t ipc_peek(task_t task, mach_port_t port, mach_msg_trailer_type_t type,
                        mach_port_seqno_t *sequence, mach_msg_size_t *size, mach_msg_id_t *id,
                        mach_msg_trailer_info_t trailer, mach_msg_type_number_t *count) {
@@ -1504,6 +1626,93 @@ kern_return_t ipc_peek(task_t task, mach_port_t port, mach_msg_trailer_type_t ty
 }
 kern_return_t ipc_allocate(task_t task, mach_port_right_t right, mach_port_t *out) {
     return allocate(task, right, out);
+}
+kern_return_t ipc_get_port_attributes(task_t task, mach_port_name_t name, mach_port_flavor_t flavor,
+                                      mach_port_info_t info, mach_msg_type_number_t *count) {
+    if (task != current_task_port) return KERN_INVALID_TASK;
+    if (!info || !count) return KERN_INVALID_ARGUMENT;
+    std::lock_guard lock(mutex);
+    const auto entry = ports.find(name);
+    if (entry == ports.end()) return KERN_INVALID_NAME;
+    const auto &port = entry->second;
+    if (!port.receive) return KERN_INVALID_RIGHT;
+    auto publish = [&](const auto &value) {
+        constexpr auto words = sizeof(value) / sizeof(natural_t);
+        static_assert(sizeof(value) % sizeof(natural_t) == 0);
+        if (*count < words) return KERN_INVALID_ARGUMENT;
+        std::memcpy(info, &value, sizeof(value));
+        *count = words;
+        return KERN_SUCCESS;
+    };
+    switch (flavor) {
+    case MACH_PORT_LIMITS_INFO:
+        return publish(mach_port_limits_t{port.queue_limit});
+    case MACH_PORT_DNREQUESTS_SIZE:
+        return publish(natural_t{1});
+    case MACH_PORT_RECEIVE_STATUS:
+    case MACH_PORT_INFO_EXT: {
+        const mach_port_status_t status{
+            .mps_pset = mach_port_rights_t(port.links.size()),
+            .mps_seqno = port.sequence,
+            .mps_mscount = port.make_send_count,
+            .mps_qlimit = port.queue_limit,
+            .mps_msgcount = mach_port_msgcount_t(port.messages.size()),
+            .mps_sorights = mach_port_rights_t(localSendOnceNames.count(name)),
+            .mps_srights = port.send_refs != 0 || port.inFlightMoves != 0,
+            .mps_pdrequest = false,
+            .mps_nsrequest = port.no_senders_notify != MACH_PORT_NULL,
+            .mps_flags = 0,
+        };
+        if (flavor == MACH_PORT_RECEIVE_STATUS) return publish(status);
+        return publish(mach_port_info_ext_t{.mpie_status = status, .mpie_boost_cnt = 0, .reserved = {}});
+    }
+    default:
+        return KERN_INVALID_ARGUMENT;
+    }
+}
+kern_return_t ipc_set_port_attributes(task_t task, mach_port_name_t name, mach_port_flavor_t flavor,
+                                      mach_port_info_t info, mach_msg_type_number_t count) {
+    if (task != current_task_port) return KERN_INVALID_TASK;
+    if (flavor != MACH_PORT_LIMITS_INFO || !info || count != MACH_PORT_LIMITS_INFO_COUNT)
+        return KERN_INVALID_ARGUMENT;
+    mach_port_limits_t limits{};
+    std::memcpy(&limits, info, sizeof(limits));
+    if (limits.mpl_qlimit > MACH_PORT_QLIMIT_MAX) return KERN_INVALID_VALUE;
+    std::lock_guard lock(mutex);
+    auto entry = ports.find(name);
+    if (entry == ports.end()) return KERN_INVALID_NAME;
+    if (!entry->second.receive) return KERN_INVALID_RIGHT;
+    entry->second.queue_limit = limits.mpl_qlimit;
+    changed.notify_all();
+    return KERN_SUCCESS;
+}
+kern_return_t ipc_get_port_set_status(task_t task, mach_port_name_t name, mach_port_name_array_t *members,
+                                      mach_msg_type_number_t *count, bool translated) try {
+    if (task != current_task_port) return KERN_INVALID_TASK;
+    if (!members || !count) return KERN_INVALID_ARGUMENT;
+    *members = nullptr;
+    *count = 0;
+    std::vector<mach_port_name_t> snapshot;
+    {
+        std::lock_guard lock(mutex);
+        const auto entry = ports.find(name);
+        if (entry == ports.end()) return KERN_INVALID_NAME;
+        if (!entry->second.is_set) return KERN_INVALID_RIGHT;
+        snapshot.assign(entry->second.links.begin(), entry->second.links.end());
+    }
+    if (snapshot.empty()) return KERN_SUCCESS;
+    const size_t bytes = snapshot.size() * sizeof(snapshot.front());
+    vm_address_t address = 0;
+    auto *allocateMemory = translated ? allocate_translated_vm : allocate_guest_vm;
+    const auto result = allocateMemory(task, &address, bytes, VM_FLAGS_ANYWHERE);
+    if (result != KERN_SUCCESS) return result;
+    auto *names = reinterpret_cast<mach_port_name_array_t>(address);
+    std::memcpy(names, snapshot.data(), bytes);
+    *members = names;
+    *count = static_cast<mach_msg_type_number_t>(snapshot.size());
+    return KERN_SUCCESS;
+} catch (const std::bad_alloc &) {
+    return KERN_RESOURCE_SHORTAGE;
 }
 kern_return_t ipc_insert_right(task_t task, mach_port_t name, mach_port_t right, unsigned disposition) {
     return insert(task, name, right, disposition);
@@ -1562,19 +1771,37 @@ void ipc_external_send_event(mach_port_t name, SendRightEvent event) {
     std::lock_guard lock(mutex);
     finishSendWatches(name, event);
 }
-kern_return_t ipc_type(mach_port_t name, mach_port_type_t *out) {
-    std::lock_guard lock(mutex);
-    auto it = ports.find(name);
-    if (it == ports.end())
-        return KERN_INVALID_NAME;
-    const auto &port = it->second;
-    *out = (port.receive ? MACH_PORT_TYPE_RECEIVE : 0)
+static mach_port_type_t portType(const Port &port) {
+    return (port.receive ? MACH_PORT_TYPE_RECEIVE : 0)
          | (port.send_refs && port.send_once ? MACH_PORT_TYPE_SEND_ONCE : 0)
          | (port.send_refs && !port.send_once ? MACH_PORT_TYPE_SEND : 0)
          | (port.dead_refs ? MACH_PORT_TYPE_DEAD_NAME : 0)
          | (port.is_set ? MACH_PORT_TYPE_PORT_SET : 0)
          | (port.dead_name_notify ? MACH_PORT_TYPE_DNREQUEST : 0);
+}
+kern_return_t ipc_type(mach_port_t name, mach_port_type_t *out) {
+    std::lock_guard lock(mutex);
+    auto it = ports.find(name);
+    if (it == ports.end()) return KERN_INVALID_NAME;
+    *out = portType(it->second);
     return KERN_SUCCESS;
+}
+kern_return_t ipc_port_object_type(mach_port_t name, ipc_info_object_type_t *out) {
+    std::lock_guard lock(mutex);
+    auto it = ports.find(name);
+    if (it == ports.end()) return KERN_INVALID_NAME;
+    if (!(portType(it->second) & (MACH_PORT_TYPE_SEND | MACH_PORT_TYPE_RECEIVE)))
+        return KERN_INVALID_RIGHT;
+    *out = it->second.object_type;
+    return KERN_SUCCESS;
+}
+void ipc_port_types(std::vector<std::pair<mach_port_t, mach_port_type_t>> &out) {
+    std::lock_guard lock(mutex);
+    out.reserve(out.size() + ports.size());
+    for (const auto &[name, port] : ports) {
+        const auto rights = portType(port);
+        if (rights & ~MACH_PORT_TYPE_DNREQUEST) out.emplace_back(name, rights);
+    }
 }
 kern_return_t ipc_refs(mach_port_t name, mach_port_right_t right, mach_port_urefs_t *out) {
     std::lock_guard lock(mutex);
@@ -1603,11 +1830,15 @@ kern_return_t ipc_drop_send(mach_port_t name) {
 kern_return_t ipc_copy_send(mach_port_t name) {
     return insert(current_task_port, name, name, MACH_MSG_TYPE_COPY_SEND);
 }
-mach_port_t ipc_reference(const void *domain,std::shared_ptr<void> owner) {
+mach_port_t ipc_reference(const void *domain, std::shared_ptr<void> owner) {
+    return ipc_reference(domain, std::move(owner), IPC_OTYPE_UNKNOWN);
+}
+mach_port_t ipc_reference(const void *domain, std::shared_ptr<void> owner, ipc_info_object_type_t type) {
     if(!domain || !owner)return MACH_PORT_NULL;
     std::lock_guard lock(mutex);
     if(!next_name)return MACH_PORT_NULL;
     Port object;object.send_refs=1;object.receive=false;object.domain=domain;object.owner=std::move(owner);
+    object.object_type = type;
     try { ports.emplace(next_name,std::move(object)); }
     catch(const std::bad_alloc &){return MACH_PORT_NULL;}
     mach_port_t name=next_name;next_name+=2;return name;
@@ -1616,7 +1847,45 @@ std::shared_ptr<void> ipc_owner(mach_port_t name,const void *domain) {
     std::lock_guard lock(mutex);auto it=ports.find(name);
     return it!=ports.end() && it->second.domain==domain && it->second.send_refs ? it->second.owner : nullptr;
 }
+
+int ipc_fileport_makeport(int fd, mach_port_t *out) {
+    if (!out) { guest_errno = darwin_errno(EFAULT); return -1; }
+    BootstrapDescriptor copy(duplicate_for_fileport(fd));
+    if (copy.value < 0) { guest_errno = darwin_errno(errno); return -1; }
+    struct stat status;
+    if (fstat(copy.value, &status)) { guest_errno = darwin_errno(errno); return -1; }
+    if (!(status.st_mode & S_IFMT)) { guest_errno = darwin_errno(EINVAL); return -1; }
+    try {
+        auto file = std::make_shared<BootstrapDescriptor>(std::move(copy));
+        std::lock_guard lock(mutex);
+        if (const auto name = filePortName(std::move(file))) {
+            if (writeGuestMessage(out, &name, sizeof(name))) return 0;
+            ports.erase(name);
+            guest_errno = darwin_errno(EFAULT);
+            return -1;
+        }
+    } catch (const std::bad_alloc &) {
+    }
+    guest_errno = darwin_errno(ENOMEM);
+    return -1;
+}
+
+int ipc_fileport_makefd(mach_port_t name) {
+    FilePort file;
+    {
+        std::lock_guard lock(mutex);
+        const auto it = ports.find(name);
+        if (it != ports.end() && it->second.send_refs) file = it->second.file;
+    }
+    if (!file) { guest_errno = darwin_errno(EINVAL); return -1; }
+    const int fd = fcntl(file->value, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) guest_errno = darwin_errno(errno);
+    return fd;
+}
+
 uintptr_t ipc_symbol(const std::string &name) {
+    if (name == "_mine_host_fileport_makeport") return reinterpret_cast<uintptr_t>(&ipc_fileport_makeport);
+    if (name == "_mine_host_fileport_makefd") return reinterpret_cast<uintptr_t>(&ipc_fileport_makefd);
     if (name == "_mine_host_dispatch_mach_send_open") return reinterpret_cast<uintptr_t>(&openSendWatch);
     if (name == "_mine_host_dispatch_mach_send_close") return reinterpret_cast<uintptr_t>(&closeSendWatch);
     if (name == "_mine_host_mach_port_mod_refs") return reinterpret_cast<uintptr_t>(&modifyRefs);
@@ -1642,6 +1911,12 @@ uintptr_t ipc_symbol(const std::string &name) {
         return reinterpret_cast<uintptr_t>(&getContext);
     if (name == "_mine_host_mach_port_set_context")
         return reinterpret_cast<uintptr_t>(&setContext);
+    if (name == "_mine_host_mach_port_get_attributes")
+        return reinterpret_cast<uintptr_t>(&ipc_get_port_attributes);
+    if (name == "_mine_host_mach_port_set_attributes")
+        return reinterpret_cast<uintptr_t>(&ipc_set_port_attributes);
+    if (name == "_mine_host_mach_port_get_set_status")
+        return reinterpret_cast<uintptr_t>(&guestPortSetStatus);
     if (name == "_mine_host_mach_port_insert_member")
         return reinterpret_cast<uintptr_t>(&insertMember);
     if (name == "_mine_host_mach_port_extract_member")

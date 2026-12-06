@@ -76,7 +76,7 @@ static void checkTextViewArchiveOverrides(void) {
     CHECK(!absent.usesSingleLineMode && absent.lineBreakMode==1);
     CHECK(tail.usesSingleLineMode && tail.lineBreakMode==NSLineBreakByTruncatingTail);
     CHECK([[(NSControl *)views[4] cell].stringValue isEqual:@"plain"]);
-    CHECK(![[(NSControl *)views[4] cell] respondsToSelector:@selector(setUsesSingleLineMode:)]);
+    CHECK(![(NSControl *)views[4] cell].usesSingleLineMode);
 }
 static void checkWindowArchiveLimits(void) {
     NSString *savedKey=@"NSWindow Frame MineNibLimitFixture";
@@ -265,7 +265,10 @@ int main(void) {
         CHECK(([NSFontManager.sharedFontManager traitsOfFont:decodedLabel.font]&NSBoldFontMask)!=0);
         CHECK(decodedLabel.textColor.redComponent==.25 && decodedLabel.backgroundColor.alphaComponent==.75);
         CHECK(NSEqualRects([decodedLabel drawingRectForBounds:NSMakeRect(0,0,233,14)],NSMakeRect(2,0,229,14)));
-        CHECK(!decodedInput.enabled && decodedInput.editable && decodedInput.selectable && decodedInput.bezeled && decodedInput.bordered && decodedInput.drawsBackground);
+        // A border and a bezel are mutually exclusive. The decoder selects the
+        // border when an archive supplies both flags.
+        CHECK(!decodedInput.enabled && decodedInput.editable && decodedInput.selectable &&
+              !decodedInput.bezeled && decodedInput.bordered && decodedInput.drawsBackground);
         CHECK(decodedInput.alignment==NSTextAlignmentRight && decodedInput.lineBreakMode==NSLineBreakByClipping);
         NSScrollView *decodedScroll=views[9];NSView *decodedDocument=decodedScroll.documentView;
         CHECK([decodedDocument isKindOfClass:FlippedNibDocument.class] && decodedScroll.contentView.flipped);

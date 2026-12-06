@@ -69,4 +69,6 @@ struct hostent *gethostbyname2(const char *, int);
 struct hostent *gethostbyaddr(const void *, socklen_t, int);
 struct protoent *getprotobyname(const char *);
 struct protoent *getprotobynumber(int);
+const char *hstrerror(int);
+void herror(const char *);
 __END_DECLS

@@ -4,6 +4,7 @@
 #import "TitlebarAccessoryPrivate.h"
 #import "LinearLayout.hpp"
 #import <AppKit/NSLayoutConstraint.h>
+#import <AppKit/NSLayoutGuide.h>
 #import "../Foundation/MineLayoutPrivate.h"
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #import <objc/runtime.h>
 #include <string>
 #include <unordered_map>
+#include <time.h>
 
 const CGFloat NSViewNoIntrinsicMetric = -1;
 struct MineLayoutSolution {
@@ -25,7 +27,8 @@ struct MineLayoutSolution {
   @public
     NSMutableArray *constraints;
     NSMutableDictionary *anchors;
-    BOOL translates, dirty, needsUpdate, solving;
+    NSMutableArray *guides;
+    BOOL translates, dirty, needsLayout, needsUpdate, solving;
     MineLayoutSolution *lastSolution;
     float hugging[2], compression[2];
 }
@@ -35,7 +38,7 @@ struct MineLayoutSolution {
     if ((self = [super init])) {
         constraints = [NSMutableArray new];
         anchors = [NSMutableDictionary new];
-        translates = dirty = YES;
+        translates = dirty = needsLayout = YES;
         hugging[0] = hugging[1] = 250;
         compression[0] = compression[1] = 750;
     }
@@ -45,6 +48,7 @@ struct MineLayoutSolution {
     delete lastSolution;
     [constraints release];
     [anchors release];
+    [guides release];
     [super dealloc];
 }
 @end
@@ -66,18 +70,36 @@ static bool horizontal(NSLayoutAttribute a) {
            a == NSLayoutAttributeLeading || a == NSLayoutAttributeTrailing ||
            a == NSLayoutAttributeCenterX;
 }
+static NSLayoutGuide *layoutGuide(id item) {
+    return [item isKindOfClass:NSLayoutGuide.class] ? item : nil;
+}
+static NSView *itemView(id item) {
+    if (NSLayoutGuide *guide = layoutGuide(item)) return guide.owningView;
+    return item;
+}
 static NSView *ownerFor(NSLayoutConstraint *constraint) {
-    NSView *a = constraint.firstItem, *b = constraint.secondItem;
+    NSView *a = itemView(constraint.firstItem), *b = itemView(constraint.secondItem);
     if (!a || (constraint.secondAttribute && !b))
         mineRaise(NSInvalidArgumentException, @"Constraint item was deallocated");
     NSView *owner = b ? [a ancestorSharedWithView:b] : a;
-    if (!owner)
+    if (!owner) {
+        if (std::getenv("MINE_TRACE_LAYOUT")) {
+            fprintf(stderr, "mine: constraint without ancestor: %s.%ld parent=%s window=%ld; %s.%ld parent=%s window=%ld\n",
+                    NSStringFromClass(a.class).UTF8String, (long)constraint.firstAttribute,
+                    NSStringFromClass(a.superview.class).UTF8String ?: "none", (long)a.window.windowNumber,
+                    NSStringFromClass(b.class).UTF8String, (long)constraint.secondAttribute,
+                    NSStringFromClass(b.superview.class).UTF8String ?: "none", (long)b.window.windowNumber);
+        }
         mineRaise(NSInvalidArgumentException, @"Constraint items have no common ancestor");
+    }
     return owner;
 }
 
-static BOOL validLayoutItem(id item) { return [item isKindOfClass:NSView.class]; }
-static id parentLayoutItem(id item) { return ((NSView *)item).superview; }
+static BOOL validLayoutItem(id item) { return [item isKindOfClass:NSView.class] || layoutGuide(item); }
+static id parentLayoutItem(id item) {
+    if (NSLayoutGuide *guide = layoutGuide(item)) return guide.owningView;
+    return ((NSView *)item).superview;
+}
 static id layoutOwner(NSLayoutConstraint *constraint) { return ownerFor(constraint); }
 static void setLayoutActive(NSLayoutConstraint *constraint, BOOL active) {
     if (active) [ownerFor(constraint) addConstraint:constraint];
@@ -86,7 +108,7 @@ static void setLayoutActive(NSLayoutConstraint *constraint, BOOL active) {
 static void layoutChanged(NSLayoutConstraint *constraint) { ((NSView *)mine_layout_installed_owner(constraint)).needsLayout = YES; }
 static id layoutAnimator(NSLayoutConstraint *constraint) { return mineAnimator(constraint); }
 static CGFloat layoutSymbolicConstant(NSLayoutConstraint *constraint, NSString *symbol) {
-    NSView *first=constraint.firstItem,*second=constraint.secondItem;
+    id first=constraint.firstItem,second=constraint.secondItem;
         // Resolve after the archive has connected the view hierarchy. A
         // standard gap is 20 points at a container edge, 8 between siblings.
         // These are alignment-rectangle distances, independent of view frames.
@@ -95,8 +117,8 @@ static CGFloat layoutSymbolicConstant(NSLayoutConstraint *constraint, NSString *
             const BOOL edge=a==NSLayoutAttributeLeft || a==NSLayoutAttributeRight ||
                 a==NSLayoutAttributeLeading || a==NSLayoutAttributeTrailing ||
                 a==NSLayoutAttributeTop || a==NSLayoutAttributeBottom;
-            if (edge && a==b && (first.superview==second || second.superview==first)) {
-                NSView *child=first.superview==second ? first : second;
+            if (edge && a==b && (parentLayoutItem(first)==second || parentLayoutItem(second)==first)) {
+                id child=parentLayoutItem(first)==second ? first : second;
                 // Top-tab bezel decoration uses a twelve-point standard top
                 // margin. Its other edges and unbordered tabs use twenty.
                 if(a==NSLayoutAttributeTop && [child isKindOfClass:NSTabView.class] &&
@@ -110,7 +132,7 @@ static CGFloat layoutSymbolicConstant(NSLayoutConstraint *constraint, NSString *
                 (a==NSLayoutAttributeTrailing && b==NSLayoutAttributeLeading) ||
                 (a==NSLayoutAttributeTop && b==NSLayoutAttributeBottom) ||
                 (a==NSLayoutAttributeBottom && b==NSLayoutAttributeTop);
-            if (opposite && first.superview && first.superview==second.superview)
+            if (opposite && parentLayoutItem(first) && parentLayoutItem(first)==parentLayoutItem(second))
                 return 8;
         }
     mineRaise(NSInternalInconsistencyException, @"Unable to resolve symbolic layout constant");
@@ -122,16 +144,61 @@ static const MineLayoutCallbacks layoutOperations = {
 @implementation MineAppKitLayoutProvider
 + (void)load { mine_layout_set_callbacks(&layoutOperations); }
 @end
-static NSLayoutAnchor *anchor(NSView *v, NSInteger attr) {
-    MineViewLayout *s = layoutInfo(v, YES);
+static NSLayoutAnchor *anchor(id item, NSMutableDictionary *anchors, NSInteger attr) {
     NSNumber *key = @(attr);
-    NSLayoutAnchor *a = s->anchors[key];
+    NSLayoutAnchor *a = anchors[key];
     if (!a) {
-        a = mine_layout_create_anchor(v,attr);
-        s->anchors[key] = a;
+        a = mine_layout_create_anchor(item,attr);
+        anchors[key] = a;
     }
     return a;
 }
+
+@interface NSLayoutGuide () {
+    __weak NSView *_owningView;
+    NSString *_identifier;
+    NSMutableDictionary *_anchors;
+    NSRect _frame;
+}
+- (void)mineSetFrame:(NSRect)frame;
+@end
+
+@implementation NSLayoutGuide
+@synthesize frame = _frame, owningView = _owningView, identifier = _identifier;
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if ((self = [super init])) {
+        id identifier = [coder decodeObjectForKey:@"NSLayoutGuideIdentifier"];
+        if ([identifier isKindOfClass:NSString.class]) self.identifier = identifier;
+    }
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [coder encodeObject:_identifier forKey:@"NSLayoutGuideIdentifier"];
+}
+- (void)dealloc {
+    [_anchors release];
+    [_identifier release];
+    [super dealloc];
+}
+- (void)mineSetFrame:(NSRect)frame { _frame = frame; }
+
+#define GUIDE_ANCHOR(method, type, attribute) \
+    - (type *)method { \
+        if (!_anchors) _anchors = [NSMutableDictionary new]; \
+        return (type *)anchor(self, _anchors, NSLayoutAttribute##attribute); \
+    }
+GUIDE_ANCHOR(leftAnchor, NSLayoutXAxisAnchor, Left)
+GUIDE_ANCHOR(rightAnchor, NSLayoutXAxisAnchor, Right)
+GUIDE_ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, Leading)
+GUIDE_ANCHOR(trailingAnchor, NSLayoutXAxisAnchor, Trailing)
+GUIDE_ANCHOR(centerXAnchor, NSLayoutXAxisAnchor, CenterX)
+GUIDE_ANCHOR(topAnchor, NSLayoutYAxisAnchor, Top)
+GUIDE_ANCHOR(bottomAnchor, NSLayoutYAxisAnchor, Bottom)
+GUIDE_ANCHOR(centerYAnchor, NSLayoutYAxisAnchor, CenterY)
+GUIDE_ANCHOR(widthAnchor, NSLayoutDimension, Width)
+GUIDE_ANCHOR(heightAnchor, NSLayoutDimension, Height)
+#undef GUIDE_ANCHOR
+@end
 
 namespace {
 using namespace mine::layout;
@@ -146,11 +213,14 @@ struct Node {
     // These values are local to one solve, before any new frames are applied.
     mutable std::optional<NSEdgeInsets> insets;
     mutable std::optional<NSSize> intrinsic;
+    NSLayoutGuide *guide = nil;
     NSEdgeInsets alignmentInsets() const {
+        if (guide) return {};
         if (!insets) insets = view.alignmentRectInsets;
         return *insets;
     }
     NSSize intrinsicSize() const {
+        if (guide) return NSMakeSize(-1, -1);
         if (!intrinsic) intrinsic = view.intrinsicContentSize;
         return *intrinsic;
     }
@@ -158,8 +228,12 @@ struct Node {
 struct Problem {
     System system;
     std::vector<Node> nodes;
-    std::unordered_map<NSView *, size_t> indices;
+    std::unordered_map<id, size_t> indices;
     NSMutableArray *explicitConstraints;
+    std::vector<size_t> constrainedSplits;
+    std::vector<bool> splitPanes;
+    NSView *fixedContent = nil;
+    NSView *excludedContent = nil;
     bool hasStack = false;
     std::vector<Equation> *baseRows = nullptr;
     explicit Problem() : explicitConstraints([NSMutableArray array]) {}
@@ -167,9 +241,11 @@ struct Problem {
         if (baseRows) baseRows->push_back(std::move(row));
         else system.add(std::move(row));
     }
-    void collect(NSView *view, size_t parent) {
-        NSRect bounds = view.bounds, frame = view.frame;
+    void collect(NSView *view, size_t parent, NSLayoutGuide *guide = nil) {
+        NSRect frame = guide ? guide.frame : view.frame;
+        NSRect bounds = guide ? NSMakeRect(0, 0, frame.size.width, frame.size.height) : view.bounds;
         Node n{view, parent, 0, 0, bounds.size.width, bounds.size.height, 1, 1, 0, 0, 0, 0, 0, 0};
+        n.guide = guide;
         n.initialBounds = bounds;
         n.flipped = view.isFlipped;
         if (!nodes.empty()) {
@@ -195,14 +271,31 @@ struct Problem {
         n.height = system.variable();
         size_t index = nodes.size();
         nodes.push_back(n);
-        indices[view] = index;
+        indices[guide ? (id)guide : (id)view] = index;
+        splitPanes.push_back(false);
+        if (guide) return;
+        const bool boundary = view == excludedContent;
+        bool split = !boundary && [view isKindOfClass:NSSplitView.class] &&
+                     [(NSSplitView *)view mineUsesConstraintLayout];
+        if (split) constrainedSplits.push_back(index);
+        if (boundary) return;
         if ([view isKindOfClass:NSStackView.class])
             hasStack = true;
         auto *info = layoutInfo(view, NO);
-        if (info)
+        if (info) {
             [explicitConstraints addObjectsFromArray:info->constraints];
+            for (NSLayoutGuide *guide in info->guides)
+                collect(nil, index, guide);
+        }
         for (NSView *child in view.subviews)
             collect(child, index);
+        if (split)
+            for (NSView *pane in [(NSSplitView *)view arrangedSubviews]) {
+                auto it = indices.find(pane);
+                if (it != indices.end() && nodes[it->second].parent == index &&
+                    pane.superview == view && !pane.hidden)
+                    splitPanes[it->second] = true;
+            }
     }
     static Terms x(const Node &n) {
         return {{n.xp, 1}, {n.xn, -1}};
@@ -242,6 +335,7 @@ struct Problem {
         }
     }
     double attributeOffset(const Node &n, NSInteger attr) const {
+        if (n.guide) return 0;
         const NSEdgeInsets insets=n.alignmentInsets();
         // Insets/baseline offsets describe the frame in the parent's points;
         // scaling the view's own bounds must not scale its decoration twice.
@@ -313,6 +407,17 @@ struct Problem {
             if([root.view isKindOfClass:NSStackView.class] && [(NSStackView *)root.view arrangedSubviews].count)
                 sized[0]=sized[1]=true;
         }
+        if (windowRoot && !freeRoot && !fitting && (window.styleMask & NSWindowStyleMaskTitled)) {
+            NSRect visible = window.screen.visibleFrame;
+            if (!NSIsEmptyRect(visible)) {
+                NSSize available = [window contentRectForFrameRect:visible].size;
+                // A ribbon's preferred width can negotiate a larger window.
+                // Keep automatic growth on the display while respecting an
+                // explicitly oversized frame or a required content minimum.
+                addBase({{{root.width,1}},-1,std::max(root.w,(double)available.width),999});
+                addBase({{{root.height,1}},-1,std::max(root.h,(double)available.height),999});
+            }
+        }
         for(unsigned axis=0;axis<2;axis++) {
             bool minimize=fitting || (freeRoot && sized[axis]);
             double stay=minimize ? 50. : windowRoot ? (freeRoot ? .01 : 500.) : 1000.;
@@ -325,7 +430,8 @@ struct Problem {
                 continue;
             if (i) {
                 Node &p = nodes[n.parent];
-                bool translated=n.view.translatesAutoresizingMaskIntoConstraints;
+                bool translated = !n.guide && (n.view == fixedContent ||
+                    (!splitPanes[i] && n.view.translatesAutoresizingMaskIntoConstraints));
                 double priority = translated ? 1000 : 0.01;
                 Terms xx, yy;
                 xx.reserve(5);
@@ -357,7 +463,7 @@ struct Problem {
         }
     }
     bool makeEquation(NSLayoutConstraint *c, Equation &out) {
-        NSView *a = c.firstItem, *b = c.secondItem, *owner = mine_layout_installed_owner(c);
+        id a = c.firstItem, b = c.secondItem, owner = mine_layout_installed_owner(c);
         const auto first = indices.find(a), spaceIndex = indices.find(owner);
         if (first == indices.end() || spaceIndex == indices.end())
             return false;
@@ -385,6 +491,47 @@ struct Problem {
     void equation(NSLayoutConstraint *c, System &out) {
         Equation row;
         if(makeEquation(c,row))out.add(std::move(row));
+    }
+    void split(const Node &owner) {
+        NSSplitView *view = (NSSplitView *)owner.view;
+        const bool vertical = view.isVertical;
+        const NSInteger start = vertical ? NSLayoutAttributeLeft : NSLayoutAttributeTop;
+        const NSInteger end = vertical ? NSLayoutAttributeRight : NSLayoutAttributeBottom;
+        const NSInteger crossStart = vertical ? NSLayoutAttributeTop : NSLayoutAttributeLeft;
+        const NSInteger crossEnd = vertical ? NSLayoutAttributeBottom : NSLayoutAttributeRight;
+        const double scale = vertical ? owner.sx : owner.sy;
+        std::vector<size_t> panes;
+        for (NSView *pane in view.arrangedSubviews) {
+            auto it = indices.find(pane);
+            if (it != indices.end() && splitPanes[it->second] && pane.superview == view)
+                panes.push_back(it->second);
+        }
+        if (panes.empty()) return;
+        if (!vertical && !owner.flipped)
+            std::reverse(panes.begin(), panes.end());
+        const double extent = vertical ? owner.initialBounds.size.width : owner.initialBounds.size.height;
+        const double divider = panes.size() > 1
+            ? std::min(view.dividerThickness, extent / (panes.size() - 1)) * scale : 0;
+        auto edge = [&](const Node &pane, NSInteger a, const Node &other, NSInteger b, double gap = 0) {
+            Terms terms;
+            appendAttribute(terms, pane, a, owner, 1);
+            appendAttribute(terms, other, b, owner, -1);
+            addBase({std::move(terms), 0, gap, 1000});
+        };
+        const Node *previous = nullptr;
+        NSArray *subviews = view.subviews;
+        for (size_t index : panes) {
+            const Node &pane = nodes[index];
+            edge(pane, start, previous ? *previous : owner, previous ? end : start, previous ? divider : 0);
+            edge(pane, crossStart, owner, crossStart);
+            edge(pane, crossEnd, owner, crossEnd);
+            NSUInteger subviewIndex = [subviews indexOfObjectIdenticalTo:pane.view];
+            double hold = [view holdingPriorityForSubviewAtIndex:subviewIndex];
+            addBase({{{vertical ? pane.width : pane.height, 1}}, 0,
+                     vertical ? pane.w : pane.h, std::min(hold, 999.0)});
+            previous = &pane;
+        }
+        edge(*previous, end, owner, end);
     }
     // Stack distributions use the very same frame variables as public constraints.
     // The softer placement priorities let an application's required constraints win.
@@ -431,8 +578,8 @@ struct Problem {
                 }
         if (items.empty())
             return;
+        const NSInteger align = stackView.alignment == center ? crossCenter : stackView.alignment;
         for (const Node *n : items) {
-            NSInteger align = stackView.alignment;
             bool atStart = align == crossStart || (vertical && align == NSLayoutAttributeLeading);
             bool atEnd = align == crossEnd || (vertical && align == NSLayoutAttributeTrailing) ||
                          (!vertical && align == NSLayoutAttributeLastBaseline);
@@ -440,26 +587,49 @@ struct Problem {
             put(delta(*n, crossEnd, owner, crossEnd), atEnd || !align ? 0 : -1, -cTrail);
             if (!atStart && !atEnd && align)
                 put(delta(*n, crossCenter, owner, crossCenter), 0, (cLead - cTrail) / 2);
+            const NSSize intrinsic = n->intrinsicSize();
+            if (align == crossCenter && (vertical ? intrinsic.width : intrinsic.height) < 0) {
+                // A centered container without an intrinsic size takes the available cross space.
+                put(delta(*n, crossStart, owner, crossStart), 0, cLead, 750);
+                put(delta(*n, crossEnd, owner, crossEnd), 0, -cTrail, 750);
+            }
         }
         if (dist == NSStackViewDistributionGravityAreas) {
+            bool fillsCenter = false;
+            if (vertical) {
+                for (size_t i = 0; i < items.size(); ++i) {
+                    if (gravity[i] == NSStackViewGravityCenter && items[i]->intrinsicSize().height < 0 &&
+                        [items[i]->view contentHuggingPriorityForOrientation:NSLayoutConstraintOrientationVertical] <= 250) {
+                        fillsCenter = true;
+                        break;
+                    }
+                }
+            }
             for (size_t i = 0; i < items.size();) {
                 size_t j = i + 1;
                 while (j < items.size() && gravity[j] == gravity[i])
                     j++;
+                const bool stretches = fillsCenter && gravity[i] == NSStackViewGravityCenter;
                 for (size_t k = i + 1; k < j; k++)
                     put(delta(*items[k], start, *items[k - 1], finish), 0, spacing);
-                if (gravity[i] == NSStackViewGravityLeading)
+                if (gravity[i] == NSStackViewGravityLeading || (stretches && i == 0))
                     put(delta(*items[i], start, owner, start), 0, lead);
-                else if (gravity[i] == NSStackViewGravityTrailing)
+                if (gravity[i] == NSStackViewGravityTrailing || (stretches && j == items.size()))
                     put(delta(*items[j - 1], finish, owner, finish), 0, -trail);
-                else {
+                if (gravity[i] == NSStackViewGravityCenter && !stretches) {
                     Expression mid=delta(*items[i],start,owner,center);
                     Expression end=delta(*items[j-1],finish,owner,center);
                     accumulate(mid.terms,end.terms,1);mid.offset+=end.offset;
                     put(mid, 0, lead - trail);
                 }
-                if (i)
-                    put(delta(*items[i], start, *items[i - 1], finish), 1, spacing);
+                if (i) {
+                    bool fillGap = fillsCenter && (stretches || gravity[i - 1] == NSStackViewGravityCenter);
+                    Expression gap = delta(*items[i], start, *items[i - 1], finish);
+                    put(gap, fillGap ? 0 : 1, spacing);
+                    // Allow an intrinsically sized group to hug its contents. A flexible
+                    // group can absorb the spare space before the frame stays take effect.
+                    if (!fillGap) put(gap, 0, spacing, 249.5);
+                }
                 i = j;
             }
             return;
@@ -501,9 +671,10 @@ struct Problem {
     NSSize solve(bool fitting) {
         auto buildBase = [&] {
             base(fitting);
+            for (size_t index : constrainedSplits) split(nodes[index]);
             if (hasStack)
                 for (const auto &n : nodes)
-                    if ([n.view isKindOfClass:NSStackView.class])
+                    if (n.view != excludedContent && [n.view isKindOfClass:NSStackView.class])
                         stack(n, (NSStackView *)n.view);
         };
         // Frame variables are allocated in collect(). Base rows also allocate
@@ -518,16 +689,18 @@ struct Problem {
         // A control can invalidate layout while all its measured sizes, priorities
         // and constraints stay equal. Reuse the feasible solution for that root.
         auto *layout = fitting ? nullptr : layoutInfo(nodes.front().view, YES);
-        MineLayoutSolution::Entry *previous = nullptr;
+        bool cached = false;
         if (layout && layout->lastSolution) {
-            for (auto &entry : layout->lastSolution->recent) {
-                if (entry.equations == all) { previous = &entry; break; }
+            auto &recent = layout->lastSolution->recent;
+            auto previous = std::find_if(recent.begin(), recent.end(),
+                [&](const auto &entry) { return entry.equations == all; });
+            if (previous != recent.end()) {
+                values = previous->values;
+                std::rotate(previous, previous + 1, recent.end());
+                cached = true;
             }
         }
-        const bool cached = previous != nullptr;
-        if (previous) {
-            values = previous->values;
-        } else if (!all.solve(values)) {
+        if (!cached && !all.solve(values)) {
             /* Retain earlier feasible required equations, including generated
              * rows. A required intrinsic minimum can conflict with a required
              * autoresizing frame before any explicit constraint is added. */
@@ -535,22 +708,30 @@ struct Problem {
             buildBase();
             System accepted = std::move(system);
             System required = accepted.requiredOnly();
-            auto accept = [&](Equation row) {
-                if (row.priority < 1000) {
-                    accepted.add(std::move(row));
-                    return true;
-                }
-                // Feasibility does not depend on optional constraints. Keep
-                // their ordering in accepted for the final priority solve.
+            // Feasibility is monotone when adding required equations. Accept a
+            // whole feasible range in one solve, splitting only conflicting
+            // ranges. Left-first traversal preserves the original break order.
+            auto acceptRange = [&](auto &&visit, const std::vector<Equation> &rows,
+                                   size_t begin, size_t end) -> size_t {
+                if (begin == end) return 0;
                 System attempt = required;
-                attempt.add(row);
-                Row unused;
-                if (attempt.solve(unused)) {
-                    required = std::move(attempt);
-                    accepted.add(std::move(row));
-                    return true;
+                bool hasRequired = false;
+                for (size_t i=begin; i<end; ++i) {
+                    if (rows[i].priority >= 1000) {
+                        attempt.add(rows[i]);
+                        hasRequired = true;
+                    }
                 }
-                return false;
+                Row unused;
+                if (!hasRequired || attempt.solve(unused)) {
+                    if (hasRequired) required = std::move(attempt);
+                    for (size_t i=begin; i<end; ++i) accepted.add(rows[i]);
+                    return 0;
+                }
+                if (end-begin == 1) return 1;
+                size_t middle = begin+(end-begin)/2;
+                size_t broken = visit(visit,rows,begin,middle);
+                return broken+visit(visit,rows,middle,end);
             };
             Row unused;
             if (!required.solve(unused)) {
@@ -564,24 +745,24 @@ struct Problem {
                 baseRows = nullptr;
                 accepted = frameVariables;
                 required = frameVariables;
-                size_t broken = 0;
-                for (auto &row : rows)
-                    if (!accept(std::move(row))) ++broken;
+                size_t broken = acceptRange(acceptRange, rows, 0, rows.size());
                 if (broken && std::getenv("MINE_TRACE_LAYOUT"))
                     fprintf(stderr, "mine: layout broke %zu conflicting generated equations for %s\n",
                             broken, class_getName(object_getClass(nodes.front().view)));
             }
+            std::vector<Equation> rows;
             for (NSLayoutConstraint *c in explicitConstraints) {
                 Equation row;
-                if (makeEquation(c, row)) accept(std::move(row));
+                if (makeEquation(c, row)) rows.push_back(std::move(row));
             }
+            acceptRange(acceptRange, rows, 0, rows.size());
             if (!accepted.solve(values))
                 mineRaise(NSInternalInconsistencyException, @"Layout has no feasible frame");
         }
         if (layout && !cached) {
             if (!layout->lastSolution) layout->lastSolution = new MineLayoutSolution;
             auto &recent = layout->lastSolution->recent;
-            if (recent.size() == 4) recent.erase(recent.begin());
+            if (recent.size() == 12) recent.erase(recent.begin());
             recent.push_back({std::move(all), values});
         }
         auto tidy = [](double n) { return std::floor(n * 1e7 + .5) / 1e7; };
@@ -607,6 +788,10 @@ struct Problem {
             for (size_t i = 1; i < nodes.size(); i++) {
                 auto &n = nodes[i];
                 auto &p = nodes[n.parent];
+                // Translated frames feed the solver, while their containers
+                // apply autoresizing and can set newer frames during a resize.
+                if (!n.guide && n.view.translatesAutoresizingMaskIntoConstraints && !splitPanes[i])
+                    continue;
                 double w = values[n.width] / p.sx, h = values[n.height] / p.sy;
                 NSRect b = p.view.bounds;
                 double left = (values[n.xp] - values[n.xn] - values[p.xp] + values[p.xn]) / p.sx;
@@ -615,6 +800,10 @@ struct Problem {
                     NSMakeRect(tidy(NSMinX(b) + left),
                                tidy(p.view.isFlipped ? NSMinY(b) + top : NSMaxY(b) - top - h),
                                tidy(w), tidy(h));
+                if (n.guide) {
+                    [n.guide mineSetFrame:frame];
+                    continue;
+                }
                 NSRect before=n.view.frame;
                 // Match the solver's 1e-7 coordinate quantization. Resizing a
                 // parent can introduce sub-ULP differences in child frames;
@@ -631,26 +820,46 @@ struct Problem {
 };
 // Consume only the work pending at the start of this pass. Invalidations from
 // frame setters and layout callbacks must survive for a subsequent pass.
-void consumeLayoutInvalidations(NSView *view) {
+void consumeLayoutInvalidations(NSView *view, NSView *excluded) {
     auto *info = layoutInfo(view, NO);
     if (info)
         info->dirty = NO;
     for (NSView *child in view.subviews)
-        consumeLayoutInvalidations(child);
+        if (child != excluded)
+            consumeLayoutInvalidations(child, excluded);
 }
-void finishLayout(NSView *view) {
-    [[view mineOwnerController] viewWillLayout];
-    [view layout];
+void finishLayout(NSView *view, NSView *excluded, bool trace) {
+    auto *info = layoutInfo(view, YES);
+    NSViewController *controller = nil;
+    if (info->needsLayout) {
+        info->needsLayout = NO;
+        controller = [view mineOwnerController];
+        @try {
+            uint64_t start = trace ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+            [controller viewWillLayout];
+            [view layout];
+            if (trace) {
+                double elapsed = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
+                if (elapsed >= 12)
+                    fprintf(stderr, "mine: layout callback view=%s ms=%.3f\n",
+                            object_getClassName(view), elapsed);
+            }
+        } @catch (id exception) {
+            info->needsLayout = YES;
+            @throw;
+        }
+    }
     for (NSView *child in view.subviews)
-        finishLayout(child);
-    [[view mineOwnerController] viewDidLayout];
+        if (child != excluded && child.superview == view)
+            finishLayout(child, excluded, trace);
+    [controller viewDidLayout];
 }
 } // namespace
 
 @implementation NSView (NSConstraintBasedLayout)
 #define ANCHOR(method, cls, attr)                                                                  \
     -(cls *)method {                                                                               \
-        return (cls *)anchor(self, attr);                                                          \
+        return (cls *)anchor(self, layoutInfo(self, YES)->anchors, attr);                           \
     }
 ANCHOR(leftAnchor, NSLayoutXAxisAnchor, 1)
 ANCHOR(rightAnchor, NSLayoutXAxisAnchor, 2)
@@ -676,9 +885,43 @@ ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, 5)
     auto *s = layoutInfo(self, NO);
     return s ? [[s->constraints copy] autorelease] : @[];
 }
+- (NSArray<NSLayoutGuide *> *)layoutGuides {
+    auto *info = layoutInfo(self, NO);
+    return info && info->guides ? [[info->guides copy] autorelease] : @[];
+}
+- (void)addLayoutGuide:(NSLayoutGuide *)guide {
+    if (![guide isKindOfClass:NSLayoutGuide.class])
+        mineRaise(NSInvalidArgumentException, @"Invalid layout guide");
+    if (guide.owningView == self) return;
+    [guide retain];
+    @try {
+        [guide.owningView removeLayoutGuide:guide];
+        auto *info = layoutInfo(self, YES);
+        if (!info->guides) info->guides = [NSMutableArray new];
+        [info->guides addObject:guide];
+        guide.owningView = self;
+        self.needsLayout = YES;
+    } @finally {
+        [guide release];
+    }
+}
+- (void)removeLayoutGuide:(NSLayoutGuide *)guide {
+    auto *info = layoutInfo(self, NO);
+    if (!info || !guide || guide.owningView != self) return;
+    for (NSView *ancestor = self; ancestor; ancestor = ancestor.superview) {
+        for (NSLayoutConstraint *constraint in ancestor.constraints) {
+            if (constraint.firstItem == guide || constraint.secondItem == guide)
+                [ancestor removeConstraint:constraint];
+        }
+    }
+    guide.owningView = nil;
+    [guide mineSetFrame:NSZeroRect];
+    [info->guides removeObjectIdenticalTo:guide];
+    self.needsLayout = YES;
+}
 - (void)addConstraint:(NSLayoutConstraint *)c {
-    if (!c || ![(NSView *)c.firstItem isDescendantOf:self] ||
-        (c.secondItem && ![(NSView *)c.secondItem isDescendantOf:self]))
+    if (!c || ![itemView(c.firstItem) isDescendantOf:self] ||
+        (c.secondItem && ![itemView(c.secondItem) isDescendantOf:self]))
         mineRaise(NSInvalidArgumentException,
                   @"Constraint must be installed on an ancestor of both views");
     if (mine_layout_installed_owner(c) == self)
@@ -706,15 +949,16 @@ ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, 5)
 }
 - (BOOL)needsLayout {
     auto *s = layoutInfo(self, NO);
-    return s && s->dirty;
+    return s && (s->dirty || s->needsLayout);
 }
 - (void)setNeedsLayout:(BOOL)value {
     if (!value) {
         auto *s = layoutInfo(self, NO);
         if (s)
-            s->dirty = NO;
+            s->dirty = s->needsLayout = NO;
         return;
     }
+    layoutInfo(self, YES)->needsLayout = YES;
     for (NSView *v = self; v; v = v.superview)
         layoutInfo(v, YES)->dirty = YES;
     [self.window mineInvalidateView:self rect:self.bounds];
@@ -768,26 +1012,58 @@ ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, 5)
 - (void)layout {
 }
 - (void)layoutSubtreeIfNeeded {
+    [self mineLayoutSubtreeBeforeDeadline:0];
+}
+- (BOOL)mineLayoutSubtreeBeforeDeadline:(uint64_t)deadline {
+    NSView *content = self.window.contentView;
     NSView *root = self;
-    while (root.superview)
+    while (root != content && root.superview)
         root = root.superview;
+    // Content negotiates its dimensions with the window in its own pass. The
+    // frame also owns constraints spanning the content and the window chrome.
+    NSView *fixedContent = content.superview == root ? content : nil;
     auto *s = layoutInfo(root, NO);
     if (!s || s->solving || !s->dirty)
-        return;
+        return NO;
     s->solving = YES;
+    const bool trace = std::getenv("MINE_TRACE_LAYOUT_PERF") != nullptr;
     @try {
         // Containers such as NSSplitView resize their panes during -layout.
         // Resolve descendants against those new bounds before returning to drawing.
         // A misbehaving custom -layout must not keep the event loop here forever.
         for (unsigned pass = 0; pass < 8; ++pass) {
-            consumeLayoutInvalidations(root);
+            uint64_t start = trace ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+            NSView *excluded = fixedContent;
+            if (fixedContent) {
+                for (NSLayoutConstraint *constraint in s->constraints) {
+                    // Chrome can reference the content boundary without
+                    // repeating layout of the controls inside it.
+                    if ([parentLayoutItem(constraint.firstItem) isDescendantOf:fixedContent] ||
+                        [parentLayoutItem(constraint.secondItem) isDescendantOf:fixedContent]) {
+                        excluded = nil;
+                        break;
+                    }
+                }
+            }
+            consumeLayoutInvalidations(root, excluded);
             [root updateConstraintsForSubtreeIfNeeded];
             Problem problem;
+            problem.fixedContent = fixedContent;
+            problem.excludedContent = excluded;
             problem.collect(root, 0);
-            if (problem.explicitConstraints.count || problem.hasStack)
+            if (problem.explicitConstraints.count || problem.hasStack || !problem.constrainedSplits.empty())
                 problem.solve(false);
-            finishLayout(root);
-            if (!s->dirty)
+            uint64_t solved = trace ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+            finishLayout(root, excluded, trace);
+            if (trace) {
+                uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                if (end - start >= 5000000)
+                    fprintf(stderr, "mine: layout root=%s nodes=%zu constraints=%lu pass=%u solve-ms=%.3f callbacks-ms=%.3f dirty=%d\n",
+                            class_getName(object_getClass(root)), problem.nodes.size(),
+                            (unsigned long)problem.explicitConstraints.count, pass + 1,
+                            (solved - start) / 1e6, (end - solved) / 1e6, s->dirty);
+            }
+            if (!s->dirty || (deadline && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline))
                 break;
         }
     } @catch (id exception) {
@@ -796,6 +1072,7 @@ ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, 5)
     } @finally {
         s->solving = NO;
     }
+    return s->dirty;
 }
 - (NSSize)fittingSize {
     [self updateConstraintsForSubtreeIfNeeded];
@@ -807,5 +1084,9 @@ ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, 5)
 
 @implementation NSWindow (MineConstraintWindowLayout)
 - (void)updateConstraintsIfNeeded { [self.contentView updateConstraintsForSubtreeIfNeeded]; }
-- (void)layoutIfNeeded { [self mineLayoutWindowChrome];[self.contentView layoutSubtreeIfNeeded]; }
+- (void)layoutIfNeeded {
+    [self mineLayoutWindowChrome];
+    [self.contentView layoutSubtreeIfNeeded];
+    [self mineLayoutChromeConstraints];
+}
 @end

@@ -3,6 +3,8 @@
 #import <Foundation/NSProgress.h>
 #import <Foundation/NSKeyValueObserving.h>
 #import <Foundation/NSThread.h>
+#import <Foundation/NSURL.h>
+#import <Foundation/NSValue.h>
 #include <Block.h>
 #include <math.h>
 
@@ -14,6 +16,8 @@ PROGRESS_KEY(NSProgressFileOperationKindKey);
 PROGRESS_KEY(NSProgressFileURLKey);
 PROGRESS_KEY(NSProgressFileTotalCountKey);
 PROGRESS_KEY(NSProgressFileCompletedCountKey);
+PROGRESS_KEY(NSProgressFileAnimationImageKey);
+PROGRESS_KEY(NSProgressFileAnimationImageOriginalRectKey);
 PROGRESS_KEY(NSProgressFileOperationKindDownloading);
 PROGRESS_KEY(NSProgressFileOperationKindDecompressing);
 PROGRESS_KEY(NSProgressFileOperationKindReceiving);
@@ -35,6 +39,62 @@ typedef enum { ProgressCancel, ProgressPause, ProgressResume } ProgressAction;
 - (void)dealloc { [progress release]; [super dealloc]; }
 @end
 
+@interface MineProgressSubscription : NSObject {
+@public
+    NSString *path;
+    NSProgressPublishingHandler begin;
+    NSMutableDictionary<NSValue *, id> *endHandlers;
+}
+@end
+@implementation MineProgressSubscription
+- (void)dealloc {
+    [path release];
+    if (begin) Block_release(begin);
+    [endHandlers release];
+    [super dealloc];
+}
+@end
+
+@interface MineProgressPublication : NSObject {
+@public
+    NSString *path;
+    __weak NSProgress *progress;
+}
+@end
+@implementation MineProgressPublication
+- (void)dealloc { [path release]; [super dealloc]; }
+@end
+
+static NSMutableArray<MineProgressSubscription *> *subscribers;
+static NSMutableArray<MineProgressPublication *> *publications;
+
+static NSString *progressPath(NSURL *url) {
+    return [url isKindOfClass:NSURL.class] && url.isFileURL ? url.URLByStandardizingPath.path : nil;
+}
+
+static void notifySubscriber(MineProgressSubscription *subscriber, MineProgressPublication *publication) {
+    NSString *prefix = [subscriber->path hasSuffix:@"/"] ? subscriber->path :
+        [subscriber->path stringByAppendingString:@"/"];
+    if (![publication->path isEqualToString:subscriber->path] && ![publication->path hasPrefix:prefix]) return;
+    NSProgress *progress;
+    @synchronized (NSProgress.class) {
+        if (![subscribers containsObject:subscriber] || ![publications containsObject:publication]) return;
+        progress = [[publication->progress retain] autorelease];
+    }
+    if (!progress) return;
+    NSProgressUnpublishingHandler end = subscriber->begin(progress);
+    if (!end) return;
+    @synchronized (NSProgress.class) {
+        if ([subscribers containsObject:subscriber] && [publications containsObject:publication]) {
+            id copy = Block_copy(end);
+            subscriber->endHandlers[[NSValue valueWithPointer:publication]] = copy;
+            Block_release(copy);
+            return;
+        }
+    }
+    end();
+}
+
 @interface NSProgress () {
     __weak NSProgress *_parent;
     NSMutableArray<MineProgressChild *> *_children;
@@ -43,6 +103,7 @@ typedef enum { ProgressCancel, ProgressPause, ProgressResume } ProgressAction;
     int64_t _total, _completed;
     BOOL _cancelled, _paused;
     ProgressHandler _handlers[3];
+    MineProgressPublication *_publication;
 }
 @end
 
@@ -58,6 +119,66 @@ static NSMutableArray *currentStack(BOOL create) {
 }
 
 @implementation NSProgress
++ (id)addSubscriberForFileURL:(NSURL *)url withPublishingHandler:(NSProgressPublishingHandler)handler {
+    NSString *path = progressPath(url);
+    if (!path.length || !handler) mineRaise(NSInvalidArgumentException, @"Progress subscription requires a file URL and handler");
+    MineProgressSubscription *subscriber = [[[MineProgressSubscription alloc] init] autorelease];
+    subscriber->path = [path copy];
+    subscriber->begin = Block_copy(handler);
+    subscriber->endHandlers = [NSMutableDictionary new];
+    NSArray *existing;
+    @synchronized (NSProgress.class) {
+        if (!subscribers) subscribers = [NSMutableArray new];
+        [subscribers addObject:subscriber];
+        existing = [[publications copy] autorelease];
+    }
+    for (MineProgressPublication *publication in existing) notifySubscriber(subscriber, publication);
+    return subscriber;
+}
++ (void)removeSubscriber:(id)token {
+    NSArray *handlers;
+    @synchronized (NSProgress.class) {
+        if (![subscribers containsObject:token]) return;
+        MineProgressSubscription *subscriber = [[token retain] autorelease];
+        [subscribers removeObjectIdenticalTo:subscriber];
+        handlers = subscriber->endHandlers.allValues;
+        [subscriber->endHandlers removeAllObjects];
+    }
+    for (NSProgressUnpublishingHandler handler in handlers) handler();
+}
+- (void)publish {
+    MineProgressPublication *publication;
+    NSArray *existing;
+    @synchronized (NSProgress.class) {
+        if (_publication) return;
+        NSString *path = progressPath(_userInfo[NSProgressFileURLKey]);
+        if (!path.length) return;
+        publication = [[[MineProgressPublication alloc] init] autorelease];
+        publication->path = [path copy];
+        publication->progress = self;
+        _publication = [publication retain];
+        if (!publications) publications = [NSMutableArray new];
+        [publications addObject:publication];
+        existing = [[subscribers copy] autorelease];
+    }
+    for (MineProgressSubscription *subscriber in existing) notifySubscriber(subscriber, publication);
+}
+- (void)unpublish {
+    NSMutableArray *handlers = [NSMutableArray array];
+    @synchronized (NSProgress.class) {
+        if (!_publication) return;
+        NSValue *key = [NSValue valueWithPointer:_publication];
+        [publications removeObjectIdenticalTo:_publication];
+        [_publication release];
+        _publication = nil;
+        for (MineProgressSubscription *subscriber in subscribers) {
+            id handler = subscriber->endHandlers[key];
+            if (handler) [handlers addObject:handler];
+            [subscriber->endHandlers removeObjectForKey:key];
+        }
+    }
+    for (NSProgressUnpublishingHandler handler in handlers) handler();
+}
 + (NSProgress *)currentProgress {
     MineProgressChild *frame = currentStack(NO).lastObject;
     return frame ? frame->progress : nil;
@@ -283,6 +404,7 @@ static NSMutableArray *currentStack(BOOL create) {
 - (void)pause { [self mineApplyAction:ProgressPause]; }
 - (void)resume { [self mineApplyAction:ProgressResume]; }
 - (void)dealloc {
+    [self unpublish];
     [_children release];
     [_userInfo release];
     [_kind release];

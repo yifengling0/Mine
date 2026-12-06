@@ -3,10 +3,34 @@
 #import <Foundation/NSFileHandle.h>
 #import <Foundation/NSPathUtilities.h>
 #include <errno.h>
+#include <dispatch/dispatch.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 NSExceptionName const NSFileHandleOperationException = @"NSFileHandleOperationException";
+NSNotificationName const NSFileHandleReadCompletionNotification = @"NSFileHandleReadCompletionNotification";
+NSNotificationName const NSFileHandleReadToEndOfFileCompletionNotification = @"NSFileHandleReadToEndOfFileCompletionNotification";
+NSNotificationName const NSFileHandleDataAvailableNotification = @"NSFileHandleDataAvailableNotification";
+NSString *const NSFileHandleNotificationDataItem = @"NSFileHandleNotificationDataItem";
+typedef enum { MineReadOnce, MineReadToEnd, MineWaitForData } MineFileReadOperation;
+typedef void (^MineFileReadinessHandler)(NSFileHandle *);
+typedef struct {
+    dispatch_source_t source;
+    MineFileReadinessHandler handler;
+    uint64_t generation;
+} MineFileWatch;
+
+static void cancelWatch(MineFileWatch *watch) {
+    ++watch->generation;
+    [watch->handler release];
+    watch->handler = nil;
+    if (!watch->source) return;
+    dispatch_source_cancel(watch->source);
+    dispatch_release(watch->source);
+    watch->source = NULL;
+}
+
 static void fileException(int status) {
     NSError *e = nil;
     mineFileError(&e, nil, status, NO);
@@ -17,6 +41,9 @@ static void fileException(int status) {
 @implementation NSFileHandle {
     int _descriptor;
     BOOL _closed, _owns;
+    BOOL _readPending;
+    dispatch_source_t _readSource;
+    MineFileWatch _readability, _writeability;
 }
 + (instancetype)mineOpen:(NSString *)path mode:(int)flags error:(NSError **)error {
     const char *p = path.fileSystemRepresentation;
@@ -117,6 +144,154 @@ static void fileException(int status) {
 - (NSData *)readDataToEndOfFile {
     return [self mineRead:NSUIntegerMax once:NO];
 }
+- (void)mineCancelReadSource {
+    if (_readSource) {
+        dispatch_source_cancel(_readSource);
+        dispatch_release(_readSource);
+        _readSource = NULL;
+    }
+}
+- (MineFileReadinessHandler)readabilityHandler {
+    @synchronized(self) { return [[_readability.handler copy] autorelease]; }
+}
+- (MineFileReadinessHandler)writeabilityHandler {
+    @synchronized(self) { return [[_writeability.handler copy] autorelease]; }
+}
+- (void)setReadabilityHandler:(MineFileReadinessHandler)handler {
+    [self mineSetReadinessHandler:handler writing:NO];
+}
+- (void)setWriteabilityHandler:(MineFileReadinessHandler)handler {
+    [self mineSetReadinessHandler:handler writing:YES];
+}
+- (void)mineSetReadinessHandler:(MineFileReadinessHandler)handler writing:(BOOL)writing {
+    @synchronized(self) {
+        MineFileWatch *watch = writing ? &_writeability : &_readability;
+        if (!handler) {
+            cancelWatch(watch);
+            return;
+        }
+
+        int fd = self.fileDescriptor;
+        struct stat info;
+        if (fstat(fd, &info)) fileException(errno);
+        int watched = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (watched < 0) fileException(errno);
+        // Linux descriptor readiness cannot register regular files. Use a
+        // paced source for them, checking the unread range before a callback.
+        BOOL regular = S_ISREG(info.st_mode);
+        dispatch_source_type_t type = regular ? DISPATCH_SOURCE_TYPE_TIMER :
+            writing ? DISPATCH_SOURCE_TYPE_WRITE : DISPATCH_SOURCE_TYPE_READ;
+        dispatch_source_t source = dispatch_source_create(type, regular ? 0 : (uintptr_t)watched,
+            0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+        if (!source) {
+            close(watched);
+            fileException(ENOMEM);
+        }
+
+        cancelWatch(watch);
+        watch->source = source;
+        watch->handler = [handler copy];
+        uint64_t generation = watch->generation;
+        __weak NSFileHandle *owner = self;
+        dispatch_source_set_cancel_handler(source, ^{ close(watched); });
+        dispatch_source_set_event_handler(source, ^{
+            @autoreleasepool {
+                NSFileHandle *handle = [[owner retain] autorelease];
+                if (!handle) return;
+                if (regular && !writing) {
+                    struct stat current;
+                    off_t offset = lseek(watched, 0, SEEK_CUR);
+                    if (offset < 0 || fstat(watched, &current) || offset >= current.st_size)
+                        return;
+                }
+                MineFileReadinessHandler callback;
+                @synchronized(handle) {
+                    MineFileWatch *active = writing ? &handle->_writeability : &handle->_readability;
+                    if (handle->_closed || active->generation != generation) return;
+                    callback = [[active->handler copy] autorelease];
+                }
+                if (callback) callback(handle);
+            }
+        });
+        if (regular)
+            dispatch_source_set_timer(source, DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC, NSEC_PER_MSEC);
+        dispatch_resume(source);
+    }
+}
+- (void)mineScheduleRead:(MineFileReadOperation)operation modes:(NSArray *)requestedModes {
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    NSArray *modes = requestedModes.count ? [[requestedModes copy] autorelease] : @[NSDefaultRunLoopMode];
+    dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+    BOOL toEnd = operation == MineReadToEnd, waitOnly = operation == MineWaitForData;
+    NSNotificationName name = waitOnly ? NSFileHandleDataAvailableNotification :
+        toEnd ? NSFileHandleReadToEndOfFileCompletionNotification : NSFileHandleReadCompletionNotification;
+    @synchronized(self) {
+        if (_readPending) fileException(EBUSY);
+        struct stat st;
+        int fd = self.fileDescriptor;
+        if (fstat(fd,&st)) fileException(errno);
+        int copy = fcntl(fd,F_DUPFD_CLOEXEC,0);
+        if (copy < 0) fileException(errno);
+        NSFileHandle *reader = [[[NSFileHandle alloc] initWithFileDescriptor:copy closeOnDealloc:YES] autorelease];
+        BOOL regular = S_ISREG(st.st_mode);
+        NSMutableData *collected = toEnd && !regular ? [NSMutableData data] : nil;
+        __weak NSFileHandle *owner = self;
+        void (^readReady)(void) = ^{
+            @autoreleasepool {
+                NSFileHandle *handle = [[owner retain] autorelease];
+                if (!handle) return;
+                NSError *error = nil;
+                NSData *data = nil;
+                while (!waitOnly) {
+                    data = [reader readDataUpToLength:regular && toEnd ? NSUIntegerMax : 16384 error:&error];
+                    if (!collected || !data.length) break;
+                    [collected appendData:data];
+                    // Data and EOF can arrive in the same dispatch event. Consume
+                    // everything currently readable before waiting for another edge.
+                    struct pollfd descriptor = {copy, POLLIN, 0};
+                    int ready;
+                    do ready = poll(&descriptor, 1, 0); while (ready < 0 && errno == EINTR);
+                    if (!ready) return;
+                    if (ready < 0) {
+                        mineFileError(&error, nil, errno, NO);
+                        break;
+                    }
+                }
+                NSError *cause = error.userInfo[NSUnderlyingErrorKey] ?: error;
+                if (cause.code == EAGAIN && !regular) return;
+                NSDictionary *info = nil;
+                if (error) info = @{@"NSFileHandleError": @(cause.code)};
+                else if (!waitOnly)
+                    info = @{NSFileHandleNotificationDataItem: collected ? [[collected copy] autorelease] : data};
+                @synchronized(handle) {
+                    if (handle->_closed) return;
+                    [handle mineCancelReadSource];
+                }
+                [loop performInModes:modes block:^{
+                    @synchronized(handle) {
+                        handle->_readPending = NO;
+                        if (handle->_closed) return;
+                    }
+                    [[NSNotificationCenter defaultCenter] postNotificationName:name object:handle userInfo:info];
+                }];
+            }
+        };
+        if (!regular) {
+            _readSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,(uintptr_t)copy,0,queue);
+            if (!_readSource) fileException(ENOMEM);
+            dispatch_source_set_event_handler(_readSource,readReady);
+        }
+        _readPending = YES;
+        if (regular) dispatch_async(queue,readReady);
+        else dispatch_resume(_readSource);
+    }
+}
+- (void)readInBackgroundAndNotify { [self readInBackgroundAndNotifyForModes:nil]; }
+- (void)readInBackgroundAndNotifyForModes:(NSArray *)modes { [self mineScheduleRead:MineReadOnce modes:modes]; }
+- (void)readToEndOfFileInBackgroundAndNotify { [self readToEndOfFileInBackgroundAndNotifyForModes:nil]; }
+- (void)readToEndOfFileInBackgroundAndNotifyForModes:(NSArray *)modes { [self mineScheduleRead:MineReadToEnd modes:modes]; }
+- (void)waitForDataInBackgroundAndNotify { [self waitForDataInBackgroundAndNotifyForModes:nil]; }
+- (void)waitForDataInBackgroundAndNotifyForModes:(NSArray *)modes { [self mineScheduleRead:MineWaitForData modes:modes]; }
 - (NSData *)availableData {
     struct stat st;
     if (fstat(self.fileDescriptor, &st))
@@ -203,13 +378,24 @@ static void writeFileBytes(int fd,const void *bytes,NSUInteger left) {
         fileException(errno);
 }
 - (void)closeFile {
-    if (!_closed) {
-        _closed = YES;
-        if (close(_descriptor))
-            fileException(errno);
+    @synchronized(self) {
+        [self mineCancelReadSource];
+        cancelWatch(&_readability);
+        cancelWatch(&_writeability);
+        if (!_closed) {
+            _closed = YES;
+            if (close(_descriptor)) fileException(errno);
+        }
     }
 }
+- (BOOL)closeAndReturnError:(NSError **)error {
+    @try { [self closeFile]; return YES; }
+    @catch (NSException *exception) { fileHandleError(exception, error); return NO; }
+}
 - (void)dealloc {
+    [self mineCancelReadSource];
+    cancelWatch(&_readability);
+    cancelWatch(&_writeability);
     if (_owns && !_closed)
         close(_descriptor);
     [super dealloc];

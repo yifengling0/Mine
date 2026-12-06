@@ -23,7 +23,10 @@
 - (void)miniaturize:(id)sender { ++_minimizes; }
 - (void)zoom:(id)sender { ++_zooms; }
 - (void)toggleFullScreen:(id)sender { ++_fullscreens; }
-- (void)performWindowDragWithEvent:(NSEvent *)event { CHECK(event.windowNumber==self.windowNumber);++_drags; }
+- (void)performWindowDragWithEvent:(NSEvent *)event {
+    CHECK(event.windowNumber==self.windowNumber && event.type==NSEventTypeLeftMouseDown);
+    ++_drags;
+}
 @end
 @interface ClickView : NSView
 @property NSUInteger clicks;
@@ -31,9 +34,14 @@
 @implementation ClickView
 - (void)mouseDown:(NSEvent *)event { ++_clicks; }
 @end
+static void mouse(NSWindow *window,NSEventType type,NSPoint point,NSInteger clicks) {
+    [window sendEvent:[NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:1
+        windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:clicks
+        pressure:type==NSEventTypeLeftMouseUp ? 0 : 1]];
+}
 static void click(NSWindow *window,NSPoint point,NSInteger clicks) {
-    for(NSUInteger i=0;i<2;i++)[window sendEvent:[NSEvent mouseEventWithType:i ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown
-        location:point modifierFlags:0 timestamp:1+i windowNumber:window.windowNumber context:nil eventNumber:1+i clickCount:clicks pressure:i ? 0 : 1]];
+    mouse(window,NSEventTypeLeftMouseDown,point,clicks);
+    mouse(window,NSEventTypeLeftMouseUp,point,clicks);
 }
 static uint32_t *paint(NSView *view,NSUInteger scale) {
     NSUInteger width=NSWidth(view.window.frame)*scale,height=NSHeight(view.window.frame)*scale;
@@ -58,6 +66,9 @@ int main(void) { @autoreleasepool {
     window.title=@"VLC media player";
     NSButton *close=[window standardWindowButton:NSWindowCloseButton],*mini=[window standardWindowButton:NSWindowMiniaturizeButton],*zoom=[window standardWindowButton:NSWindowZoomButton];
     CHECK(close && mini && zoom && close.superview==mini.superview && mini.superview==zoom.superview);
+    CHECK(NSEqualSizes(close.cell.cellSize,NSMakeSize(14,16)) &&
+          NSEqualSizes(close.intrinsicContentSize,close.cell.cellSize) &&
+          NSEqualRects([close alignmentRectForFrame:close.frame],close.frame));
     CHECK([window standardWindowButton:NSWindowFullScreenButton]==zoom && ![window standardWindowButton:NSWindowToolbarButton]);
     NSView *bar=close.superview;CHECK(NSEqualRects(bar.frame,NSMakeRect(0,100,320,28)));
     for(NSUInteger scale=1;scale<=2;scale++) {
@@ -79,7 +90,14 @@ int main(void) { @autoreleasepool {
     click(window,NSMakePoint(19,114),1);click(window,NSMakePoint(41,114),1);click(window,NSMakePoint(63,114),1);
     CHECK(window.closes==1 && window.minimizes==1 && window.fullscreens==1);
     click(window,NSMakePoint(200,114),1);click(window,NSMakePoint(200,114),2);
-    CHECK(window.drags==1 && window.zooms==1);
+    CHECK(window.drags==0 && window.zooms==1);
+    mouse(window,NSEventTypeLeftMouseDown,NSMakePoint(200,114),1);
+    mouse(window,NSEventTypeLeftMouseDragged,NSMakePoint(202,114),1);
+    CHECK(window.drags==0);
+    mouse(window,NSEventTypeLeftMouseDragged,NSMakePoint(203,114),1);
+    mouse(window,NSEventTypeLeftMouseDragged,NSMakePoint(206,114),1);
+    mouse(window,NSEventTypeLeftMouseUp,NSMakePoint(206,114),1);
+    CHECK(window.drags==1);
     click(window,NSMakePoint(19,14),1);CHECK(content.clicks==1);
     window.collectionBehavior=NSWindowCollectionBehaviorFullScreenNone;[zoom performClick:nil];CHECK(window.zooms==2);
     [window setContentSize:NSMakeSize(400,120)];CHECK(NSEqualSizes(window.frame.size,NSMakeSize(400,148)));
@@ -104,7 +122,10 @@ int main(void) { @autoreleasepool {
     }
     window.toolbar=nil;CHECK(NSEqualSizes(window.frame.size,NSMakeSize(400,120)) && NSHeight(window.contentLayoutRect)==92);
     struct mine_window_event event={.window=window.windowNumber,.kind=MINE_WIN_RESIZE,.width=400,.height=148,.flags=MINE_WINDOW_FLAG_FULLSCREEN};
-    [window mineReceiveHostEvent:&event];CHECK(bar.hidden && ![window standardWindowButton:NSWindowCloseButton]);
+    [window mineReceiveHostEvent:&event];
+    CHECK(bar.hidden && [window standardWindowButton:NSWindowCloseButton] == close);
+    CHECK([window standardWindowButton:NSWindowMiniaturizeButton] == mini);
+    CHECK([window standardWindowButton:NSWindowZoomButton] == zoom);
     CHECK(NSHeight(window.contentLayoutRect)==148);
     event.flags=0;[window mineReceiveHostEvent:&event];CHECK(!bar.hidden && NSHeight(window.contentLayoutRect)==120);
     window.styleMask=NSWindowStyleMaskBorderless;CHECK(bar.hidden && ![window standardWindowButton:NSWindowCloseButton]);

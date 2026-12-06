@@ -6,8 +6,30 @@
 #import <objc/objc-internal.h>
 #import <objc/runtime.h>
 #include <string.h>
+#include <unicode/ucnv.h>
+#include <unicode/ucnv_err.h>
 #include <unicode/ustring.h>
+#include <unicode/utf16.h>
 #include <unicode/utf8.h>
+#include <unicode/utrans.h>
+
+NSStringTransform const NSStringTransformLatinToKatakana = @"Latin-Katakana";
+NSStringTransform const NSStringTransformLatinToHiragana = @"Latin-Hiragana";
+NSStringTransform const NSStringTransformLatinToHangul = @"Latin-Hangul";
+NSStringTransform const NSStringTransformLatinToArabic = @"Latin-Arabic";
+NSStringTransform const NSStringTransformLatinToHebrew = @"Latin-Hebrew";
+NSStringTransform const NSStringTransformLatinToThai = @"Latin-Thai";
+NSStringTransform const NSStringTransformLatinToCyrillic = @"Latin-Cyrillic";
+NSStringTransform const NSStringTransformLatinToGreek = @"Latin-Greek";
+NSStringTransform const NSStringTransformToLatin = @"Any-Latin";
+NSStringTransform const NSStringTransformMandarinToLatin = @"Han-Latin";
+NSStringTransform const NSStringTransformHiraganaToKatakana = @"Hiragana-Katakana";
+NSStringTransform const NSStringTransformFullwidthToHalfwidth = @"Fullwidth-Halfwidth";
+NSStringTransform const NSStringTransformToXMLHex = @"[^[:ASCII:]-[:C:]]; Any-Hex/XML";
+NSStringTransform const NSStringTransformToUnicodeName = @"[^[:ASCII:]-[:C:]]; Any-Name";
+NSStringTransform const NSStringTransformStripCombiningMarks = @"NFD; [:Mn:] Remove; NFC";
+NSStringTransform const NSStringTransformStripDiacritics =
+    @"NFD; [[[:Mn:]&[:Diacritic:]]-[:Grapheme_Link:]-[:ccc=0:]-[:ccc=8:]-[\\u0338]] Remove; NFC";
 
 @interface NSString (MineInitialization)
 - (id)mineInitializeObject;
@@ -69,6 +91,147 @@ static BOOL isASCII(const unsigned char *bytes, NSUInteger length) {
             return NO;
     return YES;
 }
+
+#define MINE_STRING_ENCODINGS(ENTRY) \
+    ENTRY(1, NULL, @"Western (ASCII)") \
+    ENTRY(3, "EUC-JP", @"Japanese (EUC)") \
+    ENTRY(4, NULL, @"Unicode (UTF-8)") \
+    ENTRY(5, NULL, @"Western (ISO Latin 1)") \
+    ENTRY(8, "Shift_JIS", @"Japanese (Shift JIS)") \
+    ENTRY(9, "ISO-8859-2", @"Central European (ISO Latin 2)") \
+    ENTRY(10, NULL, @"Unicode (UTF-16)") \
+    ENTRY(11, "windows-1251", @"Cyrillic (Windows)") \
+    ENTRY(12, "windows-1252", @"Western (Windows Latin 1)") \
+    ENTRY(13, "windows-1253", @"Greek (Windows)") \
+    ENTRY(14, "windows-1254", @"Turkish (Windows Latin 5)") \
+    ENTRY(15, "windows-1250", @"Central European (Windows Latin 2)") \
+    ENTRY(21, "ISO-2022-JP", @"Japanese (ISO 2022-JP)") \
+    ENTRY(30, "macintosh", @"Western (Mac OS Roman)") \
+    ENTRY(0x80000632u, "GB18030", @"Chinese Simplified (GB 18030)") \
+    ENTRY(0x80000a03u, "Big5", @"Chinese Traditional (Big 5)") \
+    ENTRY(0x8c000100u, "UTF-32", @"Unicode (UTF-32)") \
+    ENTRY(0x90000100u, NULL, @"Unicode (UTF-16BE)") \
+    ENTRY(0x94000100u, NULL, @"Unicode (UTF-16LE)") \
+    ENTRY(0x98000100u, "UTF-32BE", @"Unicode (UTF-32BE)") \
+    ENTRY(0x9c000100u, "UTF-32LE", @"Unicode (UTF-32LE)")
+
+static const char *mineStringConverter(NSStringEncoding encoding) {
+    switch (encoding) {
+#define MINE_CONVERTER(value, converter, display) case value: return converter;
+        MINE_STRING_ENCODINGS(MINE_CONVERTER)
+#undef MINE_CONVERTER
+    default: return NULL;
+    }
+}
+
+static UConverter *mineOpenStringEncoder(const char *name, BOOL lossy) {
+    if (!name) return NULL;
+    UErrorCode status = U_ZERO_ERROR;
+    UConverter *converter = ucnv_open(name, &status);
+    if (!converter) return NULL;
+    if (lossy) {
+        const UChar replacement = '?';
+        ucnv_setSubstString(converter, &replacement, 1, &status);
+    } else {
+        ucnv_setFromUCallBack(converter, UCNV_FROM_U_CALLBACK_STOP, NULL, NULL, NULL, &status);
+    }
+    if (U_SUCCESS(status)) return converter;
+    ucnv_close(converter);
+    return NULL;
+}
+
+static int32_t mineEncodedStringLength(UConverter *converter, const unichar *units, int32_t count) {
+    UErrorCode status = U_ZERO_ERROR;
+    int32_t length = ucnv_fromUChars(converter, NULL, 0, units, count, &status);
+    return U_SUCCESS(status) || status == U_BUFFER_OVERFLOW_ERROR ? length : -1;
+}
+
+static char *mineEncodeString(const char *name, const unichar *units, NSUInteger count,
+                              BOOL lossy, NSUInteger *length) {
+    if (count > INT32_MAX) return NULL;
+    UConverter *converter = mineOpenStringEncoder(name, lossy);
+    if (!converter) return NULL;
+    char *bytes = NULL;
+    @try {
+        int32_t needed = mineEncodedStringLength(converter, units, (int32_t)count);
+        if (needed < 0) return NULL;
+        bytes = mineAlloc((NSUInteger)needed + 4, 1);
+        UErrorCode status = U_ZERO_ERROR;
+        int32_t used = ucnv_fromUChars(converter, bytes, needed, units, (int32_t)count, &status);
+        if (U_FAILURE(status)) {
+            free(bytes);
+            return NULL;
+        }
+        memset(bytes + used, 0, 4);
+        *length = (NSUInteger)used;
+        return bytes;
+    } @finally {
+        ucnv_close(converter);
+    }
+}
+
+static unichar *mineDecodeString(const char *name, const char *bytes, NSUInteger length, NSUInteger *count) {
+    if (!name || length > INT32_MAX) return NULL;
+    UErrorCode status = U_ZERO_ERROR;
+    UConverter *converter = ucnv_open(name, &status);
+    if (!converter) return NULL;
+    @try {
+        ucnv_setToUCallBack(converter, UCNV_TO_U_CALLBACK_STOP, NULL, NULL, NULL, &status);
+        int32_t needed = ucnv_toUChars(converter, NULL, 0, bytes ?: "", (int32_t)length, &status);
+        if (U_FAILURE(status) && status != U_BUFFER_OVERFLOW_ERROR) return NULL;
+        unichar *units = mineAlloc((NSUInteger)needed + 1, sizeof(*units));
+        status = U_ZERO_ERROR;
+        int32_t written = ucnv_toUChars(converter, units, needed, bytes ?: "", (int32_t)length, &status);
+        if (U_FAILURE(status)) {
+            free(units);
+            return NULL;
+        }
+        *count = (NSUInteger)written;
+        return units;
+    } @finally {
+        ucnv_close(converter);
+    }
+}
+
+static NSUInteger mineGetEncodedPrefix(const char *name, const unichar *units, NSUInteger count,
+                                       BOOL lossy, char *buffer, NSUInteger capacity, NSUInteger *used) {
+    if (count > INT32_MAX) return 0;
+    UConverter *converter = mineOpenStringEncoder(name, lossy);
+    if (!converter) return 0;
+    const NSUInteger limit = buffer ? MIN(capacity, (NSUInteger)INT32_MAX) : INT32_MAX;
+    int32_t length = mineEncodedStringLength(converter, units, (int32_t)count);
+    NSUInteger best = count;
+    if (length < 0 || (NSUInteger)length > limit) {
+        NSUInteger lower = 1, upper = count;
+        best = 0;
+        length = 0;
+        while (lower <= upper) {
+            const NSUInteger middle = lower + (upper - lower) / 2;
+            NSUInteger prefix = middle;
+            if (prefix < count && U16_IS_LEAD(units[prefix - 1]) && U16_IS_TRAIL(units[prefix]))
+                --prefix;
+            int32_t needed = mineEncodedStringLength(converter, units, (int32_t)prefix);
+            if (needed >= 0 && (NSUInteger)needed <= limit) {
+                best = prefix;
+                length = needed;
+                lower = middle + 1;
+            } else {
+                upper = middle - 1;
+            }
+        }
+    }
+    if (buffer && length) {
+        UErrorCode status = U_ZERO_ERROR;
+        ucnv_fromUChars(converter, buffer, length, units, (int32_t)best, &status);
+        if (U_FAILURE(status)) {
+            best = 0;
+            length = 0;
+        }
+    }
+    ucnv_close(converter);
+    if (used) *used = (NSUInteger)length;
+    return best;
+}
 static NSUInteger storedStringHash(const void *storage, NSUInteger count, BOOL oneByteUnits) {
     NSUInteger hash = count;
     if (oneByteUnits) {
@@ -94,6 +257,12 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
 }
 
 @implementation NSString
+- (NSString *)stringByApplyingTransform:(NSStringTransform)transform reverse:(BOOL)reverse {
+    NSMutableString *result = [[self mutableCopy] autorelease];
+    if (![result applyTransform:transform reverse:reverse range:NSMakeRange(0, self.length) updatedRange:NULL])
+        return nil;
+    return [[result copy] autorelease];
+}
 + (void)initialize {
     if (self == [NSString class] && _objc_taggedPointersEnabled())
         _objc_registerTaggedPointerClass(OBJC_TAG_NSString, [NSTaggedPointerString class]);
@@ -159,7 +328,18 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
     BOOL utf8=encoding==NSUTF8StringEncoding;
     BOOL ascii=encoding==NSASCIIStringEncoding, latin=encoding==NSISOLatin1StringEncoding;
     BOOL utf16=encoding==NSUTF16StringEncoding || encoding==NSUTF16LittleEndianStringEncoding || encoding==NSUTF16BigEndianStringEncoding;
-    if(!utf8 && !ascii && !latin && !utf16)return NO;
+    if (!utf8 && !ascii && !latin && !utf16) {
+        const char *name = mineStringConverter(encoding);
+        if (!name) return NO;
+        if (encoding == 0x8c000100u && !(options & NSStringEncodingConversionExternalRepresentation))
+            name = "UTF-32LE";
+        unichar *characters = snapshot(self, range);
+        NSUInteger converted = mineGetEncodedPrefix(name, characters, range.length,
+            options & NSStringEncodingConversionAllowLossy, buffer, capacity, used);
+        free(characters);
+        if (remaining) *remaining = NSMakeRange(range.location + converted, range.length - converted);
+        return range.length == 0 || converted != 0;
+    }
     uint8_t *out=buffer;
     NSUInteger limit=out?capacity:(NSUInteger)-1, bytes=0, units=0;
     if(options&NSStringEncodingConversionExternalRepresentation) {
@@ -229,6 +409,20 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
 + (NSStringEncoding)defaultCStringEncoding {
     return NSUTF8StringEncoding;
 }
++ (const NSStringEncoding *)availableStringEncodings {
+#define MINE_AVAILABLE_ENCODING(value, converter, display) value,
+    static const NSStringEncoding encodings[] = { MINE_STRING_ENCODINGS(MINE_AVAILABLE_ENCODING) 0 };
+#undef MINE_AVAILABLE_ENCODING
+    return encodings;
+}
++ (NSString *)localizedNameOfStringEncoding:(NSStringEncoding)encoding {
+    switch (encoding) {
+#define MINE_DISPLAY_ENCODING(value, converter, display) case value: return display;
+        MINE_STRING_ENCODINGS(MINE_DISPLAY_ENCODING)
+#undef MINE_DISPLAY_ENCODING
+    default: return [NSString stringWithFormat:@"Unknown encoding (%lu)", (unsigned long)encoding];
+    }
+}
 + (instancetype)stringWithCString:(const char *)s {
     return [self stringWithCString:s encoding:self.defaultCStringEncoding];
 }
@@ -262,6 +456,42 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
         if (owned)
             free(p);
     }
+}
+- (instancetype)initWithBytesNoCopy:(void *)p
+                             length:(NSUInteger)n
+                           encoding:(NSStringEncoding)e
+                        deallocator:(void (^)(void *, NSUInteger))deallocator {
+    @try {
+        return [self initWithBytes:p length:n encoding:e];
+    } @finally {
+        if (deallocator)
+            deallocator(p, n);
+    }
+}
+- (instancetype)initWithCharactersNoCopy:(unichar *)characters
+                                  length:(NSUInteger)length
+                            freeWhenDone:(BOOL)freeBuffer {
+    @try {
+        return [self initWithCharacters:characters length:length];
+    } @finally {
+        if (freeBuffer)
+            free(characters);
+    }
+}
+- (instancetype)initWithCharactersNoCopy:(unichar *)characters
+                                  length:(NSUInteger)length
+                             deallocator:(void (^)(unichar *, NSUInteger))deallocator {
+    @try {
+        return [self initWithCharacters:characters length:length];
+    } @finally {
+        if (deallocator)
+            deallocator(characters, length);
+    }
+}
+- (instancetype)initWithCStringNoCopy:(char *)bytes
+                               length:(NSUInteger)length
+                         freeWhenDone:(BOOL)freeBuffer {
+    return [self initWithBytesNoCopy:bytes length:length encoding:[[self class] defaultCStringEncoding] freeWhenDone:freeBuffer];
 }
 + (instancetype)stringWithCharacters:(const unichar *)s length:(NSUInteger)n {
     return [[[self alloc] initWithCharacters:s length:n] autorelease];
@@ -359,9 +589,45 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
         units = mineAlloc(count, sizeof(*units));
         for (NSUInteger i = 0; i < count; i++, bytes += 2)
             units[i] = little ? bytes[0] | (bytes[1] << 8) : (bytes[0] << 8) | bytes[1];
+    } else if (encoding == 0x8c000100u || encoding == 0x98000100u || encoding == 0x9c000100u) {
+        /* NSUTF32StringEncoding, NSUTF32BigEndianStringEncoding, NSUTF32LittleEndianStringEncoding */
+        if (n % 4) {
+            [self release];
+            return nil;
+        }
+        BOOL little = encoding != 0x98000100u;
+        if (encoding == 0x8c000100u && n >= 4) {
+            if (bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xfe && bytes[3] == 0xff) {
+                little = NO; bytes += 4; n -= 4;
+            } else if (bytes[0] == 0xff && bytes[1] == 0xfe && bytes[2] == 0x00 && bytes[3] == 0x00) {
+                little = YES; bytes += 4; n -= 4;
+            }
+        }
+        NSUInteger scalars = n / 4;
+        units = mineAlloc(scalars * 2, sizeof(*units));
+        count = 0;
+        for (NSUInteger i = 0; i < scalars; i++, bytes += 4) {
+            uint32_t cp = little
+                ? ((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24))
+                : (((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) | ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3]);
+            if (cp <= 0xFFFFu && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
+                units[count++] = (unichar)cp;
+            } else if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                cp -= 0x10000u;
+                units[count++] = (unichar)(0xD800u + (cp >> 10));
+                units[count++] = (unichar)(0xDC00u + (cp & 0x3FFu));
+            } else {
+                free(units);
+                [self release];
+                return nil;
+            }
+        }
     } else {
-        [self release];
-        return nil;
+        units = mineDecodeString(mineStringConverter(encoding), buf, n, &count);
+        if (!units) {
+            [self release];
+            return nil;
+        }
     }
     @try {
         return [self initWithCharacters:units length:count];
@@ -448,6 +714,34 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
 - (NSString *)substringToIndex:(NSUInteger)i {
     return [self substringWithRange:NSMakeRange(0, i)];
 }
+- (NSString *)stringByPaddingToLength:(NSUInteger)length withString:(NSString *)padding startingAtIndex:(NSUInteger)index {
+    NSUInteger prefix = self.length;
+    if (length <= prefix) return [self substringToIndex:length];
+    NSUInteger period = padding.length;
+    if (!period) mineRaise(NSInvalidArgumentException, @"Padding requires a nonempty string");
+    if (index >= period) mineRaise(NSRangeException, @"Padding index outside string");
+    unichar *units = mineAlloc(length, sizeof(*units));
+    @try {
+        [self getCharacters:units range:NSMakeRange(0, prefix)];
+        NSUInteger remaining = length - prefix;
+        NSUInteger tail = MIN(remaining, period - index);
+        [padding getCharacters:units + prefix range:NSMakeRange(index, tail)];
+        NSUInteger filled = tail;
+        if (filled < remaining && index) {
+            NSUInteger head = MIN(index, remaining - filled);
+            [padding getCharacters:units + prefix + filled range:NSMakeRange(0, head)];
+            filled += head;
+        }
+        while (filled < remaining) {
+            NSUInteger chunk = MIN(filled, remaining - filled);
+            memcpy(units + prefix + filled, units + prefix, chunk * sizeof(*units));
+            filled += chunk;
+        }
+        return [NSString stringWithCharacters:units length:length];
+    } @finally {
+        free(units);
+    }
+}
 - (NSString *)stringByAppendingString:(NSString *)other {
     if (!other)
         mineRaise(NSInvalidArgumentException, @"Missing string to append");
@@ -514,8 +808,9 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
             }
             *out = p;
             bytes[p + 1] = 0;
-        } else
-            return NULL;
+        } else {
+            return mineEncodeString(mineStringConverter(encoding), units, n, NO, out);
+        }
         bytes[*out] = 0;
         return bytes;
     } @finally {
@@ -540,8 +835,15 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
         return n;
     NSUInteger scale = e == NSUTF8StringEncoding ? 3 : 2;
     if (scale == 2 && e != NSUTF16StringEncoding && e != NSUTF16LittleEndianStringEncoding &&
-        e != NSUTF16BigEndianStringEncoding)
-        return 0;
+        e != NSUTF16BigEndianStringEncoding) {
+        const char *name = mineStringConverter(e);
+        UConverter *converter = mineOpenStringEncoder(name, NO);
+        if (!converter) return 0;
+        scale = (NSUInteger)ucnv_getMaxCharSize(converter);
+        ucnv_close(converter);
+        // Stateful encodings can emit a final shift sequence.
+        return n > (NSUIntegerMax - scale) / scale ? NSUIntegerMax : n * scale + scale;
+    }
     NSUInteger bom = e == NSUTF16StringEncoding ? 2 : 0;
     return n > (NSUIntegerMax - bom) / scale ? NSUIntegerMax : n * scale + bom;
 }
@@ -550,6 +852,7 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
         return self.length * sizeof(unichar);
     NSUInteger n = 0;
     free([self mineEncode:encoding count:&n]);
+    if (encoding == 0x8c000100u && n >= 4) n -= 4;
     return n;
 }
 - (BOOL)getCString:(char *)buffer maxLength:(NSUInteger)max encoding:(NSStringEncoding)encoding {
@@ -560,6 +863,7 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
          encoding == NSUTF16BigEndianStringEncoding)
             ? 2
             : 1;
+    if (encoding == 0x8c000100u || encoding == 0x98000100u || encoding == 0x9c000100u) end = 4;
     BOOL ok = buffer && bytes && max >= end && n <= max - end;
     if (ok)
         memcpy(buffer, bytes, n + end);
@@ -584,11 +888,24 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
 - (NSData *)dataUsingEncoding:(NSStringEncoding)encoding {
     return [self dataUsingEncoding:encoding allowLossyConversion:NO];
 }
+- (BOOL)canBeConvertedToEncoding:(NSStringEncoding)encoding {
+    return [self dataUsingEncoding:encoding allowLossyConversion:NO] != nil;
+}
 - (NSData *)dataUsingEncoding:(NSStringEncoding)encoding allowLossyConversion:(BOOL)lossy {
     NSUInteger length = 0;
     char *bytes = [self mineEncode:encoding count:&length];
     if (bytes)
         return [NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:YES];
+    const char *converter = lossy ? mineStringConverter(encoding) : NULL;
+    if (converter) {
+        unichar *characters = snapshot(self, NSMakeRange(0, self.length));
+        @try {
+            bytes = mineEncodeString(converter, characters, self.length, YES, &length);
+            return bytes ? [NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:YES] : nil;
+        } @finally {
+            free(characters);
+        }
+    }
     if (lossy && (encoding == NSASCIIStringEncoding || encoding == NSISOLatin1StringEncoding)) {
         /* Reuse the public conversion walk so a surrogate pair consumes one
          * replacement byte, exactly as getBytes: reports for the same input. */
@@ -866,6 +1183,49 @@ static NSString *taggedASCIIString(const unsigned char *bytes, NSUInteger length
 }
 - (void)setString:(NSString *)s {
     [self replaceCharactersInRange:NSMakeRange(0, self.length) withString:s];
+}
+- (BOOL)applyTransform:(NSStringTransform)transform reverse:(BOOL)reverse range:(NSRange)range
+          updatedRange:(NSRangePointer)updatedRange {
+    NSUInteger size = self.length;
+    if (![transform isKindOfClass:NSString.class] || !transform.length ||
+        transform.length > INT32_MAX || size >= INT32_MAX ||
+        range.location > size || range.length > size - range.location) return NO;
+
+    NSMutableData *identifier = [NSMutableData dataWithLength:transform.length * sizeof(UChar)];
+    [transform getCharacters:identifier.mutableBytes];
+    UErrorCode error = U_ZERO_ERROR;
+    UTransliterator *translator = utrans_openU(identifier.bytes, (int32_t)transform.length,
+        reverse ? UTRANS_REVERSE : UTRANS_FORWARD, NULL, 0, NULL, &error);
+    if (U_FAILURE(error) || !translator) {
+        if (translator) utrans_close(translator);
+        return NO;
+    }
+    @try {
+        int32_t capacity = size < 255 ? 256 : (int32_t)size + 1;
+        NSMutableData *storage = [NSMutableData data];
+        for (;;) {
+            storage.length = (NSUInteger)capacity * sizeof(UChar);
+            UChar *buffer = storage.mutableBytes;
+            [self getCharacters:buffer range:NSMakeRange(0, size)];
+            int32_t length = (int32_t)size;
+            int32_t limit = (int32_t)NSMaxRange(range);
+            error = U_ZERO_ERROR;
+            utrans_transUChars(translator, buffer, &length, capacity, (int32_t)range.location, &limit, &error);
+            if (length >= capacity && length < INT32_MAX) {
+                capacity = length + 1;
+                continue;
+            }
+            if (U_FAILURE(error) || limit < (int32_t)range.location || limit > length) return NO;
+            NSUInteger count = (NSUInteger)limit - range.location;
+            NSString *replacement = [NSString stringWithCharacters:buffer + range.location length:count];
+            if (!replacement) return NO;
+            [self replaceCharactersInRange:range withString:replacement];
+            if (updatedRange) *updatedRange = NSMakeRange(range.location, count);
+            return YES;
+        }
+    } @finally {
+        utrans_close(translator);
+    }
 }
 - (void)deleteCharactersInRange:(NSRange)r {
     [self replaceCharactersInRange:r withString:@""];

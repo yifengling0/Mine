@@ -16,6 +16,7 @@
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSBundle.h>
 #import <CoreServices/UTType.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <fcntl.h>
 #include <mine/file_abi.h>
 #include <mine/workspace_abi.h>
@@ -99,6 +100,23 @@ NSDictionary *bookmarkRecord(NSData *data) {
         ![record[@"url"] isKindOfClass:NSString.class]) return nil;
     return record;
 }
+
+enum class BookmarkAccess : uint8_t { none, readOnly, readWrite };
+
+BOOL hasLocalBookmarkAccess(NSURL *url, BookmarkAccess scope) {
+    const char *path = url.fileSystemRepresentation;
+    if (!path || scope == BookmarkAccess::none) return NO;
+    NSString *home = NSHomeDirectory().stringByResolvingSymlinksInPath;
+    NSString *resolved = url.path.stringByResolvingSymlinksInPath;
+    if (home.length <= 1 || (![resolved isEqual:home] &&
+        ![resolved hasPrefix:[home stringByAppendingString:@"/"]])) return NO;
+    struct stat file;
+    if (stat(path, &file) || (!S_ISREG(file.st_mode) && !S_ISDIR(file.st_mode))) return NO;
+    int mode = R_OK | (scope == BookmarkAccess::readWrite ? W_OK : 0);
+    if (S_ISDIR(file.st_mode)) mode |= X_OK;
+    // A guest bookmark remembers an accessible file. The host still checks each filesystem operation.
+    return access(path, mode) == 0;
+}
 struct VolumeIdentity {
     uint32_t device;
     int32_t filesystem[2];
@@ -171,6 +189,8 @@ URL_KEY(NSURLPreferredIOBlockSizeKey);
 URL_KEY(NSURLTotalFileAllocatedSizeKey);
 URL_KEY(NSURLTotalFileSizeKey);
 URL_KEY(NSURLTypeIdentifierKey);
+URL_KEY(NSURLContentTypeKey);
+URL_KEY(NSURLQuarantinePropertiesKey);
 URL_KEY(NSURLUbiquitousItemDownloadingErrorKey);
 URL_KEY(NSURLUbiquitousItemDownloadingStatusKey);
 URL_KEY(NSURLUbiquitousItemIsDownloadedKey);
@@ -312,6 +332,7 @@ static id volumePresentationValue(NSString *key, NSString *name, unsigned flags)
         return @((BOOL)!!(flags & MINE_VOLUME_EJECTABLE));
     return nil;
 }
+#include "NSURLQuarantine.inc"
 #include "NSURLAdditionalResources.inc"
 
 @implementation NSURLQueryItem
@@ -416,7 +437,7 @@ COMPONENT(user, User, userExtra)
         mineRaise(NSInvalidArgumentException, @"Negative URL port");
     _parts.port = p ? Part(utf8(p.stringValue)) : Part{};
 }
-- (NSArray *)queryItems {
+- (NSArray *)mineQueryItemsDecodingPercentEscapes:(BOOL)decode {
     if (!_parts.query)
         return nil;
     NSMutableArray *items = [NSMutableArray array];
@@ -427,16 +448,17 @@ COMPONENT(user, User, userExtra)
                 sep.location == NSNotFound ? pair : [pair substringToIndex:sep.location];
             NSString *value =
                 sep.location == NSNotFound ? nil : [pair substringFromIndex:sep.location + 1];
-            NSString *unescaped = name.stringByRemovingPercentEncoding;
-            if (!unescaped || (value && !value.stringByRemovingPercentEncoding))
+            NSString *decodedName = decode ? name.stringByRemovingPercentEncoding : name;
+            NSString *decodedValue = decode ? value.stringByRemovingPercentEncoding : value;
+            if (!decodedName || (value && !decodedValue))
                 return nil;
-            [items
-                addObject:[NSURLQueryItem queryItemWithName:unescaped
-                                                      value:value.stringByRemovingPercentEncoding]];
+            [items addObject:[NSURLQueryItem queryItemWithName:decodedName value:decodedValue]];
         }
     return [[items copy] autorelease];
 }
-- (void)setQueryItems:(NSArray *)items {
+- (NSArray *)queryItems { return [self mineQueryItemsDecodingPercentEscapes:YES]; }
+- (NSArray *)percentEncodedQueryItems { return [self mineQueryItemsDecodingPercentEscapes:NO]; }
+- (void)mineSetQueryItems:(NSArray *)items alreadyEncoded:(BOOL)encoded {
     if (!items) {
         _parts.query.reset();
         return;
@@ -444,15 +466,21 @@ COMPONENT(user, User, userExtra)
     std::string result;
     bool first = true;
     for (NSURLQueryItem *item in items) {
+        std::string name = utf8(item.name);
+        std::string value = utf8(item.value);
+        if (encoded && (!isEncoded(name, itemExtra) || !isEncoded(value, "!$'()*+,;=:@/?")))
+            mineRaise(NSInvalidArgumentException, @"Invalid percent-encoded query item");
         if (!first)
             result += '&';
         first = false;
-        result += encode(utf8(item.name), itemExtra);
+        result += encoded ? name : encode(name, itemExtra);
         if (item.value)
-            result += "=" + encode(utf8(item.value), itemExtra);
+            result += "=" + (encoded ? value : encode(value, itemExtra));
     }
     _parts.query = std::move(result);
 }
+- (void)setQueryItems:(NSArray *)items { [self mineSetQueryItems:items alreadyEncoded:NO]; }
+- (void)setPercentEncodedQueryItems:(NSArray *)items { [self mineSetQueryItems:items alreadyEncoded:YES]; }
 - (NSString *)string {
     return text(_parts.string());
 }
@@ -478,12 +506,23 @@ COMPONENT(user, User, userExtra)
     NSURL *_baseURL;
     NSString *_relativeString, *_absoluteString;
     NSMutableDictionary *_resourceValueCache;
+    BookmarkAccess _bookmarkAccess;
 }
 + (instancetype)URLWithString:(NSString *)s {
     return [[[self alloc] initWithString:s] autorelease];
 }
 + (instancetype)URLWithString:(NSString *)s relativeToURL:(NSURL *)b {
     return [[[self alloc] initWithString:s relativeToURL:b] autorelease];
+}
++ (instancetype)URLWithDataRepresentation:(NSData *)data relativeToURL:(NSURL *)base {
+    return [[[self alloc] initWithDataRepresentation:data relativeToURL:base] autorelease];
+}
+- (instancetype)initWithDataRepresentation:(NSData *)data relativeToURL:(NSURL *)base {
+    NSString *string = data ? [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] : nil;
+    return [self initWithString:string relativeToURL:base];
+}
+- (NSData *)dataRepresentation {
+    return [self.relativeString dataUsingEncoding:NSUTF8StringEncoding];
 }
 - (instancetype)initWithString:(NSString *)s {
     return [self initWithString:s relativeToURL:nil];
@@ -771,11 +810,15 @@ COMPONENT(user, User, userExtra)
                               relativeToURL:relativeURL.filePathURL ?: relativeURL error:error];
     }
     if (error) *error = nil;
-    constexpr NSUInteger ordinary = NSURLBookmarkCreationMinimalBookmark |
-                                     NSURLBookmarkCreationSuitableForBookmarkFile;
+    constexpr NSUInteger supported = NSURLBookmarkCreationMinimalBookmark |
+                                      NSURLBookmarkCreationSuitableForBookmarkFile |
+                                      NSURLBookmarkCreationWithSecurityScope |
+                                      NSURLBookmarkCreationSecurityScopeAllowOnlyReadAccess;
     BOOL suitableForFile = (options & NSURLBookmarkCreationSuitableForBookmarkFile) != 0;
-    if (!self.absoluteString.length || (options & ~ordinary)) {
-        mineFileError(error, self.path, options & ~ordinary ? ENOTSUP : EINVAL, NO);
+    BOOL scoped = (options & NSURLBookmarkCreationWithSecurityScope) != 0;
+    BOOL readOnly = (options & NSURLBookmarkCreationSecurityScopeAllowOnlyReadAccess) != 0;
+    if (!self.absoluteString.length || (options & ~supported) || (readOnly && !scoped)) {
+        mineFileError(error, self.path, options & ~supported ? ENOTSUP : EINVAL, NO);
         return nil;
     }
     if (suitableForFile && !self.filePathURL.fileSystemRepresentation) {
@@ -784,6 +827,14 @@ COMPONENT(user, User, userExtra)
     }
     NSMutableDictionary *record = [NSMutableDictionary dictionaryWithDictionary:
         @{@"MineURLBookmark": @1, @"url": self.absoluteString}];
+    if (scoped) {
+        const auto scope = readOnly ? BookmarkAccess::readOnly : BookmarkAccess::readWrite;
+        if (!hasLocalBookmarkAccess(self, scope)) {
+            mineFileError(error, self.path, EACCES, NO);
+            return nil;
+        }
+        record[@"access"] = @(static_cast<unsigned>(scope));
+    }
     if (suitableForFile) record[@"file"] = @YES;
     if (self.isFileURL) {
         struct stat file;
@@ -823,15 +874,64 @@ COMPONENT(user, User, userExtra)
     return [record[@"file"] isEqual:@YES] &&
            [NSURL URLWithString:record[@"url"]].filePathURL.fileSystemRepresentation != NULL;
 }
-- (BOOL)startAccessingSecurityScopedResource { return NO; }
++ (NSData *)bookmarkDataWithContentsOfURL:(NSURL *)url error:(NSError **)error {
+    if (error) *error = nil;
+    const char *path = url.filePathURL.fileSystemRepresentation;
+    if (path) {
+        NSData *stored = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:error];
+        if (!stored || [self mineIsFileBookmarkData:stored])
+            return stored;
+        if (stored.length && ((const char *)stored.bytes)[0] == '/' && mine_file_is_alias(path) > 0) {
+            NSString *target = [[[NSString alloc] initWithData:stored encoding:NSUTF8StringEncoding] autorelease];
+            if (target.fileSystemRepresentation)
+                return stored;
+        }
+    }
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:path ? EFTYPE : EINVAL
+                                        userInfo:url ? @{NSURLErrorKey: url} : nil];
+    return nil;
+}
++ (instancetype)URLByResolvingAliasFileAtURL:(NSURL *)url options:(NSURLBookmarkResolutionOptions)options
+                                       error:(NSError **)error {
+    if (error) *error = nil;
+    constexpr NSUInteger supported = NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutMounting;
+    if (options & ~supported) {
+        mineFileError(error, url.path, ENOTSUP, NO);
+        return nil;
+    }
+    NSMutableSet *visited = [NSMutableSet set];
+    while (url) {
+        if (![url checkResourceIsReachableAndReturnError:error]) return nil;
+        id alias = nil;
+        if (![url getResourceValue:&alias forKey:NSURLIsAliasFileKey error:error]) return nil;
+        if (![alias boolValue]) return url;
+        NSString *path = url.filePathURL.URLByResolvingSymlinksInPath.path ?: url.path;
+        if ([visited containsObject:path]) {
+            mineFileError(error, path, ELOOP, NO);
+            return nil;
+        }
+        [visited addObject:path];
+        NSData *bookmark = [self bookmarkDataWithContentsOfURL:url error:error];
+        if (!bookmark) return nil;
+        url = [self URLByResolvingBookmarkData:bookmark options:options relativeToURL:url
+                           bookmarkDataIsStale:nullptr error:error];
+        if (!url) return nil;
+    }
+    mineFileError(error, nil, EINVAL, NO);
+    return nil;
+}
+- (BOOL)startAccessingSecurityScopedResource {
+    return hasLocalBookmarkAccess(self, _bookmarkAccess);
+}
 - (void)stopAccessingSecurityScopedResource {}
 - (instancetype)initByResolvingBookmarkData:(NSData *)bookmark options:(NSURLBookmarkResolutionOptions)options
                               relativeToURL:(NSURL *)relativeURL bookmarkDataIsStale:(BOOL *)stale
                                       error:(NSError **)error {
     if (error) *error = nil;
     if (stale) *stale = NO;
-    constexpr NSUInteger ordinary = NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutMounting;
-    if (options & ~ordinary) {
+    constexpr NSUInteger supported = NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutMounting |
+                                     NSURLBookmarkResolutionWithSecurityScope;
+    if (options & ~supported) {
         mineFileError(error, nil, ENOTSUP, NO);
         [self release];
         return nil;
@@ -849,6 +949,12 @@ COMPONENT(user, User, userExtra)
         mineFileError(error, nil, EINVAL, NO);
         [self release];
         return nil;
+    }
+    BookmarkAccess scope = BookmarkAccess::none;
+    if (options & NSURLBookmarkResolutionWithSecurityScope) {
+        id storedAccess = record[@"access"];
+        if ([storedAccess isEqual:@(static_cast<unsigned>(BookmarkAccess::readOnly))]) scope = BookmarkAccess::readOnly;
+        if ([storedAccess isEqual:@(static_cast<unsigned>(BookmarkAccess::readWrite))]) scope = BookmarkAccess::readWrite;
     }
     if (target.isFileURL) {
         NSString *relative = record[@"relative"];
@@ -876,8 +982,17 @@ COMPONENT(user, User, userExtra)
         if (stale && [device isKindOfClass:NSNumber.class] && [inode isKindOfClass:NSNumber.class])
             *stale = device.unsignedLongLongValue != uint64_t(file.st_dev) ||
                      inode.unsignedLongLongValue != uint64_t(file.st_ino);
+        if (scope != BookmarkAccess::none && (![device isKindOfClass:NSNumber.class] ||
+            ![inode isKindOfClass:NSNumber.class] || device.unsignedLongLongValue != uint64_t(file.st_dev) ||
+            inode.unsignedLongLongValue != uint64_t(file.st_ino))) scope = BookmarkAccess::none;
     }
-    return [self initWithString:target.absoluteString];
+    if ((options & NSURLBookmarkResolutionWithSecurityScope) && !hasLocalBookmarkAccess(target, scope)) {
+        mineFileError(error, target.path, EACCES, NO);
+        [self release];
+        return nil;
+    }
+    if ((self = [self initWithString:target.absoluteString])) _bookmarkAccess = scope;
+    return self;
 }
 + (instancetype)URLByResolvingBookmarkData:(NSData *)bookmark options:(NSURLBookmarkResolutionOptions)options
                              relativeToURL:(NSURL *)relativeURL bookmarkDataIsStale:(BOOL *)stale
@@ -1019,6 +1134,11 @@ COMPONENT(user, User, userExtra)
                 val=tagNames(data,self,error);if(!val)return nil;
             }
         }
+        else if ([key isEqual:NSURLQuarantinePropertiesKey]) {
+            NSDictionary *metadata = nil;
+            if (!quarantineProperties(self, &metadata, error)) return nil;
+            val = metadata;
+        }
         else if ([key isEqual:NSURLIsDirectoryKey])
             val = @((BOOL)S_ISDIR(st.st_mode));
         else if ([key isEqual:NSURLIsRegularFileKey])
@@ -1092,6 +1212,11 @@ COMPONENT(user, User, userExtra)
 - (BOOL)setResourceValue:(id)value forKey:(NSURLResourceKey)key error:(NSError **)error {
     const char *path=self.fileSystemRepresentation;struct stat st;
     if(!path||lstat(path,&st)){mineFileError(error,self.path,path?errno:EINVAL,YES);return NO;}
+    if ([key isEqual:NSURLQuarantinePropertiesKey]) {
+        if (!setQuarantineProperties(self, value, error)) return NO;
+        [self removeCachedResourceValueForKey:key];
+        return YES;
+    }
     if([key isEqual:NSURLFileSecurityKey]){
         if(![value isKindOfClass:NSFileSecurity.class]){mineFileError(error,self.path,EINVAL,YES);return NO;}
         if(![(NSFileSecurity *)value mineApplyAtPath:path]){mineFileError(error,self.path,errno,YES);return NO;}
@@ -1099,8 +1224,24 @@ COMPONENT(user, User, userExtra)
             NSURLIsExecutableKey,NSURLAttributeModificationDateKey])[self removeCachedResourceValueForKey:affected];
         return YES;
     }
+    NSString *fileAttribute = nil;
+    Class valueClass = NSDate.class;
+    if ([key isEqual:NSURLCreationDateKey]) fileAttribute = NSFileCreationDate;
+    else if ([key isEqual:NSURLContentModificationDateKey]) fileAttribute = NSFileModificationDate;
+    else if ([key isEqual:NSURLIsUserImmutableKey]) {
+        fileAttribute = NSFileImmutable;
+        valueClass = NSNumber.class;
+    }
+    if (fileAttribute) {
+        if (![value isKindOfClass:valueClass]) { mineFileError(error,self.path,EINVAL,YES); return NO; }
+        if (![NSFileManager.defaultManager setAttributes:@{fileAttribute: value} ofItemAtPath:self.path error:error])
+            return NO;
+        [self removeCachedResourceValueForKey:key];
+        [self removeCachedResourceValueForKey:NSURLAttributeModificationDateKey];
+        return YES;
+    }
     const char *attribute=nullptr;NSData *data=nil;BOOL remove=NO;
-    if([key isEqual:NSURLHasHiddenExtensionKey]) {
+    if([key isEqual:NSURLHasHiddenExtensionKey] || [key isEqual:NSURLIsHiddenKey]) {
         if(value&&![value isKindOfClass:NSNumber.class]){mineFileError(error,self.path,EINVAL,YES);return NO;}
         NSData *existing=nil;MetadataState state=finderInfo(self,&existing,error);
         if(state==MetadataState::failed)return NO;
@@ -1110,7 +1251,8 @@ COMPONENT(user, User, userExtra)
         NSMutableData *updated=existing?[[existing mutableCopy] autorelease]:[NSMutableData dataWithLength:32];
         uint8_t *bytes=(uint8_t *)updated.mutableBytes;
         uint16_t flags=finderFlags(updated);
-        flags=hidden?(flags|0x0010):(flags&~0x0010);
+        uint16_t mask = [key isEqual:NSURLIsHiddenKey] ? 0x4000 : 0x0010;
+        flags = hidden ? flags | mask : flags & ~mask;
         bytes[8]=(uint8_t)(flags>>8);bytes[9]=(uint8_t)flags;
         attribute="com.apple.FinderInfo";data=updated;
     } else if([key isEqual:NSURLTagNamesKey]) {

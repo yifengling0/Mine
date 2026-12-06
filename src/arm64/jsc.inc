@@ -78,15 +78,66 @@
         s.x[0] = string && bytes && equal(string->native, bytes);
     });
 }},
+{"_mine_host_jsc_JSClassCreate", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] {
+        static const auto create = jscFunction<void *(*)(const JscClassDefinition *)>("JSClassCreate");
+        JscClassDefinition definition{};
+        const uint64_t address = s.x[0];
+        s.x[0] = 0;
+        if (!address) return;
+        cpu.read(address, &definition, sizeof(definition));
+        const auto *parent = definition.parent ? jscClass(cpu, reinterpret_cast<uint64_t>(definition.parent)) : nullptr;
+        // Native tables can call back after the originating guest has returned.
+        // The supported enumeration callback is synchronous and scoped below.
+        if (definition.version || (definition.attributes & ~2u) || (definition.parent && !parent) ||
+            definition.staticValues || definition.staticFunctions || definition.initialize || definition.finalize ||
+            definition.hasProperty || definition.getProperty || definition.setProperty || definition.deleteProperty ||
+            definition.callAsFunction || definition.callAsConstructor || definition.hasInstance ||
+            definition.convertToType || (definition.getPropertyNames && parent && parent->getNames)) return;
+        std::unique_ptr<JscClass, decltype(&closeJscClass)> value(new JscClass, closeJscClass);
+        value->getNames = definition.getPropertyNames ? reinterpret_cast<uint64_t>(definition.getPropertyNames)
+                                                       : parent ? parent->getNames : 0;
+        definition.getPropertyNames = definition.getPropertyNames ? jscCollectNames : nullptr;
+        definition.name = optionalString(cpu, reinterpret_cast<uint64_t>(definition.name));
+        definition.parent = parent ? parent->native : nullptr;
+        value->native = create(&definition);
+        if (value->native) s.x[0] = cpu.storeAsset(value.release(), closeJscClass);
+    });
+}},
+{"_mine_host_jsc_JSClassRetain", [](Cpu &cpu, State &s) {
+    if (auto *definition = jscClass(cpu, s.x[0])) ++definition->references;
+    else s.x[0] = 0;
+}},
+{"_mine_host_jsc_JSClassRelease", [](Cpu &cpu, State &s) {
+    if (auto *definition = jscClass(cpu, s.x[0]); definition && !--definition->references)
+        cpu.closeAsset(s.x[0], closeJscClass);
+}},
+{"_mine_host_jsc_JSContextGroupCreate", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] { s.x[0] = jscGroupCreate(cpu, 1); });
+}},
+{"_mine_host_jsc_JSContextGroupRetain", [](Cpu &cpu, State &s) {
+    if (auto *group = jscGroup(cpu, s.x[0])) ++group->references;
+    else s.x[0] = 0;
+}},
+{"_mine_host_jsc_JSContextGroupRelease", [](Cpu &cpu, State &s) {
+    if (auto *group = jscGroup(cpu, s.x[0]); group && group->references &&
+        !--group->references && !group->contexts)
+        cpu.closeAsset(s.x[0], closeJscGroup);
+}},
+{"_mine_host_jsc_JSContextGetGroup", [](Cpu &cpu, State &s) {
+    const auto *context = jscContext(cpu, s.x[0]);
+    s.x[0] = context ? context->groupToken : 0;
+}},
 {"_mine_host_jsc_JSGlobalContextCreate", [](Cpu &cpu, State &s) {
     marshal(cpu, s, 0, [&] {
-        static const auto create = jscFunction<void *(*)(void *)>("JSGlobalContextCreate");
-        // A custom class contains callbacks and requires its own guest bridge.
-        if (s.x[0]) { s.x[0] = 0; return; }
-        std::unique_ptr<JscContext, decltype(&closeJscContext)> context(new JscContext, closeJscContext);
-        context->native = create(nullptr);
-        if (context->native)
-            s.x[0] = cpu.storeAsset(context.release(), closeJscContext);
+        const auto *definition = s.x[0] ? jscClass(cpu, s.x[0]) : nullptr;
+        s.x[0] = s.x[0] && !definition ? 0 : jscContextCreate(cpu, 0, definition);
+    });
+}},
+{"_mine_host_jsc_JSGlobalContextCreateInGroup", [](Cpu &cpu, State &s) {
+    marshal(cpu, s, 0, [&] {
+        const auto *definition = s.x[1] ? jscClass(cpu, s.x[1]) : nullptr;
+        s.x[0] = s.x[1] && !definition ? 0 : jscContextCreate(cpu, s.x[0], definition);
     });
 }},
 {"_mine_host_jsc_JSGlobalContextRetain", [](Cpu &cpu, State &s) {
@@ -94,8 +145,12 @@
     else s.x[0] = 0;
 }},
 {"_mine_host_jsc_JSGlobalContextRelease", [](Cpu &cpu, State &s) {
-    if (auto *context = jscContext(cpu, s.x[0]); context && !--context->references)
-        cpu.closeAsset(s.x[0], closeJscContext);
+    auto *context = jscContext(cpu, s.x[0]);
+    if (!context || --context->references) return;
+    const auto token = context->groupToken;
+    cpu.closeAsset(s.x[0], closeJscContext);
+    if (auto *group = jscGroup(cpu, token); group && !--group->contexts && !group->references)
+        cpu.closeAsset(token, closeJscGroup);
 }},
 {"_mine_host_jsc_JSContextGetGlobalObject", [](Cpu &cpu, State &s) {
     marshal(cpu, s, 0, [&] {
@@ -119,8 +174,10 @@
         const auto output = s.x[5];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         const auto *value = evaluate(context->native, script->native, receiver,
                                      source ? source->native : nullptr, int(s.x[4]), &exception);
+        callback.check();
         jscException(cpu, *context, output, exception);
         s.x[0] = context->remember(value, cpu.process_.nextHostHandle);
     });
@@ -164,7 +221,9 @@
         const auto output = s.x[2];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         const double result = number(context->native, value, &exception);
+        callback.check();
         jscException(cpu, *context, output, exception);
         s.v[0] = {std::bit_cast<uint64_t>(result), 0};
     });
@@ -179,7 +238,9 @@
         const auto output = s.x[2];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         s.x[0] = jscStringCreate(cpu, [&] { return string(context->native, value, &exception); });
+        callback.check();
         jscException(cpu, *context, output, exception);
     });
 }},
@@ -293,7 +354,9 @@ JSC_END
             const auto output = s.x[3]; \
             if (output) cpu.writable(output, sizeof(uint64_t)); \
             const void *exception = nullptr; \
+            JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle); \
             s.x[0] = call(context->native, left, right, &exception); \
+            callback.check(); \
             jscException(cpu, *context, output, exception); \
         }); \
     JSC_END
@@ -310,9 +373,11 @@ JSC_ENTRY(JSValueCreateJSONString)
         const auto output = s.x[3];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         s.x[0] = jscStringCreate(cpu, [&] {
             return call(context->native, value, unsigned(s.x[2]), &exception);
         });
+        callback.check();
         jscException(cpu, *context, output, exception);
     });
 JSC_END
@@ -330,15 +395,201 @@ JSC_ENTRY(JSValueToObject)
         jscException(cpu, *context, output, exception);
     });
 JSC_END
+JSC_ENTRY(JSValueIsObjectOfClass)
+    JSC_NATIVE(JSValueIsObjectOfClass, bool, void *, const void *, void *);
+    const auto *context = jscContext(cpu, s.x[0]);
+    const auto *value = context ? context->lookup(s.x[1]) : nullptr;
+    const auto *definition = jscClass(cpu, s.x[2]);
+    s.x[0] = value && definition && call(context->native, value, definition->native);
+JSC_END
+
+JSC_ENTRY(JSObjectMakeArrayBufferWithBytesNoCopy)
+    marshal(cpu, s, 0, [&] {
+        using Finalizer = void (*)(void *, void *);
+        JSC_NATIVE(JSObjectMakeArrayBufferWithBytesNoCopy, const void *, void *, void *, size_t,
+                   Finalizer, void *, const void **);
+        auto *context = jscContext(cpu, s.x[0]);
+        const auto address = s.x[1], size = s.x[2], callback = s.x[3], hint = s.x[4], output = s.x[5];
+        s.x[0] = 0;
+        if (!context) return;
+        if (output) cpu.writable(output, sizeof(uint64_t));
+        auto *bytes = size ? cpu.writable(address, size) : reinterpret_cast<void *>(address);
+        std::unique_ptr<JscFinalizerJob> finalizer;
+        if (callback) {
+            if (!cpu.process_.jscFinalizers) cpu.process_.jscFinalizers = std::make_shared<JscFinalizers>();
+            finalizer = std::make_unique<JscFinalizerJob>(
+                JscFinalizerJob{cpu.process_.jscFinalizers, callback, address, hint});
+        }
+        const void *exception = nullptr;
+        const void *value = call(context->native, bytes, size, callback ? jscFinalizeBytes : nullptr,
+                                 finalizer.release(), &exception);
+        s.x[0] = context->remember(value, cpu.process_.nextHostHandle);
+        jscException(cpu, *context, output, exception);
+    });
+JSC_END
+
+JSC_ENTRY(JSObjectGetArrayBufferByteLength)
+    marshal(cpu, s, 0, [&] {
+        JSC_NATIVE(JSObjectGetArrayBufferByteLength, size_t, void *, const void *, const void **);
+        auto *context = jscContext(cpu, s.x[0]);
+        const auto *value = context ? context->lookup(s.x[1]) : nullptr;
+        const auto output = s.x[2];
+        if (output) cpu.writable(output, sizeof(uint64_t));
+        const void *exception = nullptr;
+        s.x[0] = value ? call(context->native, value, &exception) : 0;
+        if (context) jscException(cpu, *context, output, exception);
+    });
+JSC_END
+
+JSC_ENTRY(JSObjectGetArrayBufferBytesPtr)
+    marshal(cpu, s, 0, [&] {
+        static const auto length = jscFunction<size_t (*)(void *, const void *, const void **)>(
+            "JSObjectGetArrayBufferByteLength");
+        JSC_NATIVE(JSObjectGetArrayBufferBytesPtr, void *, void *, const void *, const void **);
+        auto *context = jscContext(cpu, s.x[0]);
+        const auto *value = context ? context->lookup(s.x[1]) : nullptr;
+        const auto output = s.x[2];
+        if (output) cpu.writable(output, sizeof(uint64_t));
+        const void *exception = nullptr;
+        s.x[0] = 0;
+        if (!context) return;
+        const size_t size = value ? length(context->native, value, &exception) : 0;
+        void *bytes = value && !exception ? call(context->native, value, &exception) : nullptr;
+        jscException(cpu, *context, output, exception);
+        if (!bytes) return;
+        const auto address = reinterpret_cast<uint64_t>(bytes);
+        if (size) {
+            const auto &regions = cpu.process_.memory;
+            const auto upper = regions.upper_bound(address);
+            const bool alreadyMapped = upper != regions.begin() &&
+                std::prev(upper)->second.end > address;
+            if (alreadyMapped) {
+                cpu.writable(address, size);
+            } else {
+                cpu.addRegion(address, size, Read | Write);
+                cpu.process_.jscBorrowedBuffer = address;
+            }
+        }
+        s.x[0] = address;
+    });
+JSC_END
+
+JSC_ENTRY(JSObjectGetPrivate)
+    JSC_NATIVE(JSObjectGetPrivate, void *, const void *);
+    const void *object = nullptr;
+    for (const auto &[_, asset] : cpu.process_.assetSessions) {
+        if (asset.close != closeJscContext) continue;
+        if ((object = static_cast<JscContext *>(asset.owner.get())->lookup(s.x[0]))) break;
+    }
+    s.x[0] = object ? reinterpret_cast<uint64_t>(call(object)) : 0;
+JSC_END
+
+JSC_ENTRY(JSObjectSetPrivate)
+    JSC_NATIVE(JSObjectSetPrivate, bool, const void *, void *);
+    const void *object = nullptr;
+    for (const auto &[_, asset] : cpu.process_.assetSessions) {
+        if (asset.close != closeJscContext) continue;
+        if ((object = static_cast<JscContext *>(asset.owner.get())->lookup(s.x[0]))) break;
+    }
+    s.x[0] = object && call(object, reinterpret_cast<void *>(s.x[1]));
+JSC_END
+
+JSC_ENTRY(JSPropertyNameAccumulatorAddName)
+    JSC_NATIVE(JSPropertyNameAccumulatorAddName, void, void *, void *);
+    const auto *name = jscString(cpu, s.x[1]);
+    auto *frame = activeJscCallback;
+    if (name && frame && &frame->cpu == &cpu && frame->accumulator && frame->accumulatorToken == s.x[0])
+        call(frame->accumulator, name->native);
+JSC_END
+
+JSC_ENTRY(JSValueProtect)
+    marshal(cpu, s, 0, [&] {
+        JSC_NATIVE(JSValueProtect, void, void *, const void *);
+        auto *context = jscContext(cpu, s.x[0]);
+        const auto *value = context ? context->lookup(s.x[1]) : nullptr;
+        if (!value) return;
+        ++context->handles->pins[value];
+        call(context->native, value);
+    });
+JSC_END
+
+JSC_ENTRY(JSValueUnprotect)
+    JSC_NATIVE(JSValueUnprotect, void, void *, const void *);
+    auto *context = jscContext(cpu, s.x[0]);
+    const auto *value = context ? context->lookup(s.x[1]) : nullptr;
+    if (!value) return;
+    auto pin = context->handles->pins.find(value);
+    if (pin == context->handles->pins.end()) return;
+    call(context->native, value);
+    if (!--pin->second) context->handles->pins.erase(pin);
+JSC_END
+
+JSC_ENTRY(JSObjectCopyPropertyNames)
+    marshal(cpu, s, 0, [&] {
+        JSC_NATIVE(JSObjectCopyPropertyNames, void *, void *, const void *);
+        auto *context = jscContext(cpu, s.x[0]);
+        const auto *object = context ? context->lookup(s.x[1]) : nullptr;
+        const auto token = s.x[0];
+        s.x[0] = 0;
+        if (!object) return;
+        std::unique_ptr<JscNames, decltype(&closeJscNames)> names(new JscNames, closeJscNames);
+        JscCallbackFrame callback(cpu, *context, token, cpu.process_.nextHostHandle);
+        names->native = call(context->native, object);
+        callback.check();
+        if (names->native) s.x[0] = cpu.storeAsset(names.release(), closeJscNames);
+    });
+JSC_END
+
+JSC_ENTRY(JSPropertyNameArrayGetCount)
+    JSC_NATIVE(JSPropertyNameArrayGetCount, size_t, void *);
+    const auto *asset = cpu.findAsset(s.x[0], closeJscNames);
+    s.x[0] = asset ? call(static_cast<JscNames *>(asset->owner.get())->native) : 0;
+JSC_END
+
+JSC_ENTRY(JSPropertyNameArrayGetNameAtIndex)
+    marshal(cpu, s, 0, [&] {
+        JSC_NATIVE(JSPropertyNameArrayGetNameAtIndex, void *, void *, size_t);
+        static const auto count = jscFunction<size_t (*)(void *)>("JSPropertyNameArrayGetCount");
+        static const auto retain = jscFunction<void *(*)(void *)>("JSStringRetain");
+        const auto *asset = cpu.findAsset(s.x[0], closeJscNames);
+        auto *names = asset ? static_cast<JscNames *>(asset->owner.get()) : nullptr;
+        const size_t index = s.x[1];
+        if (!names || index >= count(names->native)) { s.x[0] = 0; return; }
+        auto slot = names->ownedTokens.find(index);
+        if (slot == names->ownedTokens.end()) {
+            auto *name = call(names->native, index);
+            const uint64_t token = name ? jscStringCreate(cpu, [&] { return retain(name); }) : 0;
+            try {
+                slot = names->ownedTokens.emplace(index, token).first;
+            } catch (...) {
+                cpu.closeAsset(token, closeJscString);
+                throw;
+            }
+        }
+        s.x[0] = slot->second;
+    });
+JSC_END
+
+JSC_ENTRY(JSPropertyNameArrayRelease)
+    if (const auto *array = cpu.findAsset(s.x[0], closeJscNames)) {
+        for (const auto &[_, token] : static_cast<JscNames *>(array->owner.get())->ownedTokens)
+            if (auto *name = jscString(cpu, token); name && !--name->references)
+                cpu.closeAsset(token, closeJscString);
+        cpu.closeAsset(s.x[0], closeJscNames);
+    }
+JSC_END
+
 JSC_ENTRY(JSObjectMake)
     marshal(cpu, s, 0, [&] {
         JSC_NATIVE(JSObjectMake, const void *, void *, void *, void *);
         auto *context = jscContext(cpu, s.x[0]);
-        // A plain JS object has no private-data slot. Custom classes must
-        // marshal their native callbacks before being accepted here.
-        s.x[0] = context && !s.x[1] ?
-            context->remember(call(context->native, nullptr, nullptr),
-                              cpu.process_.nextHostHandle) : 0;
+        const auto *definition = s.x[1] ? jscClass(cpu, s.x[1]) : nullptr;
+        if (!context || (s.x[1] && !definition)) { s.x[0] = 0; return; }
+        const auto *object = call(context->native, definition ? definition->native : nullptr,
+                                  definition ? reinterpret_cast<void *>(s.x[2]) : nullptr);
+        s.x[0] = context->remember(object, cpu.process_.nextHostHandle);
+        if (object && definition && definition->getNames)
+            context->handles->nameCallbacks.emplace(object, definition->getNames);
     });
 JSC_END
 #define JSC_MAKE_OBJECT(name) \
@@ -406,7 +657,9 @@ JSC_END
             const auto output = s.x[3]; \
             if (output) cpu.writable(output, sizeof(uint64_t)); \
             const void *exception = nullptr; \
+            JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle); \
             const auto value = call(context->native, object, key, &exception); \
+            callback.check(); \
             s.x[0] = jscPropertyResult(*context, value, cpu.process_.nextHostHandle); \
             jscException(cpu, *context, output, exception); \
         }); \
@@ -430,7 +683,9 @@ JSC_GET_PROPERTY(JSObjectHasPropertyForKey, const void *, JSC_VALUE_KEY, bool)
             const auto output = s.x[5]; \
             if (output) cpu.writable(output, sizeof(uint64_t)); \
             const void *exception = nullptr; \
+            JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle); \
             call(context->native, object, key, value, unsigned(s.x[4]), &exception); \
+            callback.check(); \
             jscException(cpu, *context, output, exception); \
         }); \
     JSC_END
@@ -448,7 +703,9 @@ JSC_ENTRY(JSObjectSetPropertyAtIndex)
         const auto output = s.x[4];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         call(context->native, object, unsigned(s.x[2]), value, &exception);
+        callback.check();
         jscException(cpu, *context, output, exception);
     });
 JSC_END
@@ -456,6 +713,18 @@ JSC_END
 #undef JSC_VALUE_KEY
 #undef JSC_INDEX_KEY
 
+JSC_ENTRY(JSObjectMakeFunctionWithCallback)
+    marshal(cpu, s, 0, [&] {
+        JSC_NATIVE(JSObjectMakeFunctionWithCallback, const void *, void *, void *, JscFunctionCallback);
+        auto *context = jscContext(cpu, s.x[0]);
+        const auto *name = jscString(cpu, s.x[1]);
+        const auto callback = s.x[2];
+        if (!context || (s.x[1] && !name) || !callback) { s.x[0] = 0; return; }
+        const auto *function = call(context->native, name ? name->native : nullptr, jscCallGuestFunction);
+        if (function) context->handles->functionCallbacks.emplace(function, callback);
+        s.x[0] = context->remember(function, cpu.process_.nextHostHandle);
+    });
+JSC_END
 JSC_ENTRY(JSObjectCallAsFunction)
     marshal(cpu, s, 0, [&] {
         JSC_NATIVE(JSObjectCallAsFunction, const void *, void *, const void *, const void *,
@@ -472,9 +741,11 @@ JSC_ENTRY(JSObjectCallAsFunction)
         const auto output = s.x[5];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         s.x[0] = context->remember(call(context->native, object, receiver,
                                        values.size(), values.data(), &exception),
                                    cpu.process_.nextHostHandle);
+        callback.check();
         jscException(cpu, *context, output, exception);
     });
 JSC_END
@@ -492,8 +763,10 @@ JSC_ENTRY(JSObjectCallAsConstructor)
         const auto output = s.x[4];
         if (output) cpu.writable(output, sizeof(uint64_t));
         const void *exception = nullptr;
+        JscCallbackFrame callback(cpu, *context, s.x[0], cpu.process_.nextHostHandle);
         s.x[0] = context->remember(call(context->native, object, values.size(), values.data(),
                                        &exception), cpu.process_.nextHostHandle);
+        callback.check();
         jscException(cpu, *context, output, exception);
     });
 JSC_END

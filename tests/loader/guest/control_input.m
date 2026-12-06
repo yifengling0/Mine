@@ -28,12 +28,14 @@
     _downs++;_lastPoint=[self convertPoint:event.locationInWindow fromView:nil];
 }
 @end
+static void pointerEvent(InputWindow *window, NSView *view, NSPoint local, NSEventType type) {
+    [window sendEvent:[NSEvent mouseEventWithType:type location:[view convertPoint:local toView:nil]
+        modifierFlags:0 timestamp:1 windowNumber:window.windowNumber context:nil eventNumber:1
+        clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1]];
+}
 static void click(InputWindow *window,NSView *view,NSPoint local) {
-    NSPoint point=[view convertPoint:local toView:nil];
-    [window sendEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point
-        modifierFlags:0 timestamp:1 windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
-    [window sendEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point
-        modifierFlags:0 timestamp:1 windowNumber:window.windowNumber context:nil eventNumber:2 clickCount:1 pressure:1]];
+    pointerEvent(window, view, local, NSEventTypeLeftMouseDown);
+    pointerEvent(window, view, local, NSEventTypeLeftMouseUp);
 }
 static void paintOnlyProperties(void) {
     NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,200,100)
@@ -53,6 +55,27 @@ static NSEvent *controlEvent(NSControl *control,NSEventType type,NSPoint local) 
         modifierFlags:0 timestamp:1 windowNumber:control.window.windowNumber context:nil
         eventNumber:1 clickCount:1 pressure:1];
 }
+@interface TrackingButtonCell : NSButtonCell
+@property NSUInteger starts, drags, stops;
+@property BOOL released;
+@end
+@implementation TrackingButtonCell
+- (BOOL)startTrackingAt:(NSPoint)point inView:(NSView *)view {
+    CHECK(NSEqualPoints(point,NSMakePoint(30,12)));
+    self.starts++;
+    return YES;
+}
+- (BOOL)continueTracking:(NSPoint)last at:(NSPoint)point inView:(NSView *)view {
+    CHECK(NSEqualPoints(last,NSMakePoint(30,12)) && NSEqualPoints(point,NSMakePoint(32,12)));
+    self.drags++;
+    return YES;
+}
+- (void)stopTracking:(NSPoint)last at:(NSPoint)point inView:(NSView *)view mouseIsUp:(BOOL)up {
+    CHECK(NSEqualPoints(last,point));
+    self.stops++;
+    self.released=up;
+}
+@end
 static void actionEventMasks(void) {
     NSControl *source=[[NSControl alloc] initWithFrame:NSZeroRect];source.doubleValue=23.5;
     NSTextField *mirror=[NSTextField textFieldWithString:@""];
@@ -169,6 +192,16 @@ static void actionEventMasks(void) {
     [button removeFromSuperview];saved=recorder.count;
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.12]];
     CHECK(recorder.count==saved);
+    TrackingButtonCell *cellTracking = [[TrackingButtonCell alloc] initTextCell:@"Tab"];
+    button.cell = cellTracking;
+    [window.contentView addSubview:button];
+    [button mouseDown:controlEvent(button,NSEventTypeLeftMouseDown,middle)];
+    [button mouseDragged:controlEvent(button,NSEventTypeLeftMouseDragged,NSMakePoint(32,12))];
+    [button mouseUp:controlEvent(button,NSEventTypeLeftMouseUp,NSMakePoint(32,12))];
+    CHECK(cellTracking.starts==1 && cellTracking.drags==1 && cellTracking.stops==1 && cellTracking.released);
+    [button mouseDown:controlEvent(button,NSEventTypeLeftMouseDown,middle)];
+    [button removeFromSuperview];
+    CHECK(cellTracking.starts==2 && cellTracking.stops==2 && !cellTracking.released);
     [window close];
 }
 @interface MultiClickParent : NSView
@@ -285,7 +318,15 @@ int main(void){@autoreleasepool{
         CHECK(editor && window.firstResponder==editor && !editor.editable && editor.selectable);
         CHECK(control.downs==expectedDowns && window.drags==expectedDrags);
         CHECK([window makeFirstResponder:nil]);
-        click(window,window.contentView,NSMakePoint(5,5));expectedDrags++;
+        NSView *background = window.contentView;
+        click(window, background, NSMakePoint(5,5));
+        CHECK(window.drags==expectedDrags);
+        pointerEvent(window, background, NSMakePoint(5,5), NSEventTypeLeftMouseDown);
+        pointerEvent(window, background, NSMakePoint(7,5), NSEventTypeLeftMouseDragged);
+        CHECK(window.drags==expectedDrags);
+        pointerEvent(window, background, NSMakePoint(9,5), NSEventTypeLeftMouseDragged);
+        pointerEvent(window, background, NSMakePoint(9,5), NSEventTypeLeftMouseUp);
+        expectedDrags++;
         CHECK(window.drags==expectedDrags && control.downs==expectedDowns);
     }
     CHECK(expectedDowns==8 && expectedDrags==4);[window close];

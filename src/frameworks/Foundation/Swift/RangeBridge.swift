@@ -10,6 +10,8 @@
 
 @_spi(Foundation) import Swift
 
+public var NSNotFound: Int { Int.max }
+
 extension NSRange : Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(location)
@@ -21,12 +23,53 @@ extension NSRange : Hashable {
     }
 }
 
+extension NSRange: CustomStringConvertible {
+    public var description: String { "{\(location), \(length)}" }
+}
+
+extension NSRange: _ObjectiveCBridgeable {
+    public typealias _ObjectiveCType = NSValue
+
+    public func _bridgeToObjectiveC() -> NSValue {
+        NSValue(range: self)
+    }
+
+    public static func _conditionallyBridgeFromObjectiveC(_ source: NSValue, result: inout NSRange?) -> Bool {
+        guard let type = source.objCType, String(cString: type) == "{_NSRange=QQ}" else {
+            result = nil
+            return false
+        }
+        result = source.rangeValue
+        return true
+    }
+
+    public static func _forceBridgeFromObjectiveC(_ source: NSValue, result: inout NSRange?) {
+        precondition(_conditionallyBridgeFromObjectiveC(source, result: &result), "Expected NSValue with NSRange")
+    }
+
+    public static func _unconditionallyBridgeFromObjectiveC(_ source: NSValue?) -> NSRange {
+        guard let source else { return NSRange(location: 0, length: 0) }
+        var result: NSRange?
+        _forceBridgeFromObjectiveC(source, result: &result)
+        return result!
+    }
+}
+
 extension NSRange {
     public var lowerBound: Int { return location }
     
     public var upperBound: Int { return location + length }
     
     public func contains(_ index: Int) -> Bool { return (!(index < location) && (index - location) < length) }
+
+    public func intersection(_ other: NSRange) -> NSRange? {
+        let (end, overflow) = location.addingReportingOverflow(length)
+        let (otherEnd, otherOverflow) = other.location.addingReportingOverflow(other.length)
+        guard !overflow, !otherOverflow, length >= 0, other.length >= 0,
+              location < otherEnd, other.location < end else { return nil }
+        let start = max(location, other.location)
+        return NSRange(location: start, length: min(end, otherEnd) - start)
+    }
     
 }
 

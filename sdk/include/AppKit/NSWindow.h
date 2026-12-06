@@ -28,6 +28,10 @@ typedef NSInteger NSWindowLevel;
 enum { NSNormalWindowLevel=0,NSFloatingWindowLevel=3,NSModalPanelWindowLevel=8,NSPopUpMenuWindowLevel=101 };
 typedef NSUInteger NSWindowCollectionBehavior;
 typedef NSUInteger NSWindowOcclusionState;
+typedef NS_OPTIONS(NSUInteger, NSWindowNumberListOptions) {
+    NSWindowNumberListAllApplications = 1 << 0,
+    NSWindowNumberListAllSpaces = 1 << 4,
+};
 enum { NSWindowOcclusionStateVisible = 1UL << 1 };
 typedef NS_ENUM(NSUInteger, NSSelectionDirection) {
     NSDirectSelection = 0,
@@ -38,6 +42,13 @@ typedef NSInteger NSWindowTabbingMode;
 enum { NSWindowTabbingModeAutomatic=0, NSWindowTabbingModePreferred=1, NSWindowTabbingModeDisallowed=2 };
 typedef NSInteger NSWindowTitleVisibility;
 enum { NSWindowTitleVisible=0, NSWindowTitleHidden=1 };
+typedef NS_ENUM(NSInteger, NSWindowToolbarStyle) {
+    NSWindowToolbarStyleAutomatic,
+    NSWindowToolbarStyleExpanded,
+    NSWindowToolbarStylePreference,
+    NSWindowToolbarStyleUnified,
+    NSWindowToolbarStyleUnifiedCompact,
+};
 typedef NSInteger NSWindowAnimationBehavior;
 enum { NSWindowAnimationBehaviorDefault=0, NSWindowAnimationBehaviorNone=2,
     NSWindowAnimationBehaviorDocumentWindow=3, NSWindowAnimationBehaviorUtilityWindow=4,
@@ -93,6 +104,7 @@ FOUNDATION_EXPORT NSNotificationName const NSWindowWillEnterFullScreenNotificati
 typedef NSUInteger NSWindowSharingType;
 enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrite=2 };
 @interface NSWindow : NSResponder <NSAppearanceCustomization, NSAnimatablePropertyContainer>
++ (NSArray<NSNumber *> *)windowNumbersWithOptions:(NSWindowNumberListOptions)options;
 - (void)becomeMainWindow;
 - (void)resignMainWindow;
 - (instancetype)animator;
@@ -102,6 +114,21 @@ enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrit
 @property BOOL ignoresMouseEvents;
 - (void)invalidateCursorRectsForView:(NSView *)view;
 @property(nonatomic, getter=isRestorable) BOOL restorable;
+@property(assign) Class restorationClass;
+@property(copy) NSString *identifier;
+- (void)invalidateRestorableState;
+- (void)encodeRestorableStateWithCoder:(NSCoder *)coder;
+- (void)restoreStateWithCoder:(NSCoder *)coder;
++ (NSArray<NSString *> *)restorableStateKeyPaths;
+- (void)disableSnapshotRestoration;
+- (void)enableSnapshotRestoration;
+@property BOOL canHide;
+@property BOOL allowsConcurrentViewDrawing;
+@property BOOL allowsToolTipsWhenApplicationIsInactive;
+@property(getter=isAutodisplay) BOOL autodisplay;
+@property BOOL preservesContentDuringLiveResize;
+@property NSUInteger preferredBackingLocation;
+@property(getter=isOneShot) BOOL oneShot;
 @property(nonatomic, getter=isExcludedFromWindowsMenu) BOOL excludedFromWindowsMenu;
 @property BOOL acceptsMouseMovedEvents;
 @property(getter=isMovable) BOOL movable;
@@ -126,12 +153,14 @@ enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrit
 @property NSWindowSharingType sharingType;
 @property NSWindowCollectionBehavior collectionBehavior;
 @property(retain) NSColorSpace *colorSpace;
+@property BOOL displaysWhenScreenProfileChanges;
 @property NSWindowTabbingMode tabbingMode;
 @property(class) BOOL allowsAutomaticWindowTabbing;
 - (void)toggleFullScreen:(id)sender;
 - (NSButton *)standardWindowButton:(NSWindowButton)button;
 @property(nonatomic) BOOL titlebarAppearsTransparent;
 @property NSWindowTitleVisibility titleVisibility;
+@property NSWindowToolbarStyle toolbarStyle;
 @property NSWindowAnimationBehavior animationBehavior;
 @property(nonatomic,readonly,copy) NSArray<NSTitlebarAccessoryViewController *> *titlebarAccessoryViewControllers;
 - (void)addTitlebarAccessoryViewController:(NSTitlebarAccessoryViewController *)controller;
@@ -144,9 +173,11 @@ enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrit
 - (void)performZoom:(id)sender;
 - (void)zoom:(id)sender;
 @property(readonly,getter=isZoomed) BOOL zoomed;
+- (BOOL)isZoomable;
 @property(readonly) NSRect frame, contentLayoutRect;
 @property(readonly) NSPoint mouseLocationOutsideOfEventStream;
 @property NSSize contentMinSize, minSize, contentMaxSize, maxSize;
+@property NSSize minFullScreenContentSize, maxFullScreenContentSize;
 @property NSSize resizeIncrements;
 @property(readonly) BOOL inLiveResize;
 - (NSRect)frameRectForContentRect:(NSRect)contentRect;
@@ -176,6 +207,7 @@ enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrit
 @property(assign) id<NSWindowDelegate> delegate;
 @property(getter=isReleasedWhenClosed) BOOL releasedWhenClosed;
 @property(readonly, getter=isVisible) BOOL visible;
+- (void)setIsVisible:(BOOL)visible;
 @property(readonly, getter=isOnActiveSpace) BOOL onActiveSpace;
 @property(readonly) NSWindowOcclusionState occlusionState;
 @property BOOL hidesOnDeactivate;
@@ -201,6 +233,14 @@ enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrit
 - (void)removeChildWindow:(NSWindow *)child;
 - (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)other;
 - (void)orderFront:(id)sender;
+- (void)orderBack:(id)sender;
+- (void)invalidateShadow;
+- (NSPoint)convertBaseToScreen:(NSPoint)point;
+- (NSPoint)convertScreenToBase:(NSPoint)point;
+- (NSPoint)convertPointToBacking:(NSPoint)point;
+- (NSPoint)convertPointFromBacking:(NSPoint)point;
+- (NSRect)convertRectToBacking:(NSRect)rect;
+- (NSRect)convertRectFromBacking:(NSRect)rect;
 - (void)orderOut:(id)sender;
 - (void)orderFrontRegardless;
 - (void)update;
@@ -244,5 +284,7 @@ enum { NSWindowSharingNone=0, NSWindowSharingReadOnly=1, NSWindowSharingReadWrit
 @property(readonly, retain) NSScreen *screen;
 - (NSRect)convertRectToScreen:(NSRect)rect;
 - (NSRect)convertRectFromScreen:(NSRect)rect;
+- (NSPoint)convertPointToScreen:(NSPoint)point;
+- (NSPoint)convertPointFromScreen:(NSPoint)point;
 @property(readonly) CGFloat backingScaleFactor;
 @end

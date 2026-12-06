@@ -14,9 +14,11 @@
 #include <pthread.h>
 #include <locale.h>
 #include <mine/stdio_abi.h>
+#include "../system/stream_line_buffer.h"
 
 extern "C" int mine_host_arm64_stdio_init(FILE *, FILE *, FILE *);
 extern "C" FILE *mine_host_arm64_fopen(const char *, const char *, int, int);
+extern "C" FILE *mine_host_arm64_fmemopen(void *, size_t, const char *);
 extern "C" int mine_host_arm64_fclose(FILE *);
 extern "C" FILE *mine_host_arm64_freopen(const char *, const char *, FILE *);
 extern "C" int mine_host_arm64_pclose(FILE *);
@@ -41,14 +43,26 @@ extern "C" __attribute__((visibility("hidden"))) void mine_arm64_stdio_init() {
 }
 FILE *fopen(const char *path, const char *mode) { return mine_host_arm64_fopen(path, mode, -1, 0); }
 FILE *fdopen(int fd, const char *mode) { return mine_host_arm64_fopen(nullptr, mode, fd, 1); }
+FILE *fmemopen(void *buffer, size_t size, const char *mode) {
+    return mine_host_arm64_fmemopen(buffer, size, mode);
+}
 FILE *popen(const char *command, const char *mode) { return mine_host_arm64_fopen(command, mode, -1, 3); }
-int pclose(FILE *file) { return mine_host_arm64_pclose(file); }
-FILE *freopen(const char *path, const char *mode, FILE *file) { return mine_host_arm64_freopen(path, mode, file); }
+int pclose(FILE *file) {
+    release_stream_line_buffer(file);
+    return mine_host_arm64_pclose(file);
+}
+FILE *freopen(const char *path, const char *mode, FILE *file) {
+    release_stream_line_buffer(file);
+    return mine_host_arm64_freopen(path, mode, file);
+}
 int setvbuf(FILE *stream, char *buffer, int mode, size_t size) { return mine_host_arm64_fbuffer(stream, buffer, mode, size); }
 void setbuf(FILE *stream, char *buffer) { setvbuf(stream, buffer, buffer ? _IOFBF : _IONBF, BUFSIZ); }
 int system(const char *command) { return mine_host_arm64_system(command); }
 FILE *tmpfile() { return mine_host_arm64_fopen(nullptr, "w+b", -1, 2); }
-int fclose(FILE *file) { return mine_host_arm64_fclose(file); }
+int fclose(FILE *file) {
+    release_stream_line_buffer(file);
+    return mine_host_arm64_fclose(file);
+}
 size_t fread(void *out, size_t size, size_t count, FILE *file) {
     return size && count ? mine_host_arm64_fread(out, size, count, file) : 0;
 }
@@ -57,6 +71,7 @@ size_t fwrite(const void *data, size_t size, size_t count, FILE *file) {
     return size && count ? mine_host_arm64_fwrite(data, size, count, file) : 0;
 }
 int fflush(FILE *file) { return mine_host_arm64_fflush(file); }
+int fpurge(FILE *file) { return mine_host_arm64_fstatus(file, 4); }
 /* Darwin provides per-stream recursive locking. The FILE's __sFILEX is owned by
  * the guest allocator, so the lock lives in guest memory and never crosses the
  * typed host boundary. A single process-global recursive mutex is correct here

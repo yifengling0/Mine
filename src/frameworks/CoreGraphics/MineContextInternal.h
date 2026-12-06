@@ -14,6 +14,11 @@ CGRect mine_cgcontext_stroked_text_path_bounds(CGContextRef,CGPathRef,CGFloat);
 void mine_cgcontext_draw_projective_image(CGContextRef, CGRect, CGImageRef, const double *forward);
 uint32_t mine_cg_blend_pixels(uint32_t source, uint32_t backdrop, CGBlendMode, uint8_t coverage);
 CGFloat mine_cgcontext_alpha(CGContextRef);
+bool mine_cgcontext_has_layer(CGContextRef);
+// Used by AppKit's temporary Quartz port during a GPU drawing pass.
+typedef void (*MineCGBitmapAccess)(void *owner, const char *operation);
+typedef bool (*MineCGSolidRectangle)(void *owner, CGRect deviceRect, uint32_t argb);
+void mine_cgcontext_set_drawing_callbacks(CGContextRef, MineCGBitmapAccess, MineCGSolidRectangle, void *owner);
 #ifdef __cplusplus
 }
 #endif

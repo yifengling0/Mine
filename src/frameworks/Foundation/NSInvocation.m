@@ -7,6 +7,10 @@
 #import "MineInvocationABI.h"
 #import "MineInvocationFrame.h"
 static const char *unqualified(const char *type) { while(*type && strchr("rnNoORV",*type))++type;return type; }
+static BOOL objectReceiver(const char *type) {
+    char code = *unqualified(type);
+    return code == '@' || code == '#';
+}
 @implementation NSInvocation {
     NSMethodSignature *_methodSignature;
     NSMutableArray *_arguments;
@@ -16,7 +20,7 @@ static const char *unqualified(const char *type) { while(*type && strchr("rnNoOR
 }
 - (instancetype)mineInitWithSignature:(NSMethodSignature *)signature {
     if((self=[super init])){
-        if(!signature || signature.numberOfArguments<2 || *unqualified([signature getArgumentTypeAtIndex:0])!='@' ||
+        if(!signature || signature.numberOfArguments<2 || !objectReceiver([signature getArgumentTypeAtIndex:0]) ||
             *unqualified([signature getArgumentTypeAtIndex:1])!=':'){
             [self release];mineRaise(NSInvalidArgumentException,@"Invocation requires a method signature");
         }

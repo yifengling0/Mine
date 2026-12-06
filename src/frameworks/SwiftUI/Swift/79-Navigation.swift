@@ -107,6 +107,159 @@ public struct NavigationView<Content: View>: PrimitiveView {
     }
 }
 
+@available(macOS 13.0, *)
+public struct NavigationSplitViewVisibility: Equatable, Codable, Sendable {
+    private enum Value: String, Codable, Sendable { case automatic, all, doubleColumn, detailOnly }
+    private let value: Value
+
+    public static var automatic: Self { Self(value: .automatic) }
+    public static var all: Self { Self(value: .all) }
+    public static var doubleColumn: Self { Self(value: .doubleColumn) }
+    public static var detailOnly: Self { Self(value: .detailOnly) }
+}
+
+@available(macOS 14.0, *)
+public struct NavigationSplitViewColumn: Hashable, Sendable {
+    fileprivate let value: SplitNavigationColumn
+
+    public static var sidebar: Self { Self(value: .sidebar) }
+    public static var content: Self { Self(value: .content) }
+    public static var detail: Self { Self(value: .detail) }
+}
+
+fileprivate enum SplitNavigationColumn: Hashable, Sendable { case sidebar, content, detail }
+
+@available(macOS 13.0, *)
+public struct NavigationSplitView<Sidebar: View, Content: View, Detail: View>: View {
+    private let sidebar: Sidebar
+    private let content: Content
+    private let detail: Detail
+    private let visibility: Binding<NavigationSplitViewVisibility>
+    private let compact: (() -> SplitNavigationColumn)?
+
+    nonisolated private init(visibility: Binding<NavigationSplitViewVisibility>,
+                             compact: (() -> SplitNavigationColumn)? = nil,
+                             sidebar: () -> Sidebar, content: () -> Content, detail: () -> Detail) {
+        self.visibility = visibility
+        self.compact = compact
+        self.sidebar = sidebar()
+        self.content = content()
+        self.detail = detail()
+    }
+
+    nonisolated public init(@ViewBuilder sidebar: () -> Sidebar, @ViewBuilder content: () -> Content,
+                            @ViewBuilder detail: () -> Detail) {
+        self.init(columnVisibility: .constant(.automatic), sidebar: sidebar, content: content, detail: detail)
+    }
+
+    nonisolated public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
+                            @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder content: () -> Content,
+                            @ViewBuilder detail: () -> Detail) {
+        self.init(visibility: columnVisibility, sidebar: sidebar, content: content, detail: detail)
+    }
+
+    nonisolated public init(@ViewBuilder sidebar: () -> Sidebar, @ViewBuilder detail: () -> Detail)
+    where Content == EmptyView {
+        self.init(columnVisibility: .constant(.automatic), sidebar: sidebar, detail: detail)
+    }
+
+    nonisolated public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
+                            @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder detail: () -> Detail)
+    where Content == EmptyView {
+        self.init(visibility: columnVisibility, sidebar: sidebar, content: { EmptyView() }, detail: detail)
+    }
+
+    public var body: some View {
+        SplitNavigationColumns(sidebar: sidebar, content: content, detail: detail, visibility: visibility,
+                               compactColumn: compact)
+    }
+}
+
+@available(macOS 14.0, *)
+extension NavigationSplitView {
+    nonisolated public init(preferredCompactColumn: Binding<NavigationSplitViewColumn>,
+                            @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder content: () -> Content,
+                            @ViewBuilder detail: () -> Detail) {
+        self.init(columnVisibility: .constant(.automatic), preferredCompactColumn: preferredCompactColumn,
+                  sidebar: sidebar, content: content, detail: detail)
+    }
+
+    nonisolated public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
+                            preferredCompactColumn: Binding<NavigationSplitViewColumn>,
+                            @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder content: () -> Content,
+                            @ViewBuilder detail: () -> Detail) {
+        self.init(visibility: columnVisibility, compact: {
+            preferredCompactColumn.wrappedValue.value
+        }, sidebar: sidebar, content: content, detail: detail)
+    }
+
+    nonisolated public init(preferredCompactColumn: Binding<NavigationSplitViewColumn>,
+                            @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder detail: () -> Detail)
+    where Content == EmptyView {
+        self.init(columnVisibility: .constant(.automatic), preferredCompactColumn: preferredCompactColumn,
+                  sidebar: sidebar, detail: detail)
+    }
+
+    nonisolated public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
+                            preferredCompactColumn: Binding<NavigationSplitViewColumn>,
+                            @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder detail: () -> Detail)
+    where Content == EmptyView {
+        self.init(columnVisibility: columnVisibility, preferredCompactColumn: preferredCompactColumn,
+                  sidebar: sidebar, content: { EmptyView() }, detail: detail)
+    }
+}
+
+@available(macOS 13.0, *)
+private struct SplitNavigationColumns<Sidebar: View, Content: View, Detail: View>: PrimitiveView {
+    let sidebar: Sidebar
+    let content: Content
+    let detail: Detail
+    let visibility: Binding<NavigationSplitViewVisibility>
+    let compactColumn: (() -> SplitNavigationColumn)?
+
+    nonisolated static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+        let value = view.value.value
+        let hasContent = Content.self != EmptyView.self
+        let visibility = value.visibility.wrappedValue
+        let context = inputs.context
+        let path = inputs.path + "/navigation-split"
+        let detail = { navigationRoot(view[\.detail], path: nil, inputs: .init(context: context, path: path + "/detail")).node }
+        let sidebar = { Sidebar._makeView(view: view[\.sidebar], inputs: .init(context: context, path: path + "/sidebar")).node }
+        let content = { Content._makeView(view: view[\.content], inputs: .init(context: context, path: path + "/content")).node }
+        if visibility == .detailOnly { return .init(detail()) }
+        if visibility == .automatic, let width = context.proposal.width, width < 400 {
+            switch value.compactColumn?() ?? .detail {
+            case .sidebar: return .init(sidebar())
+            case .content where hasContent: return .init(content())
+            case .content, .detail: return .init(detail())
+            }
+        }
+        var columns: [LayoutNode] = []
+        if visibility != .doubleColumn || !hasContent {
+            columns.append(sidebar())
+            columns.append(LayoutNode(.divider))
+        }
+        if hasContent {
+            columns.append(content())
+            columns.append(LayoutNode(.divider))
+        }
+        columns.append(detail())
+        return .init(LayoutNode(.row(.top, 0), children: columns))
+    }
+}
+
+@available(macOS 13.0, *)
+extension View {
+    nonisolated public func navigationSplitViewColumnWidth(_ width: CGFloat) -> some View {
+        frame(width: width)
+    }
+
+    nonisolated public func navigationSplitViewColumnWidth(min: CGFloat? = nil, ideal: CGFloat,
+                                                          max: CGFloat? = nil) -> some View {
+        frame(minWidth: min, idealWidth: ideal, maxWidth: max)
+    }
+}
+
 public struct NavigationLink<Label: View, Destination: View>: PrimitiveView {
     var destination: Destination
     var label: Label

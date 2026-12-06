@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "scope": "Swift accessibility notifications delivered through the guest AppKit notification center",
+  "licenses": [
+    {
+      "path": "LICENSE",
+      "sha256": "fee81b7222f70b1f8955a88fc07b9ca84853e782e305f9799b3e9aa29df49e18"
+    }
+  ],
+  "shared_inputs": [],
+  "overlays": {
+    "Accessibility": {
+      "source": {
+        "path": "src/frameworks/Accessibility/Swift/AccessibilityNotification.swift",
+        "sha256": "21e8d11ac3bc2e66af8a17a0e36f4beabff00af41e68489e3757a180a67dd3fb"
+      }
+    }
+  }
+}

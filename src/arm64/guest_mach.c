@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include <mach/mach.h>
+#include <sys/fileport.h>
+
+extern int mine_host_arm64_fileport_makeport(int, fileport_t *);
+extern int mine_host_arm64_fileport_makefd(fileport_t);
+
+int fileport_makeport(int fd, fileport_t *port) { return mine_host_arm64_fileport_makeport(fd, port); }
+int fileport_makefd(fileport_t port) { return mine_host_arm64_fileport_makefd(port); }
 #include <mach/vm_param.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
@@ -12,6 +19,8 @@ extern kern_return_t mine_host_arm64_host_info(host_t,host_flavor_t,host_info_t,
 extern kern_return_t mine_host_arm64_host_page_size(host_t, vm_size_t *);
 extern kern_return_t mine_host_arm64_host_statistics(host_t, host_flavor_t, host_info_t,
                                                     mach_msg_type_number_t *, unsigned);
+extern kern_return_t mine_host_arm64_host_processor_info(host_t, int, natural_t *, integer_t **,
+                                                         mach_msg_type_number_t *);
 mach_port_t mach_host_self(void) { return mine_host_arm64_mach_host_self(); }
 kern_return_t host_info(host_t host, host_flavor_t flavor, host_info_t info, mach_msg_type_number_t *count) {
     return mine_host_arm64_host_info(host,flavor,info,count);
@@ -27,6 +36,10 @@ kern_return_t host_statistics64(host_t host, host_flavor_t flavor, host_info64_t
                                 mach_msg_type_number_t *count) {
     return mine_host_arm64_host_statistics(host, flavor, info, count, 1);
 }
+kern_return_t host_processor_info(host_t host, int flavor, natural_t *processors, integer_t **info,
+                                  mach_msg_type_number_t *count) {
+    return mine_host_arm64_host_processor_info(host, flavor, processors, info, count);
+}
 vm_size_t vm_page_size = PAGE_SIZE, vm_page_mask = PAGE_MASK;
 int vm_page_shift = PAGE_SHIFT;
 vm_size_t vm_kernel_page_size = PAGE_SIZE, vm_kernel_page_mask = PAGE_MASK;
@@ -34,6 +47,7 @@ int vm_kernel_page_shift = PAGE_SHIFT;
 
 extern kern_return_t mine_host_arm64_vm_allocate(task_t, vm_address_t *, vm_size_t, int);
 extern kern_return_t mine_host_arm64_vm_deallocate(task_t, vm_address_t, vm_size_t);
+extern kern_return_t mine_host_arm64_vm_purgable_control(task_t, mach_vm_address_t, vm_purgable_t, int *);
 extern kern_return_t mine_host_arm64_vm_protect(task_t, vm_address_t, vm_size_t, boolean_t, vm_prot_t);
 extern kern_return_t mine_host_arm64_vm_remap(task_t, vm_address_t *, vm_size_t, vm_address_t, int,
     task_t, vm_address_t, boolean_t, vm_prot_t *, vm_prot_t *, vm_inherit_t);
@@ -42,10 +56,22 @@ extern kern_return_t mine_host_arm64_mach_port_deallocate(task_t, mach_port_t);
 extern kern_return_t mine_host_arm64_mach_port_allocate(task_t, mach_port_right_t, mach_port_t *);
 extern kern_return_t mine_host_arm64_mach_port_construct(task_t, const mach_port_options_t *,
                                                         mach_port_context_t, mach_port_t *);
+extern kern_return_t mine_host_arm64_mach_port_get_context(task_t, mach_port_t, mach_port_context_t *);
+extern kern_return_t mine_host_arm64_mach_port_set_context(task_t, mach_port_t, mach_port_context_t);
+extern kern_return_t mine_host_arm64_mach_port_get_attributes(task_t, mach_port_name_t, mach_port_flavor_t,
+    mach_port_info_t, mach_msg_type_number_t *);
+extern kern_return_t mine_host_arm64_mach_port_set_attributes(task_t, mach_port_name_t, mach_port_flavor_t,
+    mach_port_info_t, mach_msg_type_number_t);
+extern kern_return_t mine_host_arm64_mach_port_get_set_status(task_t, mach_port_name_t, mach_port_name_array_t *,
+    mach_msg_type_number_t *);
 extern kern_return_t mine_host_arm64_mach_port_insert_right(task_t, mach_port_t, mach_port_t, unsigned);
+extern kern_return_t mine_host_arm64_mach_port_insert_member(task_t, mach_port_t, mach_port_t);
+extern kern_return_t mine_host_arm64_mach_port_extract_member(task_t, mach_port_t, mach_port_t);
 extern kern_return_t mine_host_arm64_mach_port_destroy(task_t, mach_port_t);
 extern kern_return_t mine_host_arm64_mach_port_mod_refs(task_t, mach_port_t, mach_port_right_t, mach_port_delta_t);
 extern kern_return_t mine_host_arm64_mach_port_type(task_t, mach_port_t, mach_port_type_t *);
+extern kern_return_t mine_host_arm64_mach_port_names(task_t, mach_port_t **, mach_msg_type_number_t *,
+    mach_port_type_t **, mach_msg_type_number_t *) __attribute__((weak_import));
 extern kern_return_t mine_host_arm64_mach_port_get_refs(task_t, mach_port_t, mach_port_right_t, mach_port_urefs_t *);
 extern mach_msg_return_t mine_host_arm64_mach_msg(mach_msg_header_t *, mach_msg_option_t,
     mach_msg_size_t, mach_msg_size_t, mach_port_t, mach_msg_timeout_t, mach_port_t);
@@ -115,6 +141,12 @@ kern_return_t vm_allocate(task_t task, vm_address_t *address, vm_size_t size, in
 kern_return_t vm_deallocate(task_t task, vm_address_t address, vm_size_t size) {
     return mine_host_arm64_vm_deallocate(task, address, size);
 }
+kern_return_t mach_vm_purgable_control(task_t task, mach_vm_address_t address, vm_purgable_t command, int *state) {
+    return mine_host_arm64_vm_purgable_control(task, address, command, state);
+}
+kern_return_t vm_purgable_control(task_t task, vm_address_t address, vm_purgable_t command, int *state) {
+    return mach_vm_purgable_control(task, address, command, state);
+}
 kern_return_t vm_protect(task_t task, vm_address_t address, vm_size_t size, boolean_t max, vm_prot_t prot) {
     return mine_host_arm64_vm_protect(task, address, size, max, prot);
 }
@@ -159,8 +191,32 @@ kern_return_t mach_port_construct(task_t task, mach_port_options_t *options,
                                   mach_port_context_t context, mach_port_t *name) {
     return mine_host_arm64_mach_port_construct(task, options, context, name);
 }
+kern_return_t mach_port_get_context(task_t task, mach_port_t name, mach_port_context_t *context) {
+    return mine_host_arm64_mach_port_get_context(task, name, context);
+}
+kern_return_t mach_port_set_context(task_t task, mach_port_t name, mach_port_context_t context) {
+    return mine_host_arm64_mach_port_set_context(task, name, context);
+}
+kern_return_t mach_port_get_attributes(task_t task, mach_port_name_t name, mach_port_flavor_t flavor,
+                                      mach_port_info_t info, mach_msg_type_number_t *count) {
+    return mine_host_arm64_mach_port_get_attributes(task, name, flavor, info, count);
+}
+kern_return_t mach_port_set_attributes(task_t task, mach_port_name_t name, mach_port_flavor_t flavor,
+                                      mach_port_info_t info, mach_msg_type_number_t count) {
+    return mine_host_arm64_mach_port_set_attributes(task, name, flavor, info, count);
+}
+kern_return_t mach_port_get_set_status(task_t task, mach_port_name_t name, mach_port_name_array_t *members,
+                                      mach_msg_type_number_t *count) {
+    return mine_host_arm64_mach_port_get_set_status(task, name, members, count);
+}
 kern_return_t mach_port_insert_right(task_t task, mach_port_t name, mach_port_t right, unsigned disposition) {
     return mine_host_arm64_mach_port_insert_right(task, name, right, disposition);
+}
+kern_return_t mach_port_insert_member(task_t task, mach_port_t name, mach_port_t set) {
+    return mine_host_arm64_mach_port_insert_member(task, name, set);
+}
+kern_return_t mach_port_extract_member(task_t task, mach_port_t name, mach_port_t set) {
+    return mine_host_arm64_mach_port_extract_member(task, name, set);
 }
 extern kern_return_t mine_host_arm64_mach_port_extract_right(task_t, mach_port_t, mach_msg_type_name_t,
                                                              mach_port_t *, mach_msg_type_name_t *);
@@ -184,6 +240,11 @@ kern_return_t mach_port_mod_refs(task_t task, mach_port_t name, mach_port_right_
 }
 kern_return_t mach_port_type(task_t task, mach_port_t name, mach_port_type_t *type) {
     return mine_host_arm64_mach_port_type(task, name, type);
+}
+kern_return_t mach_port_names(task_t task, mach_port_t **names, mach_msg_type_number_t *name_count,
+                              mach_port_type_t **types, mach_msg_type_number_t *type_count) {
+    if (!mine_host_arm64_mach_port_names) return KERN_NOT_SUPPORTED;
+    return mine_host_arm64_mach_port_names(task, names, name_count, types, type_count);
 }
 kern_return_t mach_port_get_refs(task_t task, mach_port_t name, mach_port_right_t right, mach_port_urefs_t *refs) {
     return mine_host_arm64_mach_port_get_refs(task, name, right, refs);
@@ -217,6 +278,8 @@ kern_return_t thread_policy_get(thread_act_t thread, thread_policy_flavor_t flav
 extern kern_return_t mine_host_arm64_task_info(task_t, task_flavor_t, task_info_t, mach_msg_type_number_t *);
 extern kern_return_t mine_host_arm64_vm_region_recurse(task_t, mach_vm_address_t *, mach_vm_size_t *,
     natural_t *, vm_region_recurse_info_t, mach_msg_type_number_t *);
+extern kern_return_t mine_host_arm64_vm_region(task_t, mach_vm_address_t *, mach_vm_size_t *,
+    vm_region_flavor_t, vm_region_info_t, mach_msg_type_number_t *, mach_port_t *);
 extern kern_return_t mine_host_arm64_vm_read(vm_map_t, mach_vm_address_t, mach_vm_size_t,
     vm_offset_t *, mach_msg_type_number_t *);
 
@@ -226,6 +289,34 @@ kern_return_t task_info(task_t task, task_flavor_t flavor, task_info_t info, mac
 kern_return_t mach_vm_region_recurse(task_t task, mach_vm_address_t *address, mach_vm_size_t *size,
     natural_t *depth, vm_region_recurse_info_t info, mach_msg_type_number_t *count) {
     return mine_host_arm64_vm_region_recurse(task, address, size, depth, info, count);
+}
+kern_return_t mach_vm_region(task_t task, mach_vm_address_t *address, mach_vm_size_t *size,
+    vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t *count, mach_port_t *object) {
+    return mine_host_arm64_vm_region(task, address, size, flavor, info, count, object);
+}
+kern_return_t vm_region_64(task_t task, vm_address_t *address, vm_size_t *size,
+    vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t *count, mach_port_t *object) {
+    if (!address || !size) return KERN_INVALID_ARGUMENT;
+    mach_vm_address_t position = *address;
+    mach_vm_size_t length = 0;
+    const kern_return_t result = mach_vm_region(task, &position, &length, flavor, info, count, object);
+    if (result == KERN_SUCCESS) {
+        *address = position;
+        *size = length;
+    }
+    return result;
+}
+kern_return_t vm_region_recurse_64(task_t task, vm_address_t *address, vm_size_t *size,
+    natural_t *depth, vm_region_recurse_info_t info, mach_msg_type_number_t *count) {
+    if (!address || !size) return KERN_INVALID_ARGUMENT;
+    mach_vm_address_t position = *address;
+    mach_vm_size_t length = 0;
+    const kern_return_t result = mach_vm_region_recurse(task, &position, &length, depth, info, count);
+    if (result == KERN_SUCCESS) {
+        *address = position;
+        *size = length;
+    }
+    return result;
 }
 kern_return_t mach_vm_read(vm_map_t task, mach_vm_address_t address, mach_vm_size_t size,
     vm_offset_t *data, mach_msg_type_number_t *count) {

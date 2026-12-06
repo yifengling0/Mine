@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "kqueue.hpp"
 #include "ipc.hpp"
+#ifndef __OHOS__
 #include "../launcher/native_arena.h"
+#endif
 #include "../system/threads.hpp"
 #include "../../sdk/include/sys/event.h"
 #include <algorithm>
@@ -120,11 +122,16 @@ int duplicateDescriptor(int fd, int target, int command) {
     std::lock_guard lock(registryMutex);
     auto it = queues.find(fd);
     auto queue = it == queues.end() ? nullptr : it->second;
+#ifdef __OHOS__
+    int result = command >= 0 ? ::fcntl(fd, command, target)
+        : target == -1 ? ::dup(fd) : ::dup2(fd, target);
+#else
     int result = command >= 0
         ? int(mine_native_bridge_syscall(SYS_fcntl, fd, command, target, 0, 0, 0))
         : target == -1
         ? int(mine_native_bridge_syscall(SYS_dup, fd, 0, 0, 0, 0, 0))
         : int(mine_native_bridge_syscall(SYS_dup2, fd, target, 0, 0, 0, 0));
+#endif
     if (result < 0 || result == fd) return result;
     if (queue) ++queue->handles;
     removeDescriptorFilters(result);
@@ -293,7 +300,11 @@ int openSource(Source &source, bool checkedMachBuffer) {
     case EVFILT_PROC:
         if (event.ident > INT_MAX || !event.ident || event.fflags != NOTE_EXIT) return EINVAL;
         source.event.flags |= EV_ONESHOT | EV_CLEAR;
+#ifdef __OHOS__
+        source.fd = int(syscall(SYS_pidfd_open, int(event.ident), 0));
+#else
         source.fd = int(mine_native_bridge_syscall(SYS_pidfd_open, int(event.ident), 0, 0, 0, 0, 0));
+#endif
         break;
     default:
         return ENOTSUP;
@@ -483,6 +494,8 @@ int keventImpl(int fd, const Event *changes, int nchanges, Event *events, int ne
         if (timeout->tv_sec < maximum)
             deadline = now + std::chrono::seconds(timeout->tv_sec) + std::chrono::nanoseconds(timeout->tv_nsec);
     }
+    const sigset_t *waitMask = nullptr;
+#ifndef __OHOS__
     sigset_t saved{}, wait{};
     int guarded = immediate ? 0 : thread_poll_wait_begin(&saved, &wait);
     if (guarded < 0) return fail(-guarded);
@@ -491,6 +504,8 @@ int keventImpl(int fd, const Event *changes, int nchanges, Event *events, int ne
         const sigset_t *saved;
         ~WaitScope() { if (active) thread_poll_wait_end(saved); }
     } scope{guarded != 0, &saved};
+    if (guarded) waitMask = &wait;
+#endif
     std::array<epoll_event, 64> ready;
     int limit = std::min(nevents, int(ready.size()));
     for (;;) {
@@ -506,17 +521,33 @@ int keventImpl(int fd, const Event *changes, int nchanges, Event *events, int ne
             /* Poll the epoll descriptor using Mine's projected, cancellable signal wait.
              * Ready events remain in epoll until the subsequent nonblocking drain. */
             pollfd descriptors[] = {{queue->fd, POLLIN, 0}, {cancelFd, POLLIN, 0}};
-            int count = ::ppoll(descriptors, cancelFd < 0 ? 1 : 2,
-                                timeout ? &remaining : nullptr, guarded ? &wait : nullptr);
+            const timespec *pollTimeout = timeout ? &remaining : nullptr;
+#ifdef __OHOS__
+            // Deferred cancellation is a flag in the Harmony child. Bound
+            // the wait so requests are picked up without signals to the guest.
+            const timespec cancellationInterval{0, 100000000};
+            if (!pollTimeout || remaining.tv_sec || remaining.tv_nsec > cancellationInterval.tv_nsec)
+                pollTimeout = &cancellationInterval;
+#endif
+            int count = ::ppoll(descriptors, cancelFd < 0 ? 1 : 2, pollTimeout, waitMask);
             if (count < 0) {
                 if (errno == EINTR && !thread_cancel_pending() && epoch != thread_sampling_epoch()) continue;
                 return fail(errno);
             }
-            if (!count) return 0;
+            if (!count) {
+#ifdef __OHOS__
+                if (!timeout || Clock::now() < deadline) continue;
+#endif
+                return 0;
+            }
             if (descriptors[1].revents) return fail(EINTR);
         }
+#ifdef __OHOS__
+        int count = epoll_wait(queue->fd, ready.data(), limit, 0);
+#else
         int count = int(mine_native_bridge_syscall(SYS_epoll_wait, queue->fd,
             reinterpret_cast<long>(ready.data()), limit, 0, 0, 0));
+#endif
         if (count < 0) {
             if (errno == EINTR && !thread_cancel_pending() && epoch != thread_sampling_epoch()) continue;
             return fail(errno);
@@ -558,11 +589,18 @@ int kqueue_events64(int fd, const kevent64_s *changes, int nchanges, kevent64_s 
 }
 
 int kqueue_close_fd(int fd) {
+    const auto closeFD = [](int value) {
+#ifdef __OHOS__
+        return ::close(value);
+#else
+        return int(mine_native_bridge_syscall(SYS_close, value, 0, 0, 0, 0, 0));
+#endif
+    };
     if (!anyQueue.load(std::memory_order_acquire))
-        return int(mine_native_bridge_syscall(SYS_close, fd, 0, 0, 0, 0, 0));
+        return closeFD(fd);
     std::lock_guard lock(registryMutex);
     removeDescriptorFilters(fd);
-    int result = int(mine_native_bridge_syscall(SYS_close, fd, 0, 0, 0, 0, 0));
+    int result = closeFD(fd);
     int error = errno;
     if (!result || error == EINTR) closedDescriptor(fd);
     errno = error;

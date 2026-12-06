@@ -1,8 +1,4 @@
-/* SPDX-License-Identifier: MIT
- * Independently authored CSSM certificate cache/query ownership implementation.
- * Parsing is performed by the locked Apache-2.0 Mbed TLS X.509 implementation.
- * Caching decodes a certificate; it does not evaluate trust or revocation.
- */
+/* SPDX-License-Identifier: MIT */
 #include <Security/cssmapi.h>
 #include <Security/cssmerr.h>
 #include <Security/oidscert.h>
@@ -10,6 +6,7 @@
 #include "MineCSSMProvider.h"
 #include <mbedtls/x509_crt.h>
 #include <mbedtls/asn1.h>
+#include <mbedtls/md.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -45,6 +42,8 @@ static int oid_equal(const CSSM_OID *a, const CSSM_OID *b) {
 static unsigned field_kind(const CSSM_OID *oid) {
     if (oid_equal(oid, &CSSMOID_X509V1SerialNumber)) return 1;
     if (oid_equal(oid, &CSSMOID_X509V1SignatureAlgorithm)) return 2;
+    if (oid_equal(oid, &CSSMOID_X509V1IssuerNameStd)) return 3;
+    if (oid_equal(oid, &CSSMOID_X509V1SubjectNameStd)) return 4;
     return 0;
 }
 static CSSM_HANDLE allocate_handle(void) {
@@ -54,6 +53,47 @@ static CSSM_HANDLE allocate_handle(void) {
 static void free_field(Field *field) {
     free(field->value.Data);
     free(field);
+}
+
+static CSSM_RETURN parse_certificate(mbedtls_x509_crt *certificate, const CSSM_DATA *der) {
+    if (!der || !der->Data) return CSSMERR_CL_INVALID_CERT_POINTER;
+    if (!der->Length) return CSSMERR_CL_INVALID_DATA;
+    int status = mbedtls_x509_crt_parse_der(certificate, der->Data, der->Length);
+    if (status == MBEDTLS_ERR_X509_ALLOC_FAILED) return CSSMERR_CL_MEMORY_ERROR;
+    if (status || certificate->raw.len != der->Length) return CSSMERR_CL_UNKNOWN_FORMAT;
+    return CSSM_OK;
+}
+
+CSSM_RETURN CSSM_CL_CertVerify(CSSM_CL_HANDLE provider, CSSM_CC_HANDLE context,
+                              const CSSM_DATA *der, const CSSM_DATA *signer,
+                              const CSSM_FIELD *scope, uint32_t scopeSize) {
+    if (!valid_provider(provider)) return CSSMERR_CSSM_INVALID_ADDIN_HANDLE;
+    if (scope || scopeSize) return CSSMERR_CL_SCOPE_NOT_SUPPORTED;
+    if (context || !signer) return CSSMERR_CL_INVALID_CONTEXT_HANDLE;
+
+    mbedtls_x509_crt certificate, issuer;
+    mbedtls_x509_crt_init(&certificate);
+    mbedtls_x509_crt_init(&issuer);
+    CSSM_RETURN result = parse_certificate(&certificate, der);
+    if (!result) result = parse_certificate(&issuer, signer);
+    if (!result) {
+        mbedtls_md_type_t algorithm = certificate.MBEDTLS_PRIVATE(sig_md);
+        const mbedtls_md_info_t *digest = mbedtls_md_info_from_type(algorithm);
+        unsigned char hash[MBEDTLS_MD_MAX_SIZE];
+        if (!digest || mbedtls_md(digest, certificate.tbs.p, certificate.tbs.len, hash)) {
+            result = CSSMERR_CSP_INVALID_ALGORITHM;
+        } else {
+            const mbedtls_x509_buf *signature = &certificate.MBEDTLS_PRIVATE(sig);
+            // This API verifies the certificate signature using the signer's key.
+            int error = mbedtls_pk_verify_ext(certificate.MBEDTLS_PRIVATE(sig_pk),
+                certificate.MBEDTLS_PRIVATE(sig_opts), &issuer.pk, algorithm, hash,
+                mbedtls_md_get_size(digest), signature->p, signature->len);
+            if (error) result = CSSMERR_CSP_VERIFY_FAILED;
+        }
+    }
+    mbedtls_x509_crt_free(&issuer);
+    mbedtls_x509_crt_free(&certificate);
+    return result;
 }
 
 /* Return the complete DER parameters after the signature AlgorithmIdentifier
@@ -83,16 +123,14 @@ CSSM_RETURN CSSM_CL_CertCache(CSSM_CL_HANDLE provider, const CSSM_DATA *der,
     if (!valid_provider(provider)) return CSSMERR_CSSM_INVALID_ADDIN_HANDLE;
     if (!result) return CSSMERR_CL_INVALID_OUTPUT_POINTER;
     *result = CSSM_INVALID_HANDLE;
-    if (!der || !der->Data) return CSSMERR_CL_INVALID_CERT_POINTER;
-    if (!der->Length) return CSSMERR_CL_INVALID_DATA;
     Cache *cache = calloc(1, sizeof(*cache));
     if (!cache) return CSSMERR_CL_MEMORY_ERROR;
     mbedtls_x509_crt_init(&cache->certificate);
-    int status = mbedtls_x509_crt_parse_der(&cache->certificate, der->Data, der->Length);
-    if (status || cache->certificate.raw.len != der->Length) {
+    CSSM_RETURN status = parse_certificate(&cache->certificate, der);
+    if (status) {
         mbedtls_x509_crt_free(&cache->certificate);
         free(cache);
-        return status == MBEDTLS_ERR_X509_ALLOC_FAILED ? CSSMERR_CL_MEMORY_ERROR : CSSMERR_CL_UNKNOWN_FORMAT;
+        return status;
     }
     pthread_mutex_lock(&mutex);
     cache->handle = allocate_handle();
@@ -162,10 +200,12 @@ CSSM_RETURN CSSM_CL_CertGetFirstCachedFieldValue(CSSM_CL_HANDLE provider,
         return CSSMERR_CL_MEMORY_ERROR;
     }
     field->kind = kind;
-    if (kind == 1) {
-        field->value.Length = cache->certificate.serial.len;
+    if (kind != 2) {
+        const mbedtls_x509_buf *bytes = kind == 1 ? &cache->certificate.serial :
+            kind == 3 ? &cache->certificate.issuer_raw : &cache->certificate.subject_raw;
+        field->value.Length = bytes->len;
         field->value.Data = malloc(field->value.Length);
-        if (field->value.Data) memcpy(field->value.Data, cache->certificate.serial.p, field->value.Length);
+        if (field->value.Data) memcpy(field->value.Data, bytes->p, field->value.Length);
     } else {
         const unsigned char *parameters;
         size_t parameters_length;

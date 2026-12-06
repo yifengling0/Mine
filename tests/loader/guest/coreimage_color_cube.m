@@ -142,6 +142,14 @@ static int software(void) {
     [managed render:named.outputImage toBitmap:result rowBytes:sizeof(result) bounds:image.extent
         format:kCIFormatRGBA8 colorSpace:srgb];
     CHECK(memcmp(result,mid,4)==0);
+    CIFilter *variadic = [CIFilter filterWithName:@"CIColorCubeWithColorSpace"
+        keysAndValues:kCIInputImageKey, image, @"inputCubeDimension", @2,
+        @"inputCubeData", [NSData dataWithBytes:identity length:sizeof(identity)],
+        @"inputColorSpace", (id)linear, nil];
+    CHECK(variadic.outputImage && variadic.outputImage.colorSpace == linear);
+    [managed render:variadic.outputImage toBitmap:result rowBytes:sizeof(result) bounds:image.extent
+        format:kCIFormatRGBA8 colorSpace:srgb];
+    CHECK(memcmp(result, mid, 4) == 0);
     CGColorSpaceRelease(linear);CGColorSpaceRelease(srgb);
     puts("CoreImage color cube software passed");
     return 0;

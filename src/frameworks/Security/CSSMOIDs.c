@@ -26,3 +26,7 @@ static uint8_t bytes_CSSMOID_X509V1SerialNumber[]={96,134,72,1,134,248,77,2,1,1,
 const CSSM_OID CSSMOID_X509V1SerialNumber={sizeof(bytes_CSSMOID_X509V1SerialNumber),bytes_CSSMOID_X509V1SerialNumber};
 static uint8_t bytes_CSSMOID_X509V1SignatureAlgorithm[]={96,134,72,1,134,248,77,2,1,3,2,1};
 const CSSM_OID CSSMOID_X509V1SignatureAlgorithm={sizeof(bytes_CSSMOID_X509V1SignatureAlgorithm),bytes_CSSMOID_X509V1SignatureAlgorithm};
+static uint8_t issuerNameOID[] = {96,134,72,1,134,248,77,2,1,1,1,23};
+static uint8_t subjectNameOID[] = {96,134,72,1,134,248,77,2,1,1,1,22};
+const CSSM_OID CSSMOID_X509V1IssuerNameStd = {sizeof(issuerNameOID), issuerNameOID};
+const CSSM_OID CSSMOID_X509V1SubjectNameStd = {sizeof(subjectNameOID), subjectNameOID};

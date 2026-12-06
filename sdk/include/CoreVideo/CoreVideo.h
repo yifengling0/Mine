@@ -62,14 +62,18 @@ typedef CVReturn (*CVDisplayLinkOutputCallback)(CVDisplayLinkRef, const CVTimeSt
                                                 const CVTimeStamp *, CVOptionFlags, CVOptionFlags *,
                                                 void *);
 CVReturn CVDisplayLinkCreateWithActiveCGDisplays(CVDisplayLinkRef *);
+CVReturn CVDisplayLinkCreateWithCGDisplay(uint32_t displayID, CVDisplayLinkRef *);
 CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef, CVDisplayLinkOutputCallback, void *);
 CVReturn CVDisplayLinkSetCurrentCGDisplay(CVDisplayLinkRef, uint32_t displayID);
+CVReturn CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(CVDisplayLinkRef, CGLContextObj,
+                                                         CGLPixelFormatObj);
 uint32_t CVDisplayLinkGetCurrentCGDisplay(CVDisplayLinkRef);
 CVTime CVDisplayLinkGetNominalOutputVideoRefreshPeriod(CVDisplayLinkRef);
 double CVDisplayLinkGetActualOutputVideoRefreshPeriod(CVDisplayLinkRef);
 CVReturn CVDisplayLinkGetCurrentTime(CVDisplayLinkRef, CVTimeStamp *);
 CVReturn CVDisplayLinkStart(CVDisplayLinkRef);
 CVReturn CVDisplayLinkStop(CVDisplayLinkRef);
+Boolean CVDisplayLinkIsRunning(CVDisplayLinkRef);
 CVDisplayLinkRef CVDisplayLinkRetain(CVDisplayLinkRef);
 void CVDisplayLinkRelease(CVDisplayLinkRef);
 typedef struct __CVBuffer *CVPixelBufferRef, *CVImageBufferRef, *CVBufferRef;
@@ -97,6 +101,7 @@ MINE_CV_KEY(kCVPixelBufferCGBitmapContextCompatibilityKey);MINE_CV_KEY(kCVPixelB
 MINE_CV_KEY(kCVPixelBufferWidthKey);MINE_CV_KEY(kCVPixelBufferHeightKey);
 MINE_CV_KEY(kCVPixelBufferPixelFormatTypeKey);MINE_CV_KEY(kCVPixelBufferBytesPerRowAlignmentKey);
 MINE_CV_KEY(kCVPixelBufferIOSurfacePropertiesKey);MINE_CV_KEY(kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey);
+MINE_CV_KEY(kCVPixelBufferIOSurfaceCoreAnimationCompatibilityKey);
 MINE_CV_KEY(kCVBufferPropagatedAttachmentsKey);MINE_CV_KEY(kCVBufferNonPropagatedAttachmentsKey);
 MINE_CV_KEY(kCVPixelBufferPoolAllocationThresholdKey);
 MINE_CV_KEY(kCVPixelBufferPoolMinimumBufferCountKey);MINE_CV_KEY(kCVPixelBufferPoolMaximumBufferAgeKey);
@@ -157,6 +162,7 @@ MINE_CV_KEY(kCVImageBufferTransferFunction_sRGB);
 MINE_CV_KEY(kCVImageBufferYCbCrMatrix_SMPTE_240M_1995);
 MINE_CV_KEY(kCVPixelFormatConstant);MINE_CV_KEY(kCVPixelFormatPlanes);
 MINE_CV_KEY(kCVPixelFormatName);MINE_CV_KEY(kCVPixelFormatContainsAlpha);MINE_CV_KEY(kCVPixelFormatContainsRGB);
+MINE_CV_KEY(kCVPixelFormatOpenGLCompatibility);
 MINE_CV_KEY(kCVPixelFormatContainsYCbCr);MINE_CV_KEY(kCVPixelFormatComponentRange);
 MINE_CV_KEY(kCVPixelFormatComponentRange_VideoRange);MINE_CV_KEY(kCVPixelFormatComponentRange_FullRange);
 MINE_CV_KEY(kCVPixelFormatBitsPerBlock);MINE_CV_KEY(kCVPixelFormatBlockWidth);MINE_CV_KEY(kCVPixelFormatBlockHeight);

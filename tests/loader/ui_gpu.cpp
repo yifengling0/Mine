@@ -22,14 +22,25 @@ struct EGL {
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
     bool open() {
+#ifdef MINE_UI_GLES
+        constexpr auto api = EGL_OPENGL_ES_API;
+        constexpr EGLint renderable = EGL_OPENGL_ES3_BIT;
+        const EGLint profile[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE};
+#else
+        constexpr auto api = EGL_OPENGL_API;
+        constexpr EGLint renderable = EGL_OPENGL_BIT;
+        const EGLint profile[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+                                  EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                                  EGL_NONE};
+#endif
         display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, nullptr, nullptr);
         if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr) ||
-            !eglBindAPI(EGL_OPENGL_API))
+            !eglBindAPI(api))
             return false;
         EGLint attributes[] = {EGL_SURFACE_TYPE,
                                EGL_PBUFFER_BIT,
                                EGL_RENDERABLE_TYPE,
-                               EGL_OPENGL_BIT,
+                               renderable,
                                EGL_RED_SIZE,
                                8,
                                EGL_GREEN_SIZE,
@@ -45,13 +56,6 @@ struct EGL {
             return false;
         EGLint size[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
         surface = eglCreatePbufferSurface(display, config, size);
-        EGLint profile[] = {EGL_CONTEXT_MAJOR_VERSION,
-                            3,
-                            EGL_CONTEXT_MINOR_VERSION,
-                            3,
-                            EGL_CONTEXT_OPENGL_PROFILE_MASK,
-                            EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-                            EGL_NONE};
         context = eglCreateContext(display, config, EGL_NO_CONTEXT, profile);
         return surface != EGL_NO_SURFACE && context != EGL_NO_CONTEXT &&
                eglMakeCurrent(display, surface, surface, context);
@@ -263,10 +267,10 @@ void glyphs(uint64_t gpu) {
 void groups(uint64_t gpu) {
     check(!mine_ui_gpu_begin(gpu, 0xffffffff), "group begin scene failed");
     check(!mine_ui_gpu_group_begin(gpu), "backdrop group begin failed");
-    rect(gpu, state(0xffff0000), 2, 2, 30, 30);
+    rect(gpu, state(0xffff0000, MINE_UI_SOURCE_OVER), 2, 2, 30, 30);
     rect(gpu, state(0, MINE_UI_CLEAR), 4, 4, 4, 4);
     check(!mine_ui_gpu_group_begin(gpu), "nested backdrop group begin failed");
-    rect(gpu, state(0xff0000ff), 10, 10, 4, 4);
+    rect(gpu, state(0xff0000ff, MINE_UI_SOURCE_OVER), 10, 10, 4, 4);
     check(!mine_ui_gpu_group_end(gpu, .5), "nested group end failed");
     check(!mine_ui_gpu_group_end(gpu, .5), "backdrop group end failed");
     auto p = read(gpu);
@@ -275,6 +279,22 @@ void groups(uint64_t gpu) {
     check(near(p[11 * width + 11], 0xffbf80bf, 2), "nested group alpha wrong");
     check(p[40 * width + 40] == 0xffffffff, "group touched outside region");
 }
+#ifdef MINE_UI_GLES
+void mobileGradientAndControls(uint64_t gpu) {
+    check(!mine_ui_gpu_begin(gpu, 0), "transparent window begin failed");
+    auto ink = state(0xff234567, MINE_UI_SOURCE_OVER);
+    rect(gpu, ink, 1, 1, 3, 3);
+    check(read(gpu)[width + 1] == ink.color, "control invisible before first gradient");
+    const mine_ui_gpu_gradient_stop stops[] = {{0, 1, 0, 0, .5}, {1, 1, 0, 0, .5}};
+    const struct mine_ui_gpu_gradient gradient{12, 4, 1, 0, 8, 0, 0};
+    const struct mine_ui_gpu_rect box{8, 0, 8, 8};
+    check(!mine_ui_gpu_gradient(gpu, &ink, &box, &gradient, stops, 2), "mobile gradient failed");
+    rect(gpu, ink, 20, 1, 3, 3);
+    auto p = read(gpu);
+    check(near(p[width + 12], 0x80800000) && p[width + 20] == ink.color,
+          "gradient and control program bindings interfere");
+}
+#endif
 double cap(double x, double destination, double source, double first, double last, double texel,
            bool tile) {
     first = std::clamp(first, 0., source);
@@ -747,13 +767,21 @@ void pathUploadChunks(uint64_t gpu) {
 int main() {
     EGL egl;
     if (!egl.open()) {
-        std::puts("ui-gpu: no offscreen EGL OpenGL 3.3 context");
+        std::puts("ui-gpu: no offscreen EGL context for the selected renderer");
         return 77;
     }
     auto string = reinterpret_cast<PFNGLGETSTRINGPROC>(eglGetProcAddress("glGetString"));
     std::printf("ui-gpu renderer: %s\n", string(GL_RENDERER));
     uint64_t gpu = mine_ui_gpu_create(width, height, 4);
     try {
+#ifdef MINE_UI_GLES
+        check(gpu, "GLES renderer creation failed");
+        mobileGradientAndControls(gpu);
+        groups(gpu);
+        check(!mine_ui_gpu_destroy(gpu), "GLES renderer destruction failed");
+        std::puts("ui-gpu GLES: controls, translucent gradient and nested group pixels passed");
+        return 0;
+#endif
         check(gpu, "GPU renderer create failed");
         mine_ui_gpu_stats stats{};
         {

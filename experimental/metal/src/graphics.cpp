@@ -9,6 +9,7 @@
 #include "float16_support.hpp"
 #include "storage8_support.hpp"
 #include "pipeline_cache.hpp"
+#include "vulkan_instance.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -30,7 +31,7 @@
 #include <memory>
 #include <memory_resource>
 #include <mutex>
-#include <openssl/sha.h>
+#include "sha256.hpp"
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -49,6 +50,7 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/sysmacros.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 namespace {
@@ -675,6 +677,14 @@ struct Sampler {
     bool linear=false;
     ~Sampler(){if(value)vkDestroySampler(owner->device,value,nullptr);}
 };
+struct StaticRasterState {
+    VkCullModeFlags cull;
+    VkFrontFace winding;
+    VkBool32 depthTest, depthWrite;
+    VkCompareOp depthCompare;
+
+    auto operator<=>(const StaticRasterState &) const = default;
+};
 struct Code : Track {
     struct VertexStream {
         uint32_t index, binding, stride, extent, alignment;
@@ -683,6 +693,7 @@ struct Code : Track {
     };
     VkDevice device{};
     VkPipeline pipeline{},pointPipeline{},linePipeline{},lineStripPipeline{},triangleVariant{};
+    std::map<std::pair<VkPrimitiveTopology, StaticRasterState>, VkPipeline> rasterVariants;
     VkPipelineLayout layout{};
     std::array<VkDescriptorSetLayout, 2> sets{};
     std::array<VkShaderModule, 2> shaders{};
@@ -714,6 +725,8 @@ struct Code : Track {
     ~Code() {
         for(auto variant:{pipeline,pointPipeline,linePipeline,lineStripPipeline,triangleVariant})
             if(variant)vkDestroyPipeline(device,variant,nullptr);
+        for (const auto &[key, variant] : rasterVariants)
+            if (variant) vkDestroyPipeline(device, variant, nullptr);
         if (layout)
             vkDestroyPipelineLayout(device, layout, nullptr);
         for (auto s : sets)
@@ -842,7 +855,7 @@ void recycleComputeDescriptors(Command &command);
 struct Command : Track {
     std::shared_ptr<Device> owner;
     std::shared_ptr<Target> target;
-    std::atomic<std::shared_ptr<Target>> computeOutput;
+    std::shared_ptr<Target> computeOutput;
     std::shared_ptr<Target> depthTarget;
     std::shared_ptr<Target> resolveSource;
     VkSampleCountFlagBits samples=VK_SAMPLE_COUNT_1_BIT;
@@ -895,7 +908,7 @@ struct Command : Track {
     Target *colorAttachment() const { return resolveSource ? resolveSource.get() : target.get(); }
     std::shared_ptr<Target> imageOutput() const {
         if (compute) {
-            auto image=computeOutput.load();
+            auto image=std::atomic_load(&computeOutput);
             if (image) return image;
         }
         return target;
@@ -2078,9 +2091,9 @@ void requirePointRasterization(const Device &device,const Code &code) {
         throw Error(MINE_GFX_UNSUPPORTED,"programmable point size requires Vulkan largePoints");
 }
 VkPipeline createTopologyPipeline(Device &d,const Code &code,VkPrimitiveTopology topology,
-                                  const ArchiveSelection &archive = {}) {
+                                  const ArchiveSelection &archive = {}, const StaticRasterState *state = nullptr) {
     const bool discard=code.rasterDiscard;
-    const bool perDrawRaster=code.perDrawRaster;
+    const bool perDrawRaster=code.perDrawRaster && d.cmdCullMode;
     const auto depth=code.depthFormat;
     VkPipelineShaderStageCreateInfo stages[2]{};
     for (unsigned i = 0; i < (discard?1u:2u); i++) {
@@ -2104,8 +2117,8 @@ VkPipeline createTopologyPipeline(Device &d,const Code &code,VkPrimitiveTopology
         VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.rasterizerDiscardEnable=discard;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = code.staticCullMode;
-    rs.frontFace = code.staticWinding;
+    rs.cullMode = state ? state->cull : code.staticCullMode;
+    rs.frontFace = state ? state->winding : code.staticWinding;
     rs.depthBiasEnable=!discard&&depth;
     rs.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo ms{
@@ -2113,9 +2126,9 @@ VkPipeline createTopologyPipeline(Device &d,const Code &code,VkPrimitiveTopology
     ms.rasterizationSamples = code.samples;
     VkPipelineDepthStencilStateCreateInfo ds{
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    ds.depthTestEnable = code.staticDepthTest;
-    ds.depthWriteEnable = code.staticDepthWrite;
-    ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    ds.depthTestEnable = state ? state->depthTest : code.staticDepthTest;
+    ds.depthWriteEnable = state ? state->depthWrite : code.staticDepthWrite;
+    ds.depthCompareOp = state ? state->depthCompare : VK_COMPARE_OP_LESS;
     VkPipelineColorBlendStateCreateInfo cb{
         VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = !!code.format;
@@ -2193,7 +2206,6 @@ std::shared_ptr<Code> createCode(Device &d, const Module &v, const Module &f,
     if(!supportsSampleCount(d,sampleCount)||(noColor&&!depth&&
         !hasSampleCount(d.properties.limits.framebufferNoAttachmentsSampleCounts,sampleCount)))
         throw Error(MINE_GFX_UNSUPPORTED,"pipeline sample count unsupported by the device");
-    if(perDrawRaster&&!d.cmdCullMode)throw Error(MINE_GFX_UNSUPPORTED,"dynamic Metal raster state unavailable on this Vulkan device");
     need(!o.attribute_count||a,"vertex layout is missing");
     std::map<unsigned, unsigned> expected;
     for (auto &r : v.resources)
@@ -2271,7 +2283,7 @@ std::shared_ptr<Code> createCode(Device &d, const Module &v, const Module &f,
     code->samples=static_cast<VkSampleCountFlagBits>(sampleCount);
     code->perDrawRaster=perDrawRaster;
     code->triangleStrip=(o.reserved[2]&MINE_GFX_TRIANGLE_STRIP)!=0;
-    code->dynamicTopology=(o.reserved[2]&MINE_GFX_DYNAMIC_TOPOLOGY)!=0;
+    code->dynamicTopology=(o.reserved[2]&MINE_GFX_DYNAMIC_TOPOLOGY)!=0 && d.cmdTopology;
     code->topologyClass=topologyClass;
     code->rasterDiscard=discard;
     code->shaderDrawParameters=shaderDrawParameters;
@@ -2281,7 +2293,6 @@ std::shared_ptr<Code> createCode(Device &d, const Module &v, const Module &f,
         code->variablePointSize=(resource.reserved&MINE_MSL_POINT_SIZE_DEFAULT)==0;
     }
     if (topologyClass==MINE_GFX_TOPOLOGY_POINT) requirePointRasterization(d,*code);
-    need(!code->dynamicTopology||d.cmdTopology,"dynamic primitive topology unavailable on this Vulkan device");
     std::array<std::vector<VkDescriptorSetLayoutBinding>, 2> bindings;
     for (unsigned set = 0; set < 2; set++) {
         const auto &m = set ? f : v;
@@ -2468,8 +2479,8 @@ extern "C" int mine_gfx_archive_create(mine_gfx_device *device,const void *bytes
             need(size==sizeof(header)+keyBytes+header.cacheSize,"invalid pipeline archive length");
             const auto *body=static_cast<const unsigned char *>(bytes)+sizeof(header);
             decltype(header.checksum) digest{};
-            SHA256(body,keyBytes+header.cacheSize,digest.data());
-            need(digest==header.checksum,"pipeline archive checksum mismatch");
+            need(mine::sha256(body,keyBytes+header.cacheSize,digest.data()) && digest==header.checksum,
+                 "pipeline archive checksum mismatch");
             auto data=std::span(body+keyBytes,header.cacheSize);
             need(mine_pipeline_cache::compatible(data,d.properties),"pipeline archive belongs to another GPU");
             VkPipelineCacheHeaderVersionOne cacheHeader{};
@@ -2515,7 +2526,7 @@ extern "C" int mine_gfx_archive_data(mine_gfx_pipeline_archive *handle,void *out
         std::memcpy(cursor,cache.data(),cache.size());
         ArchiveHeader header{archiveMagic,device.properties.driverVersion,
                              uint32_t(archive.entries.size()),uint32_t(cache.size()),{}};
-        SHA256(body,entryBytes+cache.size(),header.checksum.data());
+        need(mine::sha256(body,entryBytes+cache.size(),header.checksum.data()),"pipeline archive checksum failed");
         std::memcpy(out,&header,sizeof(header));
     });
 }
@@ -2672,7 +2683,7 @@ struct DiscoveryInstance {
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         info.pApplicationInfo = &app;
-        vkcheck(vkCreateInstance(&info, nullptr, &instance), "create GPU discovery instance");
+        vkcheck(mine::createVulkanInstance(info, &instance), "create GPU discovery instance");
     }
     ~DiscoveryInstance() { vkDestroyInstance(instance, nullptr); }
 };
@@ -2790,7 +2801,7 @@ static int createGraphicsDevice(uint32_t vendor, const uint8_t *uuid, uint32_t f
             ci.ppEnabledExtensionNames = &extension;
             if(video)d->video.instanceExtensions.push_back(extension);
         }
-        vkcheck(vkCreateInstance(&ci, nullptr, &d->instance), "vkCreateInstance");
+        vkcheck(mine::createVulkanInstance(ci, &d->instance), "vkCreateInstance");
         if (flags & MINE_GFX_VALIDATION) {
             auto fn = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
                 d->instance, "vkCreateDebugUtilsMessengerEXT");
@@ -4567,7 +4578,21 @@ extern "C" int mine_gfx_command_draw_streams_with_ranges(mine_gfx_command *h,min
             draw.state=*state;
         }
         auto base=defaultTopology(code);
-        if(topology!=base && (!code.dynamicTopology || (!d->unrestrictedTopology && kind!=primitiveClass(base)))) {
+        if (code.perDrawRaster && !d->cmdCullMode) {
+            const auto &requested = draw.state;
+            const bool depthEnabled = code.depthFormat && !code.rasterDiscard;
+            const StaticRasterState raster{
+                requested.cull_mode == 1 ? VK_CULL_MODE_FRONT_BIT :
+                    requested.cull_mode == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE,
+                requested.clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE,
+                depthEnabled && (requested.depth_compare < 7 || requested.depth_write),
+                depthEnabled && requested.depth_write,
+                depthEnabled ? VkCompareOp(std::min(requested.depth_compare, 7u)) : VK_COMPARE_OP_LESS
+            };
+            auto &variant = code.rasterVariants[{topology, raster}];
+            if (!variant) variant = createTopologyPipeline(*d, code, topology, {}, &raster);
+            draw.pipeline = variant;
+        } else if(topology!=base && (!code.dynamicTopology || (!d->unrestrictedTopology && kind!=primitiveClass(base)))) {
             auto &variant=point ? code.pointPipeline
                 : !line ? code.triangleVariant
                 : topology==VK_PRIMITIVE_TOPOLOGY_LINE_STRIP && !code.dynamicTopology ? code.lineStripPipeline
@@ -5019,7 +5044,7 @@ static void commitCommandLocked(const std::shared_ptr<Command>&c,QueueSubmission
                 if (d->cmdPolygonMode && (pipelineChanged || prior.triangle_fill_mode!=state.triangle_fill_mode))
                     d->cmdPolygonMode(c->command,state.triangle_fill_mode ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL);
             }
-            if (code.perDrawRaster) {
+            if (code.perDrawRaster && d->cmdCullMode) {
                 if (pipelineChanged || prior.cull_mode!=state.cull_mode)
                     d->cmdCullMode(c->command,state.cull_mode==1 ? VK_CULL_MODE_FRONT_BIT :
                         state.cull_mode==2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);

@@ -49,6 +49,52 @@ static void snapshots(CTFontRef f){
  NSMutableArray *cascade=[NSMutableArray array];NSMutableDictionary *feature=[@{(id)kCTFontFeatureTypeIdentifierKey:@1,(id)kCTFontFeatureSelectorIdentifierKey:@3} mutableCopy];NSMutableArray *features=[NSMutableArray arrayWithObject:feature];CTFontDescriptorRef d=descriptor(@{(id)kCTFontCascadeListAttribute:cascade,(id)kCTFontFeatureSettingsAttribute:features});CTFontRef copy=CTFontCreateCopyWithAttributes(f,0,NULL,d);CHECK(copy);CFRelease(d);[cascade addObject:@"changed"];feature[(id)kCTFontFeatureSelectorIdentifierKey]=@2;[features removeAllObjects];[feature release];NSArray *a=take(CTFontCopyAttribute(copy,kCTFontCascadeListAttribute));CHECK(a.count==0);a=take(CTFontCopyAttribute(copy,kCTFontFeatureSettingsAttribute));CHECK(a.count==1&&[a[0][(id)kCTFontFeatureSelectorIdentifierKey] intValue]==3);CFRelease(copy);
  CTFontRef same=CTFontCreateForString(f,CFSTR("abc"),CFRangeMake(0,3));CHECK(same&&CFEqual(same,f));CFRelease(same);CTFontRef fallback=CTFontCreateForString(f,CFSTR("桌面"),CFRangeMake(0,2));CHECK(fallback);UniChar ch=0x684c;CGGlyph g;CHECK(CTFontGetGlyphsForCharacters(fallback,&ch,&g,1)&&g);CHECK(!CFEqual(fallback,f));validFont(fallback);CFRelease(fallback);
 }
-static void variation(NSString *file){CFArrayRef ds=CTFontManagerCreateFontDescriptorsFromURL((CFURLRef)[NSURL fileURLWithPath:file]);CHECK(ds&&CFArrayGetCount(ds)>0);CTFontRef base=CTFontCreateWithFontDescriptor((CTFontDescriptorRef)CFArrayGetValueAtIndex(ds,0),20,NULL);CFRelease(ds);CHECK(base);NSDictionary *original=take(CTFontCopyVariation(base));CHECK(original.count>0);NSNumber *axis=@0x77676874;CHECK(original[axis]);CTFontDescriptorRef d=descriptor(@{(id)kCTFontVariationAttribute:@{axis:@700}});CTFontRef bold=CTFontCreateCopyWithAttributes(base,0,NULL,d);CFRelease(d);CHECK(bold);NSDictionary *now=take(CTFontCopyVariation(bold));CHECK(near([now[axis] doubleValue],700));CHECK([take(CTFontCopyVariation(base)) isEqual:original]);UniChar m='m';CGGlyph a,b;CHECK(CTFontGetGlyphsForCharacters(base,&m,&a,1)&&CTFontGetGlyphsForCharacters(bold,&m,&b,1)&&a==b);CHECK(!near(CTFontGetAdvancesForGlyphs(base,1,&a,NULL,1),CTFontGetAdvancesForGlyphs(bold,1,&b,NULL,1)));CTFontDescriptorRef attrs=NULL;CGFontRef cg=CTFontCopyGraphicsFont(bold,&attrs);CHECK(cg&&attrs);CTFontRef reconstructed=CTFontCreateWithGraphicsFont(cg,20,NULL,attrs);CFRelease(attrs);CGFontRelease(cg);CHECK(reconstructed&&[take(CTFontCopyVariation(reconstructed)) isEqual:now]);CFRelease(reconstructed);CFRelease(bold);CFRelease(base);}
+static void variation(NSString *file) {
+    CFArrayRef descriptors = CTFontManagerCreateFontDescriptorsFromURL((CFURLRef)[NSURL fileURLWithPath:file]);
+    CHECK(descriptors && CFArrayGetCount(descriptors) > 0);
+    CTFontDescriptorRef source = CFArrayGetValueAtIndex(descriptors, 0);
+    CTFontRef base = CTFontCreateWithFontDescriptor(source, 20, NULL);
+    CHECK(base);
+    NSDictionary *original = take(CTFontCopyVariation(base));
+    NSNumber *weight = @0x77676874;
+    CHECK(original[weight]);
+
+    NSArray *axes = take(CTFontCopyVariationAxes(base));
+    CHECK(axes.count > 0);
+    CHECK([axes isEqual:take(CTFontDescriptorCopyAttribute(source, kCTFontVariationAxesAttribute))]);
+    NSDictionary *weightAxis = nil;
+    for (NSDictionary *axis in axes) {
+        if ([axis[(id)kCTFontVariationAxisIdentifierKey] isEqual:weight]) weightAxis = axis;
+    }
+    CHECK(weightAxis && [weightAxis[(id)kCTFontVariationAxisMinimumValueKey] doubleValue] <= 700);
+    CHECK([weightAxis[(id)kCTFontVariationAxisMaximumValueKey] doubleValue] >= 700);
+    CHECK(near([weightAxis[(id)kCTFontVariationAxisDefaultValueKey] doubleValue], [original[weight] doubleValue]));
+
+    CTFontDescriptorRef modified = CTFontDescriptorCreateCopyWithVariation(source, (CFNumberRef)weight, 700);
+    CHECK(modified);
+    CFRelease(descriptors);
+    CTFontRef bold = CTFontCreateCopyWithAttributes(base, 0, NULL, modified);
+    CFRelease(modified);
+    CHECK(bold);
+    NSDictionary *now = take(CTFontCopyVariation(bold));
+    CHECK(near([now[weight] doubleValue], 700));
+    CHECK([take(CTFontCopyVariation(base)) isEqual:original]);
+    UniChar character = 'm';
+    CGGlyph a, b;
+    CHECK(CTFontGetGlyphsForCharacters(base, &character, &a, 1) &&
+          CTFontGetGlyphsForCharacters(bold, &character, &b, 1) && a == b);
+    CHECK(!near(CTFontGetAdvancesForGlyphs(base, 1, &a, NULL, 1),
+                CTFontGetAdvancesForGlyphs(bold, 1, &b, NULL, 1)));
+    CTFontDescriptorRef attributes = NULL;
+    CGFontRef graphics = CTFontCopyGraphicsFont(bold, &attributes);
+    CHECK(graphics && attributes);
+    CTFontRef reconstructed = CTFontCreateWithGraphicsFont(graphics, 20, NULL, attributes);
+    CFRelease(attributes);
+    CGFontRelease(graphics);
+    CHECK(reconstructed && [take(CTFontCopyVariation(reconstructed)) isEqual:now]);
+    CFRelease(reconstructed);
+    CFRelease(bold);
+    CFRelease(base);
+}
 static void identity(CTFontRef f){CTFontDescriptorRef d=descriptor(@{(id)kCTFontNameAttribute:@"NotoSerif-Regular"});CTFontRef serif=CTFontCreateCopyWithAttributes(f,15,NULL,d);CFRelease(d);CHECK(serif);CHECK([take(CTFontCopyFamilyName(serif)) isEqual:@"Noto Serif"]);CHECK([take(CTFontCopyFamilyName(f)) isEqual:@"Noto Sans"]);CHECK(near(CTFontGetSize(serif),15));CFRelease(serif);d=descriptor(@{(id)kCTFontFamilyNameAttribute:@"Noto Serif"});serif=CTFontCreateCopyWithAttributes(f,0,NULL,d);CFRelease(d);CHECK(serif&&[take(CTFontCopyFamilyName(serif)) isEqual:@"Noto Serif"]);CFRelease(serif);}
 int main(int argc,char **argv){@autoreleasepool{CHECK(argc==4);CTFontRef f=NULL;catalogs([NSString stringWithUTF8String:argv[1]],[NSString stringWithUTF8String:argv[2]],&f);glyphs(f);memoryFont([NSString stringWithUTF8String:argv[1]]);snapshots(f);variation([NSString stringWithUTF8String:argv[3]]);identity(f);CFRelease(f);CHECK(CTGetCoreTextVersion()==0x70000);printf("coretext-fonts: %d checks; real catalog/TTC, names, glyph metrics/outlines, copy ownership, snapshots, variation and identity passed\n",checks);}return 0;}

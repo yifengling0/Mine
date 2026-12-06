@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #import "FoundationPrivate.h"
+#import "MineURLTransfer.h"
 #import "MineSuffixRules.hpp"
 #import <Foundation/Foundation.h>
+#import <Foundation/MineValueShims.h>
 #import <Foundation/NSHTTPCookieStorage.h>
 #include <algorithm>
 #include <charconv>
@@ -50,7 +52,7 @@ bool clean(NSString *s) {
     }
     return true;
 }
-NSString *canonical(NSString *s) {
+NSString *convertHost(NSString *s, bool ascii) {
     s = s.lowercaseString;
     if (!s.length)
         return nil;
@@ -60,17 +62,21 @@ NSString *canonical(NSString *s) {
     if (!p)
         return nil;
     UErrorCode e = U_ZERO_ERROR;
-    UIDNA *id = uidna_openUTS46(UIDNA_NONTRANSITIONAL_TO_UNICODE, &e);
+    UIDNA *id = uidna_openUTS46(ascii ? UIDNA_NONTRANSITIONAL_TO_ASCII : UIDNA_NONTRANSITIONAL_TO_UNICODE, &e);
     if (!id)
         return nil;
     UIDNAInfo info = UIDNA_INFO_INITIALIZER;
     std::vector<char> out(strlen(p) * 4 + 32);
-    int n = uidna_nameToUnicodeUTF8(id, p, -1, out.data(), out.size(), &info, &e);
+    auto convert = ascii ? uidna_nameToASCII_UTF8 : uidna_nameToUnicodeUTF8;
+    int n = convert(id, p, -1, out.data(), out.size(), &info, &e);
     uidna_close(id);
     return U_SUCCESS(e) && !info.errors
                ? [[[NSString alloc] initWithBytes:out.data() length:n
                                          encoding:NSUTF8StringEncoding] autorelease]
                : nil;
+}
+NSString *canonical(NSString *host) {
+    return convertHost(host, false);
 }
 bool rule(std::string_view s) {
     return std::binary_search(std::begin(mine::cookies::suffixRules),
@@ -172,6 +178,18 @@ NSArray *headerCookies(NSString *s) {
     return parts;
 }
 } // namespace
+
+NSUInteger MineURLPublicSuffixLabelCount(NSString *host) {
+    NSString *domain = canonical(host);
+    if (!domain || ip(domain)) return 0;
+    if ([domain hasSuffix:@"."]) domain = [domain substringToIndex:domain.length - 1];
+    return domain.length ? suffixLength([domain componentsSeparatedByString:@"."]) : 0;
+}
+
+NSString *MineURLASCIIDisplayHost(NSString *host) {
+    return convertHost(host, true);
+}
+
 @interface NSHTTPCookie ()
 @property(readonly) NSString *mineHost;
 @property(readonly) BOOL mineHostOnly;
@@ -490,13 +508,18 @@ static NSString *cookieKey(NSHTTPCookie *c) {
                       object:self];
 }
 - (void)setCookies:(NSArray *)cookies forURL:(NSURL *)url mainDocumentURL:(NSURL *)main {
+    [self mineSetCookies:cookies forURL:url mainDocumentURL:main configuration:nil];
+}
+- (void)mineSetCookies:(NSArray *)cookies forURL:(NSURL *)url mainDocumentURL:(NSURL *)main
+         configuration:(NSURLSessionConfiguration *)configuration {
     NSString *host = canonical(url.host);
     if (!host)
         return;
     BOOL changed = NO;
     @synchronized(self) {
-        if (_cookieAcceptPolicy == NSHTTPCookieAcceptPolicyNever ||
-            (_cookieAcceptPolicy == NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain && main &&
+        NSHTTPCookieAcceptPolicy policy = configuration ? configuration.HTTPCookieAcceptPolicy : _cookieAcceptPolicy;
+        if (policy == NSHTTPCookieAcceptPolicyNever ||
+            (policy == NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain && main &&
              ![site(host) isEqual:site(canonical(main.host))]))
             return;
         BOOL secure = [url.scheme.lowercaseString isEqual:@"https"];

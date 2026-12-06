@@ -146,6 +146,22 @@ static void filePanels(NSWindow *parent) {
               [[open.URLs[0] lastPathComponent] isEqual:@"a.wav"] && [[open.URLs[1] lastPathComponent] isEqual:@"b.wav"]);
         [open beginSheetModalForWindow:parent completionHandler:^(NSModalResponse code){result=code;}];
         [open cancel:nil]; CHECK(result==NSModalResponseCancel && !open.URL && !open.URLs.count);
+        __block NSUInteger modelessCompletions = 0;
+        [open beginWithCompletionHandler:^(NSModalResponse code) {
+            CHECK(code == NSModalResponseOK && !open.visible && open.URLs.count == 1);
+            modelessCompletions++;
+        }];
+        CHECK(open.visible && !open.sheetParent && !NSApp.modalWindow && modelessCompletions == 0);
+        [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+        [open ok:nil];
+        CHECK(modelessCompletions == 1 && [open.URL.lastPathComponent isEqual:@"b.wav"]);
+        [open beginWithCompletionHandler:^(NSModalResponse code) {
+            CHECK(code == NSModalResponseCancel && !open.visible && !open.URL);
+            modelessCompletions++;
+        }];
+        [open close];
+        [open cancel:nil];
+        CHECK(modelessCompletions == 2);
         NSSavePanel *save=NSSavePanel.savePanel;
         save.directoryURL=dir; save.allowedFileTypes=@[@"m3u"]; save.nameFieldStringValue=@"Playlist";
         [NSRunLoop.mainRunLoop performInModes:@[NSModalPanelRunLoopMode] block:^{ [save ok:nil]; }];
@@ -185,8 +201,17 @@ int main(void) {
                 completionHandler:^(NSModalResponse r) {
                   [codes addObject:@(r)];
                 }];
+            [doc addChildWindow:one ordered:NSWindowAbove];
+            [doc addChildWindow:two ordered:NSWindowAbove];
             CHECK(doc.sheets.count == 2 && doc.attachedSheet == one && one.sheetParent == doc &&
                   one.visible && !two.visible);
+            CHECK([[one accessibilityAttributeValue:@"AXRole"] isEqual:NSAccessibilitySheetRole] &&
+                  [one accessibilityAttributeValue:@"AXParent"] == doc &&
+                  [one accessibilityAttributeValue:@"AXWindow"] == doc &&
+                  one.contentView.accessibilityWindow == doc &&
+                  one.contentView.accessibilityTopLevelUIElement == one &&
+                  [doc.accessibilityChildren containsObject:one] &&
+                  ![doc.accessibilityChildren containsObject:two]);
             sheetGeometry(one,NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView|NSWindowStyleMaskDocModalWindow,140,90);
             [app sendEvent:click(doc)];
             [app sendEvent:click(one)];
@@ -197,6 +222,8 @@ int main(void) {
                     [codes addObject:@(r)];
                   }];
             CHECK(doc.attachedSheet == critical && one.visible && critical.isKeyWindow);
+            CHECK([doc.accessibilityChildren containsObject:one] &&
+                  [doc.accessibilityChildren containsObject:critical]);
             sheetGeometry(critical,NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskDocModalWindow,140,90);
             [critical setContentSize:NSMakeSize(150,100)];
             sheetGeometry(critical,NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskDocModalWindow,150,100);
@@ -209,6 +236,9 @@ int main(void) {
             sheetGeometry(critical,NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskDocModalWindow,150,100);
             [doc endSheet:one returnCode:23];
             CHECK(two.visible && two.isKeyWindow && !one.sheetParent);
+            CHECK([[one accessibilityAttributeValue:@"AXRole"] isEqual:NSAccessibilityWindowRole] &&
+                  ![doc.accessibilityChildren containsObject:one] &&
+                  [doc.accessibilityChildren containsObject:two]);
             sheetGeometry(one,NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskFullSizeContentView|NSWindowStyleMaskDocModalWindow,140,90);
             sheetGeometry(two,NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskUtilityWindow|NSWindowStyleMaskDocModalWindow,140,90);
             [one orderOut:nil];CHECK(one.isSheet && !one.visible);

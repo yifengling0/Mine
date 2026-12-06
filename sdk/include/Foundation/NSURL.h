@@ -23,6 +23,8 @@ FOUNDATION_EXPORT NSURLResourceKey const NSURLIsUbiquitousItemKey, NSURLIsUserIm
 FOUNDATION_EXPORT NSURLResourceKey const NSURLLabelNumberKey, NSURLLinkCountKey, NSURLLocalizedLabelKey;
 FOUNDATION_EXPORT NSURLResourceKey const NSURLLocalizedTypeDescriptionKey, NSURLPathKey, NSURLPreferredIOBlockSizeKey;
 FOUNDATION_EXPORT NSURLResourceKey const NSURLTotalFileAllocatedSizeKey, NSURLTotalFileSizeKey, NSURLTypeIdentifierKey;
+FOUNDATION_EXPORT NSURLResourceKey const NSURLContentTypeKey;
+FOUNDATION_EXPORT NSURLResourceKey const NSURLQuarantinePropertiesKey;
 FOUNDATION_EXPORT NSURLResourceKey const NSURLUbiquitousItemDownloadingErrorKey, NSURLUbiquitousItemDownloadingStatusKey, NSURLUbiquitousItemHasUnresolvedConflictsKey;
 FOUNDATION_EXPORT NSURLResourceKey const NSURLUbiquitousItemIsDownloadedKey;
 typedef NSString *NSURLUbiquitousItemDownloadingStatus __attribute__((swift_wrapper(struct)));
@@ -58,8 +60,11 @@ FOUNDATION_EXPORT NSURLFileResourceType const NSURLFileResourceTypeSocket, NSURL
 @interface NSURL : NSObject <NSCopying>
 + (instancetype)URLWithString:(NSString *)string;
 + (instancetype)URLWithString:(NSString *)string relativeToURL:(NSURL *)base;
++ (instancetype)URLWithDataRepresentation:(NSData *)data relativeToURL:(NSURL *)base;
 - (instancetype)initWithString:(NSString *)string;
 - (instancetype)initWithString:(NSString *)string relativeToURL:(NSURL *)base;
+- (instancetype)initWithDataRepresentation:(NSData *)data relativeToURL:(NSURL *)base;
+@property(readonly, copy) NSData *dataRepresentation;
 + (instancetype)fileURLWithPath:(NSString *)path;
 + (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)directory;
 + (instancetype)fileURLWithPath:(NSString *)path relativeToURL:(NSURL *)base;
@@ -98,6 +103,10 @@ FOUNDATION_EXPORT NSURLFileResourceType const NSURLFileResourceTypeSocket, NSURL
                                    options:(NSURLBookmarkResolutionOptions)options
                              relativeToURL:(NSURL *)relativeURL
                        bookmarkDataIsStale:(BOOL *)stale error:(NSError **)error;
++ (NSData * _Nullable)bookmarkDataWithContentsOfURL:(NSURL *)url error:(NSError **)error;
++ (instancetype)URLByResolvingAliasFileAtURL:(NSURL *)url
+                                     options:(NSURLBookmarkResolutionOptions)options
+                                       error:(NSError **)error;
 + (NSDictionary *)resourceValuesForKeys:(NSArray<NSURLResourceKey> *)keys fromBookmarkData:(NSData *)bookmark;
 - (BOOL)startAccessingSecurityScopedResource;
 - (void)stopAccessingSecurityScopedResource;
@@ -126,6 +135,7 @@ FOUNDATION_EXPORT NSURLFileResourceType const NSURLFileResourceTypeSocket, NSURL
     *percentEncodedPath, *percentEncodedQuery, *percentEncodedFragment;
 @property(copy) NSNumber *port;
 @property(copy) NSArray<NSURLQueryItem *> *queryItems;
+@property(copy) NSArray<NSURLQueryItem *> *percentEncodedQueryItems;
 @property(readonly, copy) NSString *string;
 @property(readonly, copy) NSURL *URL;
 - (NSURL *)URLRelativeToURL:(NSURL *)base;

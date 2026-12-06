@@ -71,9 +71,9 @@ class Reader {
         case 3:
             return @((int64_t)c.integer(8));
         case 4:
-            return @YES;
-        case 5:
             return @NO;
+        case 5:
+            return @YES;
         case 6: {
             uint32_t bits = c.integer(4);
             float v;

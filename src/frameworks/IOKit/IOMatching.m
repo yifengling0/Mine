@@ -3,6 +3,7 @@
 #import <Foundation/NSDictionary.h>
 #import <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
+#include <IOKit/IOCFPlugIn.h>
 #include <mine/iokit_abi.h>
 #include <iconv.h>
 #include <string.h>
@@ -245,3 +246,140 @@ kern_return_t IOServiceOpen(io_service_t service,task_t task,uint32_t type,io_co
     return kIOReturnUnsupported;
 }
 kern_return_t IOServiceClose(io_connect_t connection) { return IOObjectRelease(connection); }
+
+static boolean_t isService(io_service_t service) {
+    struct mine_iokit_info info;
+    return !mine_iokit_info(service, &info) && !(info.flags & MINE_IOKIT_ITERATOR);
+}
+
+kern_return_t IOServiceAuthorize(io_service_t service, uint32_t options) {
+    if (options & ~kIOServiceInteractionAllowed) return kIOReturnBadArgument;
+    return isService(service) ? kIOReturnNotPrivileged : kIOReturnNoDevice;
+}
+
+kern_return_t IOCreatePlugInInterfaceForService(io_service_t service, CFUUIDRef pluginType,
+        CFUUIDRef interfaceType, IOCFPlugInInterface ***interface, SInt32 *score) {
+    if (interface) *interface = NULL;
+    if (score) *score = 0;
+    if (!interface || !pluginType || !interfaceType) return kIOReturnBadArgument;
+    // The synchronous registry has no native IOKit user-client plug-in factories.
+    return isService(service) ? kIOReturnUnsupported : kIOReturnNoDevice;
+}
+
+kern_return_t IOServiceGetBusyState(io_service_t service, uint32_t *busy) {
+    if (!busy) return kIOReturnBadArgument;
+    if (!isService(service)) return kIOReturnNoDevice;
+    *busy = 0;
+    return KERN_SUCCESS;
+}
+
+kern_return_t IOKitGetBusyState(mach_port_t port, uint32_t *busy) {
+    if (!busy) return kIOReturnBadArgument;
+    if (port != kIOMainPortDefault && !mine_iokit_valid_main(port)) return KERN_INVALID_NAME;
+    *busy = 0;
+    return KERN_SUCCESS;
+}
+
+kern_return_t IOServiceWaitQuiet(io_service_t service, mach_timespec_t *timeout) {
+    if (timeout && (timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000))
+        return kIOReturnBadArgument;
+    uint32_t busy;
+    return IOServiceGetBusyState(service, &busy);
+}
+
+kern_return_t IOKitWaitQuiet(mach_port_t port, mach_timespec_t *timeout) {
+    if (timeout && (timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000))
+        return kIOReturnBadArgument;
+    uint32_t busy;
+    return IOKitGetBusyState(port, &busy);
+}
+
+io_registry_entry_t IORegistryGetRootEntry(mach_port_t port) {
+    NSDictionary *matching = @{@"IOProviderClass": @"IORegistryEntry", @"IONameMatch": @"Root"};
+    io_registry_entry_t entry = IOServiceGetMatchingService(port, (CFDictionaryRef)[matching retain]);
+    if (!entry) return IO_OBJECT_NULL;
+    struct mine_iokit_info info;
+    if (!mine_iokit_info(entry, &info) && (info.flags & MINE_IOKIT_REGISTRY_ROOT)) return entry;
+    IOObjectRelease(entry);
+    return IO_OBJECT_NULL;
+}
+
+kern_return_t IORegistryEntryGetPath(io_registry_entry_t entry, const io_name_t plane, io_string_t path) {
+    if (!plane || !path) return kIOReturnBadArgument;
+    path[0] = 0;
+    if (strcmp(plane, "IOService")) return kIOReturnUnsupported;
+    kern_return_t status = IOObjectRetain(entry);
+    if (status) return status;
+    char components[sizeof(io_string_t)];
+    char *start = components + sizeof(components) - 1;
+    *start = 0;
+    io_registry_entry_t current = entry;
+    for (;;) {
+        struct mine_iokit_info info;
+        status = mine_iokit_info(current, &info);
+        if (status || (info.flags & MINE_IOKIT_REGISTRY_ROOT)) break;
+        if (info.flags & MINE_IOKIT_ITERATOR) {
+            status = kIOReturnBadArgument;
+            break;
+        }
+        const char *name = info.name[0] ? info.name : info.class_name;
+        size_t length = strlen(name);
+        if (!length || strchr(name, '/') || length + 1 > (size_t)(start - components)) {
+            status = kIOReturnNoResources;
+            break;
+        }
+        start -= length;
+        memcpy(start, name, length);
+        *--start = '/';
+        io_registry_entry_t parent = IO_OBJECT_NULL;
+        status = IORegistryEntryGetParentEntry(current, plane, &parent);
+        if (status) break;
+        IOObjectRelease(current);
+        current = parent;
+    }
+    IOObjectRelease(current);
+    if (status) return status;
+    static const char prefix[] = "IOService:";
+    const char *suffix = *start ? start : "/";
+    size_t length = strlen(suffix);
+    if (sizeof(prefix) + length > sizeof(io_string_t)) return kIOReturnNoResources;
+    memcpy(path, prefix, sizeof(prefix) - 1);
+    memcpy(path + sizeof(prefix) - 1, suffix, length + 1);
+    return KERN_SUCCESS;
+}
+
+io_registry_entry_t IORegistryEntryFromPath(mach_port_t port, const io_string_t path) {
+    if (!path || !path[0]) return IO_OBJECT_NULL;
+    if (port != kIOMainPortDefault && !mine_iokit_valid_main(port)) return IO_OBJECT_NULL;
+    if (!strcmp(path, "IODeviceTree:/"))
+        return IOServiceGetMatchingService(port, IOServiceMatching("IOPlatformExpertDevice"));
+    if (!strcmp(path, "IOService:/")) return IORegistryGetRootEntry(port);
+    if (strncmp(path, "IOService:/", sizeof("IOService:/") - 1)) return IO_OBJECT_NULL;
+    io_iterator_t iterator = IO_OBJECT_NULL;
+    if (IORegistryCreateIterator(port, "IOService", 0, &iterator)) return IO_OBJECT_NULL;
+    io_registry_entry_t entry;
+    while ((entry = IOIteratorNext(iterator))) {
+        io_string_t candidate;
+        if (!IORegistryEntryGetPath(entry, "IOService", candidate) && !strcmp(candidate, path)) break;
+        IOObjectRelease(entry);
+    }
+    IOObjectRelease(iterator);
+    return entry;
+}
+kern_return_t IOConnectCallMethod(mach_port_t connection, uint32_t selector,
+                                  const uint64_t *input, uint32_t inputCnt,
+                                  const void *inputStruct, size_t inputStructCnt,
+                                  uint64_t *output, uint32_t *outputCnt,
+                                  void *outputStruct, size_t *outputStructCnt) {
+    (void)selector; (void)input; (void)inputCnt; (void)inputStruct; (void)inputStructCnt;
+    (void)output; (void)outputStruct;
+    if (outputCnt) *outputCnt = 0;
+    if (outputStructCnt) *outputStructCnt = 0;
+    return connection == IO_OBJECT_NULL ? kIOReturnBadArgument : kIOReturnUnsupported;
+}
+kern_return_t IOConnectCallStructMethod(mach_port_t connection, uint32_t selector,
+                                        const void *inputStruct, size_t inputStructCnt,
+                                        void *outputStruct, size_t *outputStructCnt) {
+    return IOConnectCallMethod(connection, selector, NULL, 0, inputStruct, inputStructCnt,
+                               NULL, NULL, outputStruct, outputStructCnt);
+}

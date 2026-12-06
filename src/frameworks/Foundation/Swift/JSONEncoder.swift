@@ -199,6 +199,7 @@ open class JSONEncoder {
         let nonConformingFloatEncodingStrategy: NonConformingFloatEncodingStrategy
         let keyEncodingStrategy: KeyEncodingStrategy
         let userInfo: [CodingUserInfoKey: Any]
+        var usesPropertyListTypes = false
     }
 
     /// The options set on the top-level encoder.
@@ -231,8 +232,10 @@ open class JSONEncoder {
         return Data(bytes)
     }
 
-    func encodeAsJSONValue<T: Encodable>(_ value: T) throws -> JSONValue {
-        let encoder = JSONEncoderImpl(options: self.options, codingPath: [])
+    func encodeAsJSONValue<T: Encodable>(_ value: T, usesPropertyListTypes: Bool = false) throws -> JSONValue {
+        var options = self.options
+        options.usesPropertyListTypes = usesPropertyListTypes
+        let encoder = JSONEncoderImpl(options: options, codingPath: [])
         guard let topLevel = try encoder.wrapEncodable(value, for: nil) else {
             throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "Top-level \(T.self) did not encode any values."))
         }
@@ -442,9 +445,9 @@ extension JSONEncoderImpl: _SpecialTreatmentEncoder {
             return try self.wrapDate(date, for: nil)
         case let data as Data:
             return try self.wrapData(data, for: nil)
-        case let url as URL:
+        case let url as URL where !options.usesPropertyListTypes:
             return .string(url.absoluteString)
-        case let decimal as Decimal:
+        case let decimal as Decimal where !options.usesPropertyListTypes:
             return .number(decimal.description)
         case let object as [String: Encodable]: // this emits a warning, but it works perfectly
             return try self.wrapObject(object, for: nil)
@@ -463,6 +466,9 @@ private protocol _SpecialTreatmentEncoder {
 
 extension _SpecialTreatmentEncoder {
     @inline(__always) fileprivate func wrapFloat<F: FloatingPoint & CustomStringConvertible>(_ float: F, for additionalKey: CodingKey?) throws -> JSONValue {
+        if options.usesPropertyListTypes {
+            return .number(float.description)
+        }
         guard !float.isNaN, !float.isInfinite else {
             if case .convertToString(let posInfString, let negInfString, let nanString) = self.options.nonConformingFloatEncodingStrategy {
                 switch float {
@@ -500,9 +506,9 @@ extension _SpecialTreatmentEncoder {
             return try self.wrapDate(date, for: additionalKey)
         case let data as Data:
             return try self.wrapData(data, for: additionalKey)
-        case let url as URL:
+        case let url as URL where !options.usesPropertyListTypes:
             return .string(url.absoluteString)
-        case let decimal as Decimal:
+        case let decimal as Decimal where !options.usesPropertyListTypes:
             return .number(decimal.description)
         case let object as _JSONStringDictionaryEncodableMarker:
             return try self.wrapObject(object as! [String: Encodable], for: additionalKey)
@@ -514,6 +520,7 @@ extension _SpecialTreatmentEncoder {
     }
 
     func wrapDate(_ date: Date, for additionalKey: CodingKey?) throws -> JSONValue {
+        if options.usesPropertyListTypes { return .date(date) }
         switch self.options.dateEncodingStrategy {
         case .deferredToDate:
             let encoder = self.getEncoder(for: additionalKey)
@@ -545,6 +552,7 @@ extension _SpecialTreatmentEncoder {
     }
 
     func wrapData(_ data: Data, for additionalKey: CodingKey?) throws -> JSONValue {
+        if options.usesPropertyListTypes { return .data(data) }
         switch self.options.dataEncodingStrategy {
         case .deferredToData:
             let encoder = self.getEncoder(for: additionalKey)
@@ -997,6 +1005,8 @@ extension JSONValue {
                 self.encodeString(string, to: &bytes)
             case .number(let string):
                 bytes.append(contentsOf: string.utf8)
+            case .date, .data:
+                preconditionFailure("Property list types cannot appear in JSON output")
             case .array(let array):
                 var iterator = array.makeIterator()
                 bytes.append(._openbracket)
@@ -1056,6 +1066,8 @@ extension JSONValue {
                 self.encodeString(string, to: &bytes)
             case .number(let string):
                 bytes.append(contentsOf: string.utf8)
+            case .date, .data:
+                preconditionFailure("Property list types cannot appear in JSON output")
             case .array(let array):
                 var iterator = array.makeIterator()
                 bytes.append(contentsOf: [._openbracket, ._newline])

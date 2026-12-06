@@ -33,8 +33,12 @@ public struct Notification : ReferenceConvertible, Equatable, Hashable {
         self.userInfo = userInfo
     }
 
-    public init(name: NSNotificationName, object: Any? = nil, userInfo: [AnyHashable : Any]? = nil) {
+    public init(name: NSString, object: Any? = nil, userInfo: [AnyHashable : Any]? = nil) {
         self.init(name: Name(rawValue: name as String), object: object, userInfo: userInfo)
+    }
+
+    public init(name: NSNotification.Name, object: Any? = nil, userInfo: [AnyHashable : Any]? = nil) {
+        self.init(name: Name(rawValue: name.rawValue), object: object, userInfo: userInfo)
     }
 
     public var description: String { name.rawValue }

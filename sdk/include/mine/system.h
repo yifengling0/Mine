@@ -80,7 +80,9 @@ struct timespec {
 #define RTLD_NOLOAD 16
 #define RTLD_NODELETE 0x80
 #define RTLD_FIRST 0x100
+#define RTLD_NEXT ((void *)-1)
 #define RTLD_DEFAULT ((void *)-2)
+#define RTLD_SELF ((void *)-3)
 ssize_t write(int, const void *, size_t);
 ssize_t read(int, void *, size_t);
 int close(int);
@@ -122,6 +124,8 @@ int pthread_attr_setdetachstate(pthread_attr_t *, int);
 int pthread_attr_getdetachstate(const pthread_attr_t *, int *);
 int pthread_attr_setstacksize(pthread_attr_t *, size_t);
 int pthread_attr_getstacksize(const pthread_attr_t *, size_t *);
+int pthread_attr_setstack(pthread_attr_t *, void *, size_t);
+int pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
 int pthread_attr_setguardsize(pthread_attr_t *, size_t);
 int pthread_attr_getguardsize(const pthread_attr_t *, size_t *);
 int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
@@ -182,6 +186,7 @@ int pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 int pthread_cond_timedwait_relative_np(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
 int pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
 int pthread_cond_signal(pthread_cond_t *);
+int pthread_cond_signal_thread_np(pthread_cond_t *, pthread_t);
 int pthread_cond_broadcast(pthread_cond_t *);
 int pthread_rwlockattr_init(pthread_rwlockattr_t *);
 int pthread_rwlockattr_destroy(pthread_rwlockattr_t *);

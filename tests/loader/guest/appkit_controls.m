@@ -14,6 +14,16 @@
 int main(void) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
+        State *buttonTarget = [State new];
+        NSImage *icon = [[NSImage alloc] initWithSize:NSMakeSize(18, 18)];
+        NSButton *imageButton = [NSButton buttonWithImage:icon target:buttonTarget action:@selector(command:)];
+        NSButton *labelButton = [NSButton buttonWithTitle:@"Open" image:icon target:buttonTarget action:@selector(command:)];
+        CHECK(imageButton.image == icon && imageButton.imagePosition == NSImageOnly && !imageButton.title.length);
+        CHECK(labelButton.image == icon && labelButton.imagePosition == NSImageLeading && [labelButton.title isEqual:@"Open"]);
+        CHECK(NSWidth(imageButton.frame) >= 18 && NSWidth(labelButton.frame) >= NSWidth(imageButton.frame));
+        [imageButton performClick:nil];
+        [labelButton performClick:nil];
+        CHECK(buttonTarget.commands == 2);
         State *state = [State new];
         state.level = 1;
         NSButton *check = [NSButton checkboxWithTitle:@"Enable"
@@ -65,6 +75,8 @@ int main(void) {
         NSFont *font = [NSFont systemFontOfSize:19];
         CHECK(font.numberOfGlyphs > 2 && font.ascender > 0 && font.descender <= 0 &&
               font.fontName.length);
+        CHECK([NSFont toolTipsFontOfSize:0].pointSize == 11);
+        CHECK([NSFont toolTipsFontOfSize:15].pointSize == 15);
         NSSize small = [@"office" sizeWithAttributes:@{NSFontAttributeName : font}];
         NSSize large =
             [@"office" sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:38]}];

@@ -2,6 +2,7 @@
 #import "AppKitPrivate.h"
 #import <CoreFoundation/CFPreferences.h>
 #import <CoreServices/UTType.h>
+#import <CoreServices/LaunchServices.h>
 #include <mine/workspace_abi.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,8 @@
 NSNotificationName const NSWorkspaceDidWakeNotification=@"NSWorkspaceDidWakeNotification";
 NSNotificationName const NSWorkspaceDidLaunchApplicationNotification=@"NSWorkspaceDidLaunchApplicationNotification";
 NSNotificationName const NSWorkspaceActiveSpaceDidChangeNotification=@"NSWorkspaceActiveSpaceDidChangeNotification";
+NSNotificationName const NSWorkspaceSessionDidBecomeActiveNotification=@"NSWorkspaceSessionDidBecomeActiveNotification";
+NSNotificationName const NSWorkspaceSessionDidResignActiveNotification=@"NSWorkspaceSessionDidResignActiveNotification";
 NSNotificationName const NSWorkspaceDidRenameVolumeNotification=@"NSWorkspaceDidRenameVolumeNotification";
 NSNotificationName const NSWorkspaceWillUnmountNotification=@"NSWorkspaceWillUnmountNotification";
 NSString *const NSWorkspaceVolumeURLKey=@"NSWorkspaceVolumeURLKey";
@@ -79,7 +82,7 @@ static NSDictionary *volumes(void) {
     }
     free(rows);return result;
 }
-static NSBundle *findInstalled(NSString *query,BOOL identifier) {
+static NSBundle *findInstalled(NSString *query,BOOL identifier, NSMutableOrderedSet *urls) {
     if(!query.length)return nil;
     NSFileManager *fm=NSFileManager.defaultManager;
     if(!identifier && query.isAbsolutePath){
@@ -93,7 +96,10 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
             BOOL matches=identifier ? [query isEqual:bundle.bundleIdentifier]
                 : [query isEqual:name] || [query isEqual:name.stringByDeletingPathExtension]
                   || [query isEqual:[bundle objectForInfoDictionaryKey:@"CFBundleName"]];
-            if(matches && [fm isExecutableFileAtPath:bundle.executablePath])return bundle;
+            if(matches && [fm isExecutableFileAtPath:bundle.executablePath]) {
+                if (!urls) return bundle;
+                [urls addObject:bundle.bundleURL];
+            }
         }
     }
     return nil;
@@ -116,7 +122,24 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
 - (NSRunningApplication *)frontmostApplication {
     return NSApp.keyWindow ? NSRunningApplication.currentApplication : nil;
 }
+- (NSRunningApplication *)menuBarOwningApplication {
+    return self.frontmostApplication;
+}
+- (void)noteFileSystemChanged:(NSString *)path {
+    // Workspace file information is queried on demand. FSEvents observers
+    // receive the underlying filesystem operation through their own streams.
+    (void)path;
+}
 - (NSArray *)runningApplications { return [NSRunningApplication mineRunningApplications]; }
+- (BOOL)isVoiceOverEnabled {
+    return accessibilityDisplayPreference(CFSTR("voiceOverOnOffKey"));
+}
+- (BOOL)isSwitchControlEnabled {
+    return accessibilityDisplayPreference(CFSTR("switchControlOnOffKey"));
+}
+- (BOOL)accessibilityDisplayShouldDifferentiateWithoutColor {
+    return accessibilityDisplayPreference(CFSTR("differentiateWithoutColor"));
+}
 - (BOOL)accessibilityDisplayShouldIncreaseContrast {
     return accessibilityDisplayPreference(CFSTR("increaseContrast"));
 }
@@ -129,6 +152,12 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
 - (BOOL)accessibilityDisplayShouldReduceTransparency {
     return accessibilityDisplayPreference(CFSTR("reduceTransparency"));
 }
+static NSImage *workspaceFallbackIcon(BOOL directory) {
+    NSString *name = directory ? NSImageNameFolder : NSImageNameMultipleDocuments;
+    NSImage *icon = [[[NSImage imageNamed:name] copy] autorelease];
+    icon.size = NSMakeSize(32, 32);
+    return icon;
+}
 - (NSImage *)iconForFile:(NSString *)path {
     BOOL directory=NO;
     if(!path || ![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory])return nil;
@@ -139,7 +168,8 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
         if(image)return [[image copy] autorelease];
     }
     void *bytes=NULL;size_t length=0;
-    if(mine_workspace_icon(path.fileSystemRepresentation,0,&bytes,&length))return nil;
+    int status = mine_workspace_icon(path.fileSystemRepresentation, 0, &bytes, &length);
+    if (status) return status == ENOTSUP ? workspaceFallbackIcon(directory) : nil;
     NSData *data=[NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:YES];
     NSImage *image=[[[NSImage alloc] initWithData:data] autorelease];image.size=NSMakeSize(32,32);return image;
 }
@@ -152,7 +182,8 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
         mime=[@"file" stringByAppendingPathExtension:type];contentType=2;
     }}
     void *bytes=NULL;size_t length=0;
-    if(mine_workspace_icon(mime.UTF8String,contentType,&bytes,&length))return nil;
+    int status = mine_workspace_icon(mime.UTF8String, contentType, &bytes, &length);
+    if (status) return status == ENOTSUP ? workspaceFallbackIcon([mime isEqualToString:@"inode/directory"]) : nil;
     NSData *data=[NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:YES];
     NSImage *image=[[[NSImage alloc] initWithData:data] autorelease];image.size=NSMakeSize(32,32);return image;
 }
@@ -162,17 +193,34 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
 }
 - (NSString *)absolutePathForAppBundleWithIdentifier:(NSString *)identifier {
     NSRunningApplication *running=[NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].firstObject;
-    return running.bundleURL.path ?: findInstalled(identifier,YES).bundlePath;
+    return running.bundleURL.path ?: findInstalled(identifier,YES,nil).bundlePath;
+}
+- (NSArray<NSURL *> *)URLsForApplicationsWithBundleIdentifier:(NSString *)identifier {
+    if (!identifier.length) return @[];
+    NSMutableOrderedSet *urls = [NSMutableOrderedSet orderedSet];
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier]) {
+        if (app.bundleURL) [urls addObject:app.bundleURL];
+    }
+    findInstalled(identifier, YES, urls);
+    return urls.array;
 }
 - (NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)identifier {
     NSString *path=[self absolutePathForAppBundleWithIdentifier:identifier];
     return path ? [NSURL fileURLWithPath:path isDirectory:YES] : nil;
 }
+- (NSURL *)URLForApplicationToOpenURL:(NSURL *)url {
+    return [(NSURL *)LSCopyDefaultApplicationURLForURL((CFURLRef)url, kLSRolesAll, NULL) autorelease];
+}
+- (BOOL)isFilePackageAtPath:(NSString *)path {
+    NSURL *url = path.length ? [NSURL fileURLWithPath:path] : nil;
+    NSNumber *package = nil;
+    return [url getResourceValue:&package forKey:NSURLIsPackageKey error:NULL] && package.boolValue;
+}
 - (NSString *)fullPathForApplication:(NSString *)name {
     for(NSRunningApplication *app in self.runningApplications)
         if([name isEqual:app.localizedName] || [name isEqual:app.bundleURL.lastPathComponent] ||
             [name isEqual:app.bundleURL.lastPathComponent.stringByDeletingPathExtension])return app.bundleURL.path;
-    return findInstalled(name,NO).bundlePath;
+    return findInstalled(name,NO,nil).bundlePath;
 }
 - (BOOL)unmountAndEjectDeviceAtPath:(NSString *)path {
     if (!path.length) return NO;
@@ -277,6 +325,10 @@ static NSBundle *findInstalled(NSString *query,BOOL identifier) {
     if(events&MINE_WORKSPACE_SLEEP)[_center postNotificationName:NSWorkspaceWillSleepNotification object:self];
     if(events&MINE_WORKSPACE_WAKE)[_center postNotificationName:NSWorkspaceDidWakeNotification object:self];
     if(events&MINE_WORKSPACE_SHUTDOWN)[_center postNotificationName:NSWorkspaceWillPowerOffNotification object:self];
+    if(events&MINE_WORKSPACE_SESSION_ACTIVE)
+        [_center postNotificationName:NSWorkspaceSessionDidBecomeActiveNotification object:self];
+    if(events&MINE_WORKSPACE_SESSION_INACTIVE)
+        [_center postNotificationName:NSWorkspaceSessionDidResignActiveNotification object:self];
     char *unmountPath, *unmountName;
     while (!mine_workspace_monitor_take_unmount(_monitor,&unmountPath,&unmountName)) {
         NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:unmountPath length:strlen(unmountPath)];

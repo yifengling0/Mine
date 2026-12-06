@@ -49,6 +49,16 @@ struct Edges {
         last=next;
     }
     void close() { if (opened) line(start); opened=false; }
+    bool boundsRectangle(CGRect bounds) const {
+        if (segments.size() != 2) return false;
+        const Segment &a = segments[0], &b = segments[1];
+        return a.first.x == a.last.x && b.first.x == b.last.x &&
+            std::min(a.first.x, b.first.x) == CGRectGetMinX(bounds) &&
+            std::max(a.first.x, b.first.x) == CGRectGetMaxX(bounds) &&
+            a.first.x != b.first.x && a.first.y == b.last.y && a.last.y == b.first.y &&
+            std::min(a.first.y, a.last.y) == CGRectGetMinY(bounds) &&
+            std::max(a.first.y, a.last.y) == CGRectGetMaxY(bounds);
+    }
     void cubic(CGPoint a,CGPoint b,CGPoint c,CGPoint d,unsigned depth=0) {
         double total=distance(a,b)+distance(b,c)+distance(c,d);
         if (depth==10 || total-distance(a,d)<0.2) { line(d); return; }
@@ -217,6 +227,24 @@ static bool placeLines(MineCTFrame *frame,CTTypesetterRef typesetter,NSAttribute
     LineBreaks breaks(text);
     double top=CGRectGetMaxY(frame->bounds), bottom=CGRectGetMinY(frame->bounds);
     if (!std::isfinite(top) || !std::isfinite(bottom) || !std::isfinite(CGRectGetWidth(frame->bounds))) return false;
+    const bool rectangle = edges.boundsRectangle(frame->bounds);
+    if (rectangle) {
+        // Measure from the top so finite line heights still advance within a DBL_MAX rectangle.
+        top = 0;
+        bottom = -CGRectGetHeight(frame->bounds);
+    }
+    const double initialTop = top;
+    auto availableInterval = [&](double lineHeight, bool rtl) {
+        if (rectangle)
+            return Interval{CGRectGetMinX(frame->bounds), CGRectGetMaxX(frame->bounds)};
+        return lineInterval(edges, top, top - lineHeight, frame->evenOdd, rtl);
+    };
+    auto retryBelow = [&](double step) {
+        const double nextTop = top - step;
+        if (rectangle || !(nextTop < top)) return false;
+        top = nextTop;
+        return true;
+    };
     CFIndex cursor=requested.location,stop=NSMaxRange(requested), paragraphEnd=cursor;
     Paragraph paragraph;
     bool first=true,rtl=false;
@@ -246,7 +274,7 @@ static bool placeLines(MineCTFrame *frame,CTTypesetterRef typesetter,NSAttribute
             CFRelease(estimate.ref);
             if (top-ascent-descent<bottom) break;
             double indent=std::max(0.0,first?paragraph.firstIndent:paragraph.indent);
-            Interval interval=lineInterval(edges,top,top-ascent-descent,frame->evenOdd,rtl);
+            Interval interval=availableInterval(ascent+descent,rtl);
             auto applyIndents=[&](Interval span) {
                 if (rtl) {
                     double base=span.right;
@@ -260,22 +288,33 @@ static bool placeLines(MineCTFrame *frame,CTTypesetterRef typesetter,NSAttribute
                 return span;
             };
             interval=applyIndents(interval);
-            if (interval.right<=interval.left) { top-=std::max(1.0,(ascent+descent)*0.5); continue; }
+            const double retryStep = std::max(1.0,(ascent+descent)*0.5);
+            if (interval.right<=interval.left) {
+                if (!retryBelow(retryStep)) break;
+                continue;
+            }
             Line line=fittingLine(breaks,selected,cursor,paragraphEnd,paragraph.mode,interval.right-interval.left);
             if (cursor<paragraphEnd && !line.ref) {
-                top-=std::max(1.0,(ascent+descent)*0.5);
+                if (!retryBelow(retryStep)) break;
                 continue;
             }
             if (line.ref && (line.ascent>ascent || line.descent>descent)) {
                 ascent=std::max(ascent,(double)line.ascent);
                 descent=std::max(descent,(double)line.descent);
-                Interval actual=applyIndents(lineInterval(edges,top,top-ascent-descent,frame->evenOdd,rtl));
+                Interval actual=applyIndents(availableInterval(ascent+descent,rtl));
                 if (top-ascent-descent<bottom) { CFRelease(line.ref); break; }
-                if (actual.right<=actual.left) { CFRelease(line.ref); top-=(ascent+descent)*0.5; continue; }
+                if (actual.right<=actual.left) {
+                    CFRelease(line.ref);
+                    if (!retryBelow((ascent+descent)*0.5)) break;
+                    continue;
+                }
                 if (line.width>actual.right-actual.left && paragraph.mode<kCTLineBreakByClipping) {
                     CFRelease(line.ref);
                     line=fittingLine(breaks,selected,cursor,paragraphEnd,paragraph.mode,actual.right-actual.left);
-                    if (!line.ref) { top-=(ascent+descent)*0.5; continue; }
+                    if (!line.ref) {
+                        if (!retryBelow((ascent+descent)*0.5)) break;
+                        continue;
+                    }
                 }
                 interval=actual;
             }
@@ -294,9 +333,9 @@ static bool placeLines(MineCTFrame *frame,CTTypesetterRef typesetter,NSAttribute
                 double x=interval.left+CTLineGetPenOffsetForFlush(line.ref,flush,width);
                 @try {
                     frame->measured.width=std::max(frame->measured.width,indent+line.width);
-                    frame->measured.height=std::max(frame->measured.height,CGRectGetMaxY(frame->bounds)-top+ascent+descent);
+                    frame->measured.height=std::max(frame->measured.height,initialTop-top+ascent+descent);
                     [lines addObject:(id)line.ref];
-                    frame->origins.push_back({x-frame->bounds.origin.x,top-ascent-frame->bounds.origin.y});
+                    frame->origins.push_back({x-frame->bounds.origin.x,top-ascent-bottom});
                 } @finally { CFRelease(line.ref); }
             }
             double height=(ascent+descent)*(paragraph.multiple>0?paragraph.multiple:1.0);

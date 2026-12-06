@@ -114,6 +114,9 @@ double jn(int,double);
 double y0(double);
 double y1(double);
 double yn(int,double);
+double lgamma_r(double, int *);
+float lgammaf_r(float, int *);
+long double lgammal_r(long double, int *);
 #undef MINE_MATH_UNARY
 #undef MINE_MATH_BINARY
 #define MINE_MATH_OTHER(type, suffix)                                                              \

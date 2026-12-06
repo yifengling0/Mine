@@ -51,3 +51,9 @@ enum {
 - (NSString *)replacementStringForResult:(NSTextCheckingResult *)result inString:(NSString *)string
     offset:(NSInteger)offset template:(NSString *)templ;
 @end
+
+@interface NSDataDetector : NSRegularExpression
++ (NSDataDetector *)dataDetectorWithTypes:(NSTextCheckingType)types error:(NSError **)error;
+- (instancetype)initWithTypes:(NSTextCheckingType)types error:(NSError **)error;
+@property(readonly) NSTextCheckingType checkingTypes;
+@end

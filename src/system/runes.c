@@ -29,6 +29,9 @@ int __toupper(int rune) {
 
 // Darwin rune masks share the current locale classifier used for wide runes.
 // Keep the bit result; callers test and combine individual class bits.
+int __maskrune_l(int rune, unsigned long mask, locale_t locale) {
+    return (int)((unsigned long)mine_host_classify(rune, 1, locale) & mask);
+}
 int __maskrune(int rune, unsigned long mask) {
-    return (int)((unsigned long)mine_host_classify(rune, 1, mine_host_current_locale()) & mask);
+    return __maskrune_l(rune, mask, mine_host_current_locale());
 }

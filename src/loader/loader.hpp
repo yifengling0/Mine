@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "macho.hpp"
-#include "../../sdk/include/mine/unwind_abi.h"
+#include "image.hpp"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -13,73 +12,6 @@
 
 namespace mine {
 namespace arm64 { class Cpu; }
-struct Export {
-    uint64_t value = 0, flags = 0, ordinal = 0;
-    std::string import_name;
-};
-struct LazyBind {
-    uintptr_t *slot;
-    uintptr_t helper;
-    std::string name;
-    int ordinal;
-    int64_t addend;
-    bool weak;
-};
-struct Image;
-struct DepRef {
-    Image *image = nullptr;
-    bool host = false;
-};
-struct Image {
-    MachO file;
-    void *mapping = nullptr;
-    uint64_t mapping_size = 0, low = 0, slide = 0, header = 0;
-    arm64::Cpu *translation = nullptr;
-    std::vector<DepRef> deps;
-    std::vector<fs::path> runpaths;
-    std::unordered_map<std::string, Export> exports;
-    std::unordered_map<uint64_t, LazyBind> lazy_binds;
-    bool fixed = false, initialized = false, initializing = false;
-    bool add_notified = false;
-    bool has_objc = false, objc_mapped = false, objc_initialized = false;
-    bool hidden_exports = false;
-    bool nodelete = false, unloading = false;
-    uint64_t tls_key = 0;
-    explicit Image(const fs::path &path, uint32_t cpu = 0) : file(path, cpu) {}
-    explicit Image(MachO &&parsed) : file(std::move(parsed)) {}
-    ~Image();
-    uint8_t *address(uint64_t vm, uint64_t size = 1) const;
-    uint8_t *location(size_t segment, uint64_t offset, uint64_t size = 8) const;
-    bool contains(uintptr_t address, size_t length = 1) const;
-    bool contains_instructions(uintptr_t address) const;
-    // The caller holds the owning loader's mutex.
-    std::pair<const char *, uintptr_t> symbol_at_address(uintptr_t address) const;
-    const dyld_unwind_sections &unwind_sections() const;
-
-  private:
-    struct AddressSymbol {
-        uintptr_t address;
-        const char *name;
-    };
-    struct AddressSection {
-        uintptr_t start;
-        uint64_t size;
-        std::vector<AddressSymbol> symbols;
-    };
-    struct AddressIndex {
-        struct CachedLookup {
-            uintptr_t pc = 0;
-            AddressSymbol symbol{};
-            bool valid = false;
-        };
-        std::vector<AddressSymbol> exports;
-        std::vector<AddressSection> sections;
-        std::array<CachedLookup, 32> recent{};
-    };
-    AddressIndex index_symbols() const;
-    mutable std::unique_ptr<AddressIndex> addressIndex;
-    mutable std::optional<dyld_unwind_sections> unwindSections;
-};
 struct AtExit {
     void (*fn)(void *);
     void *argument;
@@ -141,7 +73,7 @@ class Loader {
     std::optional<uintptr_t> resolve(Image &, const std::string &, int ordinal, bool weak, bool forImport = true);
     std::optional<uintptr_t> exported(Image &, const std::string &, std::unordered_set<Image *> &);
     void *open(const char *, int, uintptr_t caller);
-    void *symbol(void *, const char *, bool arm64eResult = false);
+    void *symbol(void *, const char *, bool arm64eResult = false, uintptr_t callerAddress = 0);
     int close(void *);
     // dlclose reclamation, mirroring dyld: an image whose last dlopen handle and
     // last dependent both disappear runs its __cxa_atexit registrations, its
@@ -171,8 +103,4 @@ class Loader {
 extern Loader *active_loader;
 uintptr_t bridge_symbol(const std::string &);
 uintptr_t system_symbol(const std::string &);
-void *tls_address(uint64_t key, uint64_t offset);
-void register_tls(Image &, uint64_t address, uint64_t size, size_t alignment,
-                  std::vector<uintptr_t> initializers = {});
-extern "C" void mine_tlv_thunk();
 } // namespace mine

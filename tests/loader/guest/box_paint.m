@@ -8,6 +8,37 @@
 static uint32_t sample(uint32_t *pixels,NSUInteger scale,NSUInteger x,NSUInteger y) {
     return pixels[(20*scale-1-y*scale)*40*scale+x*scale];
 }
+static void patternFill(void) {
+    NSImage *tile = [NSImage imageWithSize:NSMakeSize(8, 4) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [NSColor.redColor setFill];
+        NSRectFill(NSMakeRect(0, 0, 4, 4));
+        [NSColor.blueColor setFill];
+        NSRectFill(NSMakeRect(4, 0, 4, 4));
+        return YES;
+    }];
+    NSColor *pattern = [NSColor colorWithPatternImage:tile];
+    CHECK(pattern.type == NSColorTypePattern && pattern.patternImage == tile);
+    CHECK(CGColorGetPattern(pattern.CGColor));
+    for (NSUInteger scale = 1; scale <= 2; scale++) {
+        uint32_t *pixels = calloc(40 * 20 * scale * scale, 4);
+        CHECK(pixels);
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext mineContextWithPixels:pixels
+            width:40*scale height:20*scale backingScale:scale]];
+        [pattern setFill];
+        [NSGraphicsContext saveGraphicsState];
+        [NSColor.greenColor setFill];
+        NSRectFill(NSMakeRect(0, 0, 4, 4));
+        [NSGraphicsContext restoreGraphicsState];
+        NSRectFill(NSMakeRect(8, 0, 24, 4));
+        CHECK(sample(pixels, scale, 1, 1) == 0xff00ff00);
+        CHECK(sample(pixels, scale, 10, 1) == 0xffff0000);
+        CHECK(sample(pixels, scale, 14, 1) == 0xff0000ff);
+        CHECK(sample(pixels, scale, 18, 1) == sample(pixels, scale, 10, 1));
+        CHECK(sample(pixels, scale, 34, 1) == 0);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+}
 @interface FlippedBox : NSBox @end
 @implementation FlippedBox
 - (BOOL)isFlipped { return YES; }
@@ -59,6 +90,12 @@ static void geometry(void) {
     box.boxType=NSBoxCustom;box.titlePosition=NSAtTop;CHECK(NSIsEmptyRect(box.titleRect));
 }
 int main(void) { @autoreleasepool {
+    CGFloat white = 0, alpha = 0;
+    [[NSColor colorWithWhite:.4 alpha:.8] getWhite:&white alpha:&alpha];
+    CHECK(white == .4 && alpha == .8);
+    NSColor *extended = [NSColor colorWithWhite:1.25 alpha:2];
+    [extended getWhite:&white alpha:&alpha];
+    CHECK(white == 1.25 && alpha == 1);
     NSBox *box=[[[NSBox alloc] initWithFrame:NSMakeRect(0,0,40,20)] autorelease];box.boxType=NSBoxCustom;
     box.titlePosition=NSNoTitle;box.borderType=NSNoBorder;
     for(NSUInteger scale=1;scale<=2;scale++) {
@@ -75,5 +112,6 @@ int main(void) { @autoreleasepool {
     }
     titleOpening();
     geometry();
+    patternFill();
     puts("box-paint:clear preserves parent translucent source-over rounded corners 1x/2x");
 } return 0; }

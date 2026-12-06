@@ -18,6 +18,47 @@
 @implementation ButtonReceiver
 - (void)clicked:(id)sender { _clicks++; }
 @end
+@interface CustomTabCell : NSButtonCell
+@property NSUInteger paintOrder;
+@end
+@implementation CustomTabCell
+- (void)drawBezelWithFrame:(NSRect)frame inView:(NSView *)view {
+    CHECK(NSEqualRects(frame, view.bounds));
+    self.paintOrder = 1;
+}
+- (NSRect)imageRectForBounds:(NSRect)bounds { return NSMakeRect(2,3,12,12); }
+- (NSRect)titleRectForBounds:(NSRect)bounds { return NSMakeRect(20,2,45,15); }
+- (void)drawImage:(NSImage *)image withFrame:(NSRect)frame inView:(NSView *)view {
+    CHECK(self.paintOrder == 1 && NSEqualRects(frame, NSMakeRect(2,3,12,12)));
+    self.paintOrder = 2;
+}
+- (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)frame inView:(NSView *)view {
+    CHECK(self.paintOrder == 2 && [title.string isEqual:@"Home"]);
+    CHECK(NSEqualRects(frame, NSMakeRect(20,2,45,15)));
+    self.paintOrder = 3;
+    return frame;
+}
+@end
+static void customTabPainting(void) {
+    NSButton *button = [NSButton buttonWithTitle:@"" target:nil action:NULL];
+    NSImage *icon = [[[NSImage alloc] initWithSize:NSMakeSize(12,12)] autorelease];
+    CHECK(button.imagePosition == NSNoImage);
+    button.image = icon;
+    CHECK(button.imagePosition == NSImageOnly);
+    button.imagePosition = NSImageRight;
+    button.image = icon;
+    CHECK(button.imagePosition == NSImageRight);
+    NSButtonCell *iconCell = [[[NSButtonCell alloc] initImageCell:icon] autorelease];
+    CHECK(!iconCell.title.length && iconCell.imagePosition == NSImageOnly);
+    CustomTabCell *cell = [[[CustomTabCell alloc] initTextCell:@"Home"] autorelease];
+    cell.bordered = NO;
+    cell.image = icon;
+    cell.imagePosition = NSImageLeft;
+    button.cell = cell;
+    button.frame = NSMakeRect(0,0,80,24);
+    [button drawRect:button.bounds];
+    CHECK(cell.paintOrder == 3);
+}
 static id ref(NSUInteger n){return @{@"CF$UID":@(n)};}
 static NSButtonCell *decode(NSUInteger flags,NSUInteger flags2,NSUInteger cellFlags,NSUInteger cellFlags2,NSButtonType type){
     NSArray *o=@[@"$null",@{@"$classname":@"NSButtonCell",@"$classes":@[@"NSButtonCell",@"NSCell",@"NSObject"]},
@@ -186,4 +227,5 @@ static void original(NSString *path){
 int main(int argc,char **argv){@try{@autoreleasepool{
     
     [NSApplication sharedApplication];@autoreleasepool{archives();archivedControlEnabled();}@autoreleasepool{metadata();}@autoreleasepool{pixels();}@autoreleasepool{actions();}if(argc==2)original([NSString stringWithUTF8String:argv[1]]);
+    customTabPainting();
 }}@catch(NSException *error){fprintf(stderr,"button-exception:%s %s\n",error.name.UTF8String,error.reason.UTF8String);return 1;}puts("button-cells:archived flags types state copy; 1x/2x checkbox radio rounded borderless disabled image pixels; toggle mixed radio actions; control-size alignment baselines");return 0;}

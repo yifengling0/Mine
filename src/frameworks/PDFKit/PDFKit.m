@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT -- read-only PDFKit over Mine's isolated PDF helper. */
 #import <PDFKit/PDFKit.h>
+#import <AppKit/NSColor.h>
+#import <AppKit/NSGraphics.h>
 #include <math.h>
 #import <mine/document_text.h>
 #import <objc/runtime.h>
@@ -68,6 +70,9 @@
 - (instancetype)mineInitWithBacking:(MinePDFBacking *)backing
                            document:(PDFDocument *)document
                               index:(NSUInteger)index;
+@end
+@interface PDFAnnotation (MinePDFAnnotation)
+- (void)mineSetPage:(PDFPage *)page;
 @end
 @implementation PDFDocument
 - (instancetype)init {
@@ -179,6 +184,8 @@
 }
 - (void)dealloc {
     objc_storeWeak((id *)&_document, nil);
+    for (PDFAnnotation *annotation in _annotations) [annotation mineSetPage:nil];
+    [_annotations release];
     [_backing release];
     [super dealloc];
 }
@@ -193,6 +200,21 @@
 }
 - (NSUInteger)numberOfCharacters {
     return self.string.length;
+}
+- (NSArray<PDFAnnotation *> *)annotations { return _annotations ? [[_annotations copy] autorelease] : @[]; }
+- (void)addAnnotation:(PDFAnnotation *)annotation {
+    if (![annotation isKindOfClass:PDFAnnotation.class] || annotation.page == self) return;
+    [annotation retain];
+    [annotation.page removeAnnotation:annotation];
+    if (!_annotations) _annotations = [NSMutableArray new];
+    [_annotations addObject:annotation];
+    [annotation mineSetPage:self];
+    [annotation release];
+}
+- (void)removeAnnotation:(PDFAnnotation *)annotation {
+    if (annotation.page != self) return;
+    [annotation mineSetPage:nil];
+    [_annotations removeObjectIdenticalTo:annotation];
 }
 - (NSRect)boundsForBox:(PDFDisplayBox)box {
     if (!_backing || box < kPDFDisplayBoxMediaBox || box > kPDFDisplayBoxArtBox)
@@ -229,4 +251,146 @@
     free(pixels);
     return image;
 }
+@end
+
+@implementation PDFAnnotation {
+    __weak PDFPage *_page;
+    NSMutableDictionary *_values;
+}
+- (instancetype)init { return [self initWithBounds:NSZeroRect forType:@"" withProperties:nil]; }
+- (instancetype)initWithBounds:(NSRect)bounds forType:(NSString *)type withProperties:(NSDictionary *)properties {
+    if ((self = [super init])) {
+        _bounds = bounds;
+        _type = [type copy];
+        _values = properties ? [properties mutableCopy] : [NSMutableDictionary new];
+        _contents = [_values[@"Contents"] copy];
+        _userName = [_values[@"T"] copy];
+        _shouldDisplay = _shouldPrint = YES;
+    }
+    return self;
+}
+- (PDFPage *)page { return _page; }
+- (void)mineSetPage:(PDFPage *)page { _page = page; }
+- (id)valueForAnnotationKey:(NSString *)key {
+    if ([key isEqualToString:@"Contents"]) return self.contents;
+    if ([key isEqualToString:@"T"]) return self.userName;
+    if ([key isEqualToString:@"Subtype"]) return self.type;
+    if ([key isEqualToString:@"Rect"]) return [NSValue valueWithRect:self.bounds];
+    return key ? _values[key] : nil;
+}
+- (BOOL)setValue:(id)value forAnnotationKey:(NSString *)key {
+    if (!key.length || !value) return NO;
+    if ([key isEqualToString:@"Contents"] && [value isKindOfClass:NSString.class]) self.contents = value;
+    else if ([key isEqualToString:@"T"] && [value isKindOfClass:NSString.class]) self.userName = value;
+    else if ([key isEqualToString:@"Subtype"] && [value isKindOfClass:NSString.class]) self.type = value;
+    else if ([key isEqualToString:@"Rect"] && [value isKindOfClass:NSValue.class]) self.bounds = [value rectValue];
+    else _values[key] = value;
+    return YES;
+}
+- (void)removeValueForAnnotationKey:(NSString *)key {
+    if ([key isEqualToString:@"Contents"]) self.contents = nil;
+    else if ([key isEqualToString:@"T"]) self.userName = nil;
+    else if ([key isEqualToString:@"Subtype"]) self.type = nil;
+    else if ([key isEqualToString:@"Rect"]) self.bounds = NSZeroRect;
+    else if (key) [_values removeObjectForKey:key];
+}
+- (void)dealloc {
+    [_values release]; [_type release]; [_contents release]; [_userName release];
+    [_color release]; [_interiorColor release]; [super dealloc];
+}
+@end
+
+@implementation PDFView {
+    NSUInteger _pageIndex;
+    NSImage *_raster;
+    NSSize _rasterSize;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _displayBox = kPDFDisplayBoxCropBox;
+        _scaleFactor = 1;
+        _minScaleFactor = .1;
+        _maxScaleFactor = 8;
+        _backgroundColor = [NSColor.lightGrayColor retain];
+    }
+    return self;
+}
+- (void)mineInvalidatePage {
+    [_raster release]; _raster = nil; _rasterSize = NSZeroSize;
+    [self setNeedsDisplay:YES];
+}
+- (void)setDocument:(PDFDocument *)document {
+    if (_document == document) return;
+    [document retain]; [_document release]; _document = document;
+    _pageIndex = 0;
+    [self mineInvalidatePage];
+}
+- (void)setDisplayBox:(PDFDisplayBox)box {
+    if (_displayBox == box || box < kPDFDisplayBoxMediaBox || box > kPDFDisplayBoxArtBox) return;
+    _displayBox = box;
+    [self mineInvalidatePage];
+}
+- (void)setBackgroundColor:(NSColor *)color {
+    if (_backgroundColor == color) return;
+    [color retain]; [_backgroundColor release]; _backgroundColor = color;
+    [self setNeedsDisplay:YES];
+}
+- (void)setAutoScales:(BOOL)value { _autoScales = value; [self setNeedsDisplay:YES]; }
+- (void)setScaleFactor:(CGFloat)value {
+    if (!(value > 0) || !isfinite(value)) return;
+    _scaleFactor = fmax(_minScaleFactor, fmin(_maxScaleFactor, value));
+    _autoScales = NO;
+    [self setNeedsDisplay:YES];
+}
+- (PDFPage *)currentPage { return [_document pageAtIndex:_pageIndex]; }
+- (void)goToPage:(PDFPage *)page {
+    NSUInteger index = [_document indexForPage:page];
+    if (index == NSNotFound || index == _pageIndex) return;
+    _pageIndex = index;
+    [self mineInvalidatePage];
+}
+- (BOOL)canGoToNextPage { return _pageIndex + 1 < _document.pageCount; }
+- (BOOL)canGoToPreviousPage { return _pageIndex != 0; }
+- (void)goToNextPage:(id)sender { (void)sender; if (self.canGoToNextPage) [self goToPage:[_document pageAtIndex:_pageIndex + 1]]; }
+- (void)goToPreviousPage:(id)sender { (void)sender; if (self.canGoToPreviousPage) [self goToPage:[_document pageAtIndex:_pageIndex - 1]]; }
+- (void)goToFirstPage:(id)sender { (void)sender; [self goToPage:[_document pageAtIndex:0]]; }
+- (void)goToLastPage:(id)sender { (void)sender; if (_document.pageCount) [self goToPage:[_document pageAtIndex:_document.pageCount - 1]]; }
+- (void)zoomIn:(id)sender { (void)sender; self.scaleFactor *= 1.2; }
+- (void)zoomOut:(id)sender { (void)sender; self.scaleFactor /= 1.2; }
+- (void)drawRect:(NSRect)dirty {
+    [(_backgroundColor ?: NSColor.lightGrayColor) setFill]; NSRectFill(dirty);
+    PDFPage *page = self.currentPage;
+    if (!page) return;
+    NSRect pageBounds = [page boundsForBox:_displayBox];
+    NSSize size = pageBounds.size;
+    if (page.rotation % 180) size = NSMakeSize(size.height, size.width);
+    NSRect view = NSInsetRect(self.bounds, 8, 8);
+    if (!(size.width > 0 && size.height > 0) || NSIsEmptyRect(view)) return;
+    CGFloat scale = _autoScales ? fmin(view.size.width / size.width, view.size.height / size.height) : _scaleFactor;
+    NSSize displayed = NSMakeSize(size.width * scale, size.height * scale);
+    CGFloat rasterScale = fmin(1., 4096. / fmax(displayed.width, displayed.height));
+    NSSize rasterSize = NSMakeSize(fmax(1., ceil(displayed.width * rasterScale)), fmax(1., ceil(displayed.height * rasterScale)));
+    if (!_raster || !NSEqualSizes(_rasterSize, rasterSize)) {
+        NSImage *next = [page thumbnailOfSize:rasterSize forBox:_displayBox];
+        [next retain]; [_raster release]; _raster = next; _rasterSize = rasterSize;
+    }
+    if (!_raster) return;
+    NSRect frame = NSMakeRect(NSMidX(view) - displayed.width / 2, NSMidY(view) - displayed.height / 2,
+        displayed.width, displayed.height);
+    [_raster drawInRect:frame];
+    if (page.rotation % 360 == 0) {
+        for (PDFAnnotation *annotation in page.annotations) {
+            if (!annotation.shouldDisplay) continue;
+            NSRect rect = annotation.bounds;
+            rect.origin.x = frame.origin.x + (rect.origin.x - pageBounds.origin.x) * scale;
+            rect.origin.y = frame.origin.y + (rect.origin.y - pageBounds.origin.y) * scale;
+            rect.size.width *= scale; rect.size.height *= scale;
+            [annotation.interiorColor setFill];
+            if (annotation.interiorColor) NSRectFill(rect);
+            [(annotation.color ?: NSColor.blackColor) setFill];
+            NSFrameRect(rect);
+        }
+    }
+}
+- (void)dealloc { [_raster release]; [_document release]; [_backgroundColor release]; [super dealloc]; }
 @end

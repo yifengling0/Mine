@@ -14,6 +14,9 @@
 _Static_assert(sizeof(struct mine_trust_request)==104 && sizeof(struct mine_trust_result)==32,"Trust transport ABI");
 _Static_assert(sizeof(CSSM_TP_APPLE_EVIDENCE_INFO)==48,"Darwin LP64 evidence ABI");
 
+const CFStringRef kSecPropertyTypeTitle = CFSTR("title");
+const CFStringRef kSecPropertyTypeError = CFSTR("error");
+
 @interface MineSecTrust : NSObject {
 @public
     NSArray *certificates,*policies,*anchors,*chain,*ocspResponses,*scts;
@@ -248,10 +251,50 @@ SecCertificateRef SecTrustGetCertificateAtIndex(SecTrustRef reference,CFIndex in
     id certificate=(NSUInteger)index<value->chain.count?value->chain[(NSUInteger)index]:nil;
     [value->lock unlock];return (SecCertificateRef)certificate;
 }
+SecKeyRef SecTrustCopyKey(SecTrustRef reference) {
+    MineSecTrust *trust = trustObject(reference);
+    if (!trust) return NULL;
+    return SecCertificateCopyKey((SecCertificateRef)trust->certificates.firstObject);
+}
+SecKeyRef SecTrustCopyPublicKey(SecTrustRef reference) {
+    return SecTrustCopyKey(reference);
+}
 CFArrayRef SecTrustCopyCertificateChain(SecTrustRef reference) {
     MineSecTrust *value=trustObject(reference);if(!value)return NULL;
     [value->lock lock];ensureEvaluation(value);CFArrayRef result=(CFArrayRef)[value->chain copy];[value->lock unlock];return result;
 }
+
+CFArrayRef SecTrustCopyProperties(SecTrustRef reference) {
+    MineSecTrust *trust = trustObject(reference);
+    if (!trust) return NULL;
+    @autoreleasepool {
+        [trust->lock lock];
+        @try {
+            NSMutableArray *properties = [NSMutableArray arrayWithCapacity:trust->chain.count];
+            for (NSUInteger index = 0; index < trust->chain.count; ++index) {
+                NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+                CFStringRef title = SecCertificateCopySubjectSummary((SecCertificateRef)trust->chain[index]);
+                if (title) {
+                    entry[(id)kSecPropertyTypeTitle] = (id)title;
+                    CFRelease(title);
+                }
+                OSStatus error = trust->status ?: trust->cssm;
+                if (index == 0 && error) {
+                    CFStringRef message = SecCopyErrorMessageString(error, NULL);
+                    if (message) {
+                        entry[(id)kSecPropertyTypeError] = (id)message;
+                        CFRelease(message);
+                    }
+                }
+                [properties addObject:[[entry copy] autorelease]];
+            }
+            return (CFArrayRef)[properties copy];
+        } @finally {
+            [trust->lock unlock];
+        }
+    }
+}
+
 OSStatus SecTrustSetAnchorCertificates(SecTrustRef reference,CFArrayRef anchors) {
     MineSecTrust *value=trustObject(reference);NSArray *input=anchors?objects(anchors,SecCertificateGetTypeID(),YES):nil;
     if(!value || (anchors && !input))return errSecParam;

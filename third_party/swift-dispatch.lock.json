@@ -1,5 +1,11 @@
 {
   "schema": 1,
+  "combine_scheduler": {
+    "path": "src/libraries/SwiftDispatch/DispatchQueueScheduler.swift",
+    "sha256": "755f06c66ba446fba13584622ac0f3825b1f562d764afc69d6108f5932b90212",
+    "upstream_url": "https://raw.githubusercontent.com/OpenSwiftUIProject/OpenCombine/619bbc8d09c42921745f38659aebc0fb9a9ccde3/Sources/OpenCombineDispatch/DispatchQueue%2BScheduler.swift",
+    "upstream_sha256": "7c6783fc8a74346a7bfcdfd9bc6251b4d3b74bb4057471853a61cb245568c3e7"
+  },
   "scope": "Darwin Swift Dispatch over source-built ObjC libdispatch, including Mach send/receive, process-exit, vnode and memory-pressure sources.",
   "upstream": {
     "repository": "https://github.com/swiftlang/swift",
@@ -30,6 +36,10 @@
     {
       "path": "third_party/licenses/Swift-Blocks.txt",
       "sha256": "0ca84095d1de77cad1a866ebbad28f8db98a0826c6055d92b0608c5baa1643e2"
+    },
+    {
+      "path": "third_party/licenses/OpenCombine-MIT.txt",
+      "sha256": "f29ca6b64a81989df450975387db72344967360f66dd39a4274bdfd01d479d3f"
     }
   ],
   "shared_inputs": [
@@ -62,10 +72,11 @@
     "Dispatch": {
       "source": {
         "path": "src/libraries/SwiftDispatch/Block.swift",
-        "sha256": "0ae5fa94c8853b42f7fed3d42d3740e7a0b195ee0c306bc20572e6572b6261cb",
+        "sha256": "48d3e3d7399ee8395969c9933fbc29726c98318b674ba11b3e874e5a9638587a",
         "upstream_url": "https://raw.githubusercontent.com/swiftlang/swift/swift-5.0-RELEASE/stdlib/public/SDK/Dispatch/Block.swift",
         "upstream_sha256": "0ae5fa94c8853b42f7fed3d42d3740e7a0b195ee0c306bc20572e6572b6261cb",
-        "modified": false
+        "modified": true,
+        "note": "Mine adds the macOS 11.3 DispatchWorkItem initializer over the existing QoS-aware libdispatch path."
       },
       "additional_sources": [
         {
@@ -130,10 +141,11 @@
   "vendored_sources": [
     {
       "path": "src/libraries/SwiftDispatch/Block.swift",
-      "sha256": "0ae5fa94c8853b42f7fed3d42d3740e7a0b195ee0c306bc20572e6572b6261cb",
+      "sha256": "48d3e3d7399ee8395969c9933fbc29726c98318b674ba11b3e874e5a9638587a",
       "upstream_url": "https://raw.githubusercontent.com/swiftlang/swift/swift-5.0-RELEASE/stdlib/public/SDK/Dispatch/Block.swift",
       "upstream_sha256": "0ae5fa94c8853b42f7fed3d42d3740e7a0b195ee0c306bc20572e6572b6261cb",
-      "modified": false
+      "modified": true,
+      "note": "Mine adds the macOS 11.3 DispatchWorkItem initializer over the existing QoS-aware libdispatch path."
     },
     {
       "path": "src/libraries/SwiftDispatch/Data.swift",

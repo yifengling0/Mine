@@ -34,7 +34,7 @@ NSUInteger advance(NSString *s, NSUInteger i, NSUInteger end, uint32_t *point) {
 void checked(NSRange r) {
     mineCheckRange(r, 0x110000);
 }
-int nibble(char c) {
+int nibble(unichar c) {
     if (c >= '0' && c <= '9')
         return c - '0';
     if (c >= 'a' && c <= 'f')
@@ -42,6 +42,12 @@ int nibble(char c) {
     if (c >= 'A' && c <= 'F')
         return c - 'A' + 10;
     return -1;
+}
+void appendEscapedByte(std::string &out, uint8_t c) {
+    constexpr char digits[] = "0123456789ABCDEF";
+    out.push_back('%');
+    out.push_back(digits[c >> 4]);
+    out.push_back(digits[c & 15]);
 }
 } // namespace
 @interface NSCharacterSet () {
@@ -329,42 +335,65 @@ PROPERTY(alphanumericCharacterSet, "[[:L:][:M:][:N:]]")
         return nil;
     const uint8_t *bytes = (const uint8_t *)data.bytes;
     std::string result;
-    const char digits[] = "0123456789ABCDEF";
     for (NSUInteger i = 0; i < data.length; i++) {
         unsigned c = bytes[i];
         if (c < 128 && [set characterIsMember:c])
             result.push_back(c);
-        else {
-            result.push_back('%');
-            result.push_back(digits[c >> 4]);
-            result.push_back(digits[c & 15]);
-        }
+        else
+            appendEscapedByte(result, c);
     }
     return [[[NSString alloc] initWithBytes:result.data()
                                      length:result.size()
                                    encoding:NSASCIIStringEncoding] autorelease];
 }
-- (NSString *)stringByRemovingPercentEncoding {
-    NSData *data = [self dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data)
-        return nil;
-    const char *bytes = (const char *)data.bytes;
-    std::string out;
-    for (NSUInteger i = 0; i < data.length; i++) {
-        if (bytes[i] != '%') {
-            out.push_back(bytes[i]);
-            continue;
+- (NSString *)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
+    constexpr char allowed[] = "-_.!~*'();/?:@&=+$,%#[]";
+    std::string result;
+    NSUInteger index = 0, length = self.length;
+    while (index < length) {
+        uint32_t scalar;
+        const NSUInteger next = advance(self, index, length, &scalar);
+        if ((scalar >= 'a' && scalar <= 'z') || (scalar >= 'A' && scalar <= 'Z') ||
+            (scalar >= '0' && scalar <= '9') || (scalar && scalar < 128 && std::strchr(allowed, scalar))) {
+            result.push_back(static_cast<char>(scalar));
+        } else {
+            NSData *bytes = [[self substringWithRange:NSMakeRange(index, next - index)] dataUsingEncoding:encoding];
+            if (!bytes) return nil;
+            const auto *data = static_cast<const uint8_t *>(bytes.bytes);
+            for (NSUInteger byte = 0; byte < bytes.length; ++byte) appendEscapedByte(result, data[byte]);
         }
-        if (i + 2 >= data.length)
-            return nil;
-        int hi = nibble(bytes[i + 1]), lo = nibble(bytes[i + 2]);
-        if (hi < 0 || lo < 0)
-            return nil;
-        out.push_back((hi << 4) | lo);
-        i += 2;
+        index = next;
     }
-    return [[[NSString alloc] initWithBytes:out.data()
-                                     length:out.size()
-                                   encoding:NSUTF8StringEncoding] autorelease];
+    return [[[NSString alloc] initWithBytes:result.data() length:result.size() encoding:NSASCIIStringEncoding] autorelease];
+}
+- (NSString *)stringByReplacingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
+    const NSUInteger length = self.length;
+    NSUInteger index = 0, literal = 0;
+    NSMutableString *decoded = nil;
+    std::string bytes;
+    while (index < length) {
+        if ([self characterAtIndex:index] != '%') { ++index; continue; }
+        if (!decoded) decoded = [NSMutableString string];
+        if (literal < index) [decoded appendString:[self substringWithRange:NSMakeRange(literal, index - literal)]];
+        bytes.clear();
+        do {
+            if (length - index < 3) return nil;
+            const int high = nibble([self characterAtIndex:index + 1]);
+            const int low = nibble([self characterAtIndex:index + 2]);
+            if (high < 0 || low < 0) return nil;
+            bytes.push_back(static_cast<char>((high << 4) | low));
+            index += 3;
+        } while (index < length && [self characterAtIndex:index] == '%');
+        NSString *run = [[[NSString alloc] initWithBytes:bytes.data() length:bytes.size() encoding:encoding] autorelease];
+        if (!run) return nil;
+        [decoded appendString:run];
+        literal = index;
+    }
+    if (!decoded) return [[self copy] autorelease];
+    if (literal < length) [decoded appendString:[self substringFromIndex:literal]];
+    return [[decoded copy] autorelease];
+}
+- (NSString *)stringByRemovingPercentEncoding {
+    return [self stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
 }
 @end

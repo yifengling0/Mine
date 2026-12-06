@@ -67,3 +67,6 @@ const CFStringRef kSecAttrAccessibleWhenUnlockedThisDeviceOnly = CFSTR("aku");
 const CFStringRef kSecAttrApplicationLabel = CFSTR("klbl");
 const CFStringRef kSecValueRef = CFSTR("v_Ref");
 const CFStringRef kSecAttrCreationDate = CFSTR("cdat");
+CFStringRef const kSecAttrProtocolHTTPProxy = CFSTR("htpx");
+CFStringRef const kSecAttrProtocolHTTPSProxy = CFSTR("htsx");
+CFStringRef const kSecMatchTrustedOnly = CFSTR("m_TrustedOnly");

@@ -8,6 +8,7 @@
 #import <Foundation/NSPathUtilities.h>
 #import <Foundation/NSProcessInfo.h>
 #import <Foundation/NSUserDefaults.h>
+#import <Foundation/NSURL.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -465,6 +466,15 @@ static NSDictionary *exactValues(NSString *domain,NSString *user,BOOL shared,NSS
     return nil;
 }
 - (id)objectForKey:(NSString *)key { return [self mineObjectForKey:key ignoringApplicationValue:NO]; }
+- (BOOL)objectIsForcedForKey:(NSString *)key {
+    return [self objectIsForcedForKey:key inDomain:NSBundle.mainBundle.bundleIdentifier];
+}
+- (BOOL)objectIsForcedForKey:(NSString *)key inDomain:(NSString *)domain {
+    // Mine preference stores have no configuration-profile managed domains.
+    (void)key;
+    (void)domain;
+    return NO;
+}
 /* The controller can stage a removal without temporarily mutating the store. */
 - (id)mineValueAfterRemovingKey:(NSString *)key {
     return [self mineObjectForKey:key ignoringApplicationValue:YES];
@@ -509,6 +519,27 @@ static NSDictionary *exactValues(NSString *domain,NSString *user,BOOL shared,NSS
 - (NSData *)dataForKey:(NSString *)key {
     id v = [self objectForKey:key];
     return [v isKindOfClass:[NSData class]] ? v : nil;
+}
+- (NSURL *)URLForKey:(NSString *)key {
+    id value = [self objectForKey:key];
+    if ([value isKindOfClass:NSString.class])
+        return [value length] ? [NSURL fileURLWithPath:value] : nil;
+    if (![value isKindOfClass:NSData.class]) return nil;
+    return [NSURL URLByResolvingBookmarkData:value
+                                    options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutMounting
+                              relativeToURL:nil bookmarkDataIsStale:NULL error:NULL];
+}
+- (void)setURL:(NSURL *)value forKey:(NSString *)key {
+    if (!value) {
+        [self removeObjectForKey:key];
+    } else if (value.isFileURL) {
+        NSString *path = value.filePathURL.path;
+        if (path) [self setObject:path forKey:key];
+    } else {
+        NSData *bookmark = [value bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
+                       includingResourceValuesForKeys:nil relativeToURL:nil error:NULL];
+        if (bookmark) [self setObject:bookmark forKey:key];
+    }
 }
 #define SCALAR(Name, prop, T)                                                                      \
     -(T)prop##ForKey : (NSString *)key {                                                           \

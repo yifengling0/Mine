@@ -3,6 +3,7 @@
 #import <Foundation/NSAttributedString.h>
 @class NSData,NSDictionary,NSError;
 FOUNDATION_EXPORT NSString *const NSLinkAttributeName;
+FOUNDATION_EXPORT NSString *const NSToolTipAttributeName;
 FOUNDATION_EXPORT NSString *const NSLigatureAttributeName;
 FOUNDATION_EXPORT NSString *const NSObliquenessAttributeName;
 FOUNDATION_EXPORT NSString *const NSExpansionAttributeName;

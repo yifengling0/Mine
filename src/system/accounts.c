@@ -13,6 +13,9 @@ extern int mine_host_getpasswd_r(uid_t, const char *, struct passwd *, char *, s
 extern struct passwd *mine_host_getpasswd(uid_t, const char *);
 extern int mine_host_getgroup_r(gid_t, const char *, struct group *, char *, size_t, struct group **);
 extern struct group *mine_host_getgroup(gid_t, const char *);
+extern struct passwd *mine_host_getpwent(void);
+extern void mine_host_setpwent(void);
+extern void mine_host_endpwent(void);
 
 int getpwuid_r(uid_t uid, struct passwd *entry, char *buffer, size_t size, struct passwd **result) {
     if (!result)
@@ -59,3 +62,6 @@ int getgrnam_r(const char *name, struct group *entry, char *buffer, size_t size,
     if (!name) { if (result) *result = NULL; return EINVAL; }
     return mine_host_getgroup_r(0, name, entry, buffer, size, result);
 }
+struct passwd *getpwent(void) { return mine_host_getpwent(); }
+void setpwent(void) { mine_host_setpwent(); }
+void endpwent(void) { mine_host_endpwent(); }

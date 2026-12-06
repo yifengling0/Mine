@@ -20,6 +20,7 @@
 #define MADV_WILLNEED 3
 #define MADV_DONTNEED 4
 #define MADV_FREE 5
+#define MINCORE_INCORE 0x1
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,6 +31,7 @@ int mlock(const void *, size_t);
 int munlock(const void *, size_t);
 int msync(void *, size_t, int);
 int madvise(void *, size_t, int);
+int mincore(const void *, size_t, char *);
 #ifdef __cplusplus
 }
 #endif

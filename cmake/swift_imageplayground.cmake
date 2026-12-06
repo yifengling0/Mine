@@ -18,12 +18,13 @@ if(MINE_BUILD_SWIFT_IMAGEPLAYGROUND)
     DEPENDS "${CMAKE_BINARY_DIR}/guest.stamp" "${MINE_SWIFT_FOUNDATION_BUILD}/final-record.json"
       "${MINE_SWIFT_BUILD}/build-record.json" "${SWIFT_CONCURRENCY_RECORD}"
       "${SWIFT_CONCURRENCY_IMAGE}" "${SWIFT_CONCURRENCY_MODULE}"
+      "${SWIFT_APPKIT_IMAGE}" "${SWIFT_APPKIT_MODULE}"
       tools/build_swift_imageplayground.py third_party/swift-imageplayground.lock.json
       sdk/include/module.modulemap sdk/include/AppKit/NSViewController.h
       src/frameworks/ImagePlayground/Swift/ImagePlayground.swift VERBATIM)
   add_custom_target(mine_swift_imageplayground ALL DEPENDS
     "${IMAGEPLAYGROUND_RECORD}" "${IMAGEPLAYGROUND_IMAGE}" "${IMAGEPLAYGROUND_MODULE}")
-  add_dependencies(mine_swift_imageplayground mine_swift_foundation mine_swift_concurrency)
+  add_dependencies(mine_swift_imageplayground mine_swift_foundation mine_swift_concurrency mine_swift_appkit)
   install(FILES "${IMAGEPLAYGROUND_RECORD}" "${IMAGEPLAYGROUND_BUILD}/commands.json"
       third_party/swift-imageplayground.lock.json
       DESTINATION share/mine/upstream/swift-imageplayground COMPONENT SwiftRuntime)

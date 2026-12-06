@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Included by filesystem.cpp to share its Darwin device IDs and path mapping.
+// Shared by the Linux and Harmony hosts using their filesystem and path adapters.
 
 constexpr unsigned bulkRequired = ATTR_CMN_NAME | ATTR_CMN_RETURNED_ATTRS;
 constexpr uint64_t attributeOptions = FSOPT_NOFOLLOW | FSOPT_NOINMEMUPDATE | FSOPT_REPORT_FULLSIZE |
@@ -258,7 +258,7 @@ void packVolumeAttributes(AttributeRecord &record, const attrlist &request, cons
     field(ATTR_VOL_IOBLOCKSIZE, true, volume.f_iosize);
     const auto usedObjects = volume.f_files - std::min(volume.f_files, volume.f_ffree);
     field(ATTR_VOL_OBJCOUNT, true, uint32_t(std::min(usedObjects, uint64_t{UINT32_MAX})));
-    const auto mountpoint = namespace_paths::root().logical(volume.f_mntonname);
+    const auto mountpoint = fileAttributeRoot().logical(volume.f_mntonname);
     text(ATTR_VOL_MOUNTPOINT, mountpoint);
     field(ATTR_VOL_MOUNTFLAGS, true, volume.f_flags);
     text(ATTR_VOL_MOUNTEDDEVICE, volume.f_mntfromname);
@@ -343,9 +343,11 @@ int host_getattrlist(int dir, const char *path, const attrlist *attrs, void *out
     if (!validAttributes(request, options, false)) return fail(EINVAL);
     try {
         const bool follow = !(options & FSOPT_NOFOLLOW);
-        NamespacePath mapped(path, directory_fd(dir), follow);
+        const int base = dir == -2 ? AT_FDCWD : dir;
+        const auto &root = fileAttributeRoot();
+        NamespacePath mapped(path, base, follow, root);
         if (mapped.error()) return fail(mapped.error());
-        AttributeDescriptor descriptor{path ? ::openat(directory_fd(dir), mapped.get(),
+        AttributeDescriptor descriptor{path ? ::openat(base, mapped.get(),
             O_PATH | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW)) : -1};
         const int fd = path ? descriptor.fd : dir;
         if (fd < 0) return fail();
@@ -360,7 +362,7 @@ int host_getattrlist(int dir, const char *path, const attrlist *attrs, void *out
             if (!filesystem_statx(AT_FDCWD, parentPath.c_str(), 0, STATX_INO, &value)) parent = value.stx_ino;
         }
         AttributeRecord record(options & FSOPT_PACK_INVAL_ATTRS);
-        const auto logical = native.empty() ? std::string{} : namespace_paths::root().logical(native);
+        const auto logical = native.empty() ? std::string{} : root.logical(native);
         mine_fsid id{};
         const auto *fsid = needsAttributeFsid(request, options) && attributeFsid(fd, id) ? &id : nullptr;
         packObjectAttributes(record, request, {status, fd, native, attributeName(native), parent, 0, fsid},
@@ -444,7 +446,7 @@ int host_getattrlistbulk(int fd, const attrlist *attrs, void *out, size_t size, 
                 }
                 const auto logical = request.commonattr & ATTR_CMN_FULLPATH ||
                     (options & FSOPT_ATTR_CMN_EXTENDED && (request.forkattr & ATTR_CMNEXT_NOFIRMLINKPATH))
-                    ? namespace_paths::root().logical(native) : std::string{};
+                    ? fileAttributeRoot().logical(native) : std::string{};
                 AttributeRecord record(options & FSOPT_PACK_INVAL_ATTRS);
                 packObjectAttributes(record, request, {status, fd, native, name, directory.stx_ino, error, fsid, name},
                                      logical, options, true);
@@ -489,7 +491,7 @@ ssize_t host_fsgetpath(char *out, size_t size, const void *fsid, uint64_t inode)
         if (descriptor.fd < 0 || ::fstatfs(descriptor.fd, &fs) ||
             filesystem_statx(descriptor.fd, "", AT_EMPTY_PATH, STATX_INO, &status)) return fail();
         if (attributeFsKey(&fs.f_fsid) != key.fs || status.stx_ino != key.inode) return fail(ENOENT);
-        auto logical = namespace_paths::root().logical(path);
+        auto logical = fileAttributeRoot().logical(path);
         if (logical.size() >= size) return fail(ENOSPC);
         std::memcpy(out, logical.c_str(), logical.size() + 1);
         return logical.size() + 1;

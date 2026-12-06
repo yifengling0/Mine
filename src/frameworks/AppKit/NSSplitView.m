@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-#import <AppKit/AppKit.h>
+#import "AppKitPrivate.h"
 #include <math.h>
 #include <sys/param.h>
 NSNotificationName const NSSplitViewWillResizeSubviewsNotification =
@@ -18,6 +18,7 @@ static NSString *splitFramesKey(NSString *name) {
     CGFloat _offset;
     BOOL _adjusting;
     NSMapTable *_holdingPriorities;
+    NSMutableArray<NSView *> *_explicitPanes;
     NSSplitViewAutosaveName _autosaveName;
     NSArray *_restoreFrames;
     NSTimer *_autosaveTimer;
@@ -37,6 +38,11 @@ static NSString *splitFramesKey(NSString *name) {
             self.vertical = [coder decodeBoolForKey:@"NSIsVertical"];
         if ([coder containsValueForKey:@"NSDividerStyle"])
             self.dividerStyle = [coder decodeIntegerForKey:@"NSDividerStyle"];
+        if ([coder containsValueForKey:@"NSArrangesAllSubviews"] && ![coder decodeBoolForKey:@"NSArrangesAllSubviews"]) {
+            _explicitPanes = [NSMutableArray new];
+            for (NSView *view in [coder decodeObjectForKey:@"NSArrangedSubviews"])
+                if ([self.subviews containsObject:view]) [_explicitPanes addObject:view];
+        }
         self.autosaveName = [coder decodeObjectOfClass:NSString.class forKey:@"NSAutosaveName"];
     }
     return self;
@@ -46,6 +52,8 @@ static NSString *splitFramesKey(NSString *name) {
     [coder encodeBool:self.vertical forKey:@"NSIsVertical"];
     [coder encodeInteger:self.dividerStyle forKey:@"NSDividerStyle"];
     if (_autosaveName) [coder encodeObject:_autosaveName forKey:@"NSAutosaveName"];
+    [coder encodeBool:self.arrangesAllSubviews forKey:@"NSArrangesAllSubviews"];
+    if (_explicitPanes) [coder encodeObject:_explicitPanes forKey:@"NSArrangedSubviews"];
 }
 - (NSSplitViewAutosaveName)autosaveName { return _autosaveName; }
 - (void)setAutosaveName:(NSSplitViewAutosaveName)name {
@@ -61,7 +69,7 @@ static NSString *splitFramesKey(NSString *name) {
         @synchronized(NSSplitView.class) { _restoreFrames = [pendingSplitFrames[key] retain]; }
         if (!_restoreFrames) _restoreFrames = [[NSUserDefaults.standardUserDefaults arrayForKey:key] retain];
         self.needsLayout = YES;
-        if (self.subviews.count >= 2) [self adjustSubviews];
+        if (self.arrangedSubviews.count >= 2) [self adjustSubviews];
     }
 }
 - (void)mineCancelAutosaveTimer {
@@ -83,9 +91,9 @@ static NSString *splitFramesKey(NSString *name) {
     } @finally { [frames release]; }
 }
 - (void)mineSaveAutosave {
-    if (!_autosaveName.length || _restoreFrames || self.subviews.count < 2) return;
-    NSMutableArray *frames = [NSMutableArray arrayWithCapacity:self.subviews.count];
-    for (NSView *view in self.subviews) [frames addObject:NSStringFromRect(view.frame)];
+    if (!_autosaveName.length || _restoreFrames || self.arrangedSubviews.count < 2) return;
+    NSMutableArray *frames = [NSMutableArray arrayWithCapacity:self.arrangedSubviews.count];
+    for (NSView *view in self.arrangedSubviews) [frames addObject:NSStringFromRect(view.frame)];
     @synchronized(NSSplitView.class) {
         if (!pendingSplitFrames) pendingSplitFrames = [NSMutableDictionary new];
         pendingSplitFrames[splitFramesKey(_autosaveName)] = frames;
@@ -99,9 +107,9 @@ static NSString *splitFramesKey(NSString *name) {
     [NSRunLoop.mainRunLoop addTimer:_autosaveTimer forMode:NSRunLoopCommonModes];
 }
 - (NSArray *)mineRestoreLengths {
-    if (!_restoreFrames || self.subviews.count < 2 || [self mineLength:self.bounds] <= 0) return nil;
+    if (!_restoreFrames || self.arrangedSubviews.count < 2 || [self mineLength:self.bounds] <= 0) return nil;
     NSArray *saved = [_restoreFrames autorelease];_restoreFrames = nil;
-    if (saved.count != self.subviews.count) return nil;
+    if (saved.count != self.arrangedSubviews.count) return nil;
     NSMutableArray *lengths = [NSMutableArray arrayWithCapacity:saved.count];
     CGFloat sum = 0;
     for (id value in saved) {
@@ -148,9 +156,45 @@ static NSString *splitFramesKey(NSString *name) {
     [self.dividerColor setFill];
     NSRectFill(r);
 }
+- (BOOL)arrangesAllSubviews { return _explicitPanes == nil; }
+- (void)setArrangesAllSubviews:(BOOL)all {
+    if (all == self.arrangesAllSubviews) return;
+    [_explicitPanes release];
+    _explicitPanes = all ? nil : [self.subviews mutableCopy];
+    self.needsLayout = YES;
+}
+- (NSArray<NSView *> *)arrangedSubviews {
+    return _explicitPanes ? [[_explicitPanes copy] autorelease] : self.subviews;
+}
+- (void)addArrangedSubview:(NSView *)view {
+    [self insertArrangedSubview:view atIndex:self.arrangedSubviews.count];
+}
+- (void)insertArrangedSubview:(NSView *)view atIndex:(NSInteger)index {
+    NSArray<NSView *> *panes = self.arrangedSubviews;
+    if (index < 0 || (NSUInteger)index > panes.count)
+        [NSException raise:NSRangeException format:@"Invalid split view pane index %ld", (long)index];
+    NSView *next = (NSUInteger)index < panes.count ? panes[index] : nil;
+    if (next)
+        [self addSubview:view positioned:NSWindowBelow relativeTo:next];
+    else
+        [self addSubview:view];
+    if (_explicitPanes) {
+        [_explicitPanes removeObjectIdenticalTo:view];
+        NSUInteger position = next && next != view ? [_explicitPanes indexOfObjectIdenticalTo:next] : (NSUInteger)index;
+        [_explicitPanes insertObject:view atIndex:MIN(position, _explicitPanes.count)];
+    }
+    self.needsLayout = YES;
+    [self adjustSubviews];
+}
+- (void)removeArrangedSubview:(NSView *)view {
+    if (view.superview != self) return;
+    if (_explicitPanes) [_explicitPanes removeObjectIdenticalTo:view];
+    else [view removeFromSuperview];
+    [self adjustSubviews];
+}
 - (NSArray *)minePanes {
     NSMutableArray *panes = [NSMutableArray array];
-    for (NSView *v in self.subviews)
+    for (NSView *v in self.arrangedSubviews)
         if (!v.hidden)
             [panes addObject:v];
     return panes;
@@ -176,12 +220,12 @@ static NSString *splitFramesKey(NSString *name) {
     return v.superview == self && (v.hidden || [self mineLength:v.frame] <= 0);
 }
 - (NSLayoutPriority)holdingPriorityForSubviewAtIndex:(NSInteger)index {
-    NSView *view=[self.subviews objectAtIndex:index];
+    NSView *view=[self.arrangedSubviews objectAtIndex:index];
     NSNumber *priority=[_holdingPriorities objectForKey:view];
     return priority ? priority.floatValue : NSLayoutPriorityDefaultLow;
 }
 - (void)setHoldingPriority:(NSLayoutPriority)priority forSubviewAtIndex:(NSInteger)index {
-    NSView *view=[self.subviews objectAtIndex:index];
+    NSView *view=[self.arrangedSubviews objectAtIndex:index];
     if (!isfinite(priority) || priority<0 || priority>NSLayoutPriorityRequired)
         [NSException raise:NSInvalidArgumentException format:@"Invalid split view holding priority"];
     if (!_holdingPriorities)
@@ -190,6 +234,10 @@ static NSString *splitFramesKey(NSString *name) {
     self.needsLayout=YES;
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+    if ([_splitDelegate respondsToSelector:@selector(splitView:resizeSubviewsWithOldSize:)]) {
+        [_splitDelegate splitView:self resizeSubviewsWithOldSize:oldSize];
+        return;
+    }
     // Pane sizes must reach the priority allocator unchanged. NSView's spring
     // and strut pass would resize them before the split view can choose which
     // pane absorbs the change.
@@ -223,7 +271,7 @@ static NSString *splitFramesKey(NSString *name) {
         NSMutableArray *lengths=[NSMutableArray arrayWithCapacity:count];
         NSMutableArray *priorities=[NSMutableArray arrayWithCapacity:count];
         NSArray *restored = [self mineRestoreLengths];
-        NSArray *all = restored ? self.subviews : nil;
+        NSArray *all = restored ? self.arrangedSubviews : nil;
         for (NSView *v in panes) {
             CGFloat length=restored ? [restored[[all indexOfObjectIdenticalTo:v]] doubleValue] :
                                      MAX(0,[self mineLength:v.frame]);sum+=length;
@@ -281,13 +329,23 @@ static NSString *splitFramesKey(NSString *name) {
     self.needsLayout = YES;
 }
 - (void)willRemoveSubview:(NSView *)view {
+    [_explicitPanes removeObjectIdenticalTo:view];
     [_holdingPriorities removeObjectForKey:view];
     [super willRemoveSubview:view];
     self.needsLayout = YES;
 }
 - (void)layout {
     [super layout];
-    [self adjustSubviews];
+    if (![self mineUsesConstraintLayout] &&
+        ![_splitDelegate respondsToSelector:@selector(splitView:resizeSubviewsWithOldSize:)])
+        [self adjustSubviews];
+}
+- (BOOL)mineUsesConstraintLayout {
+    if (!self.translatesAutoresizingMaskIntoConstraints) return YES;
+    for (NSView *pane in self.arrangedSubviews)
+        if (!pane.hidden && !pane.translatesAutoresizingMaskIntoConstraints)
+            return YES;
+    return NO;
 }
 - (NSRect)mineDivider:(NSInteger)i panes:(NSArray *)panes {
     if (i < 0 || (NSUInteger)i + 1 >= panes.count)
@@ -389,6 +447,135 @@ static NSString *splitFramesKey(NSString *name) {
     [_restoreFrames release];
     [_autosaveName release];
     [_holdingPriorities release];
+    [_explicitPanes release];
+    [super dealloc];
+}
+@end
+
+@interface NSSplitViewItem ()
+@property(nonatomic, readwrite, retain) NSViewController *viewController;
+@property(nonatomic, assign) NSSplitViewController *splitViewController;
+@end
+
+@implementation NSSplitViewItem {
+    __weak NSSplitViewController *_splitOwner;
+}
++ (instancetype)splitViewItemWithViewController:(NSViewController *)controller {
+    if (!controller) return nil;
+    NSSplitViewItem *item = [[[self alloc] init] autorelease];
+    item.viewController = controller;
+    item.holdingPriority = NSLayoutPriorityDefaultLow;
+    return item;
+}
++ (instancetype)sidebarWithViewController:(NSViewController *)controller {
+    NSSplitViewItem *item = [self splitViewItemWithViewController:controller];
+    item.canCollapse = YES;
+    item.holdingPriority = NSLayoutPriorityDefaultHigh;
+    return item;
+}
++ (instancetype)contentListWithViewController:(NSViewController *)controller {
+    return [self splitViewItemWithViewController:controller];
+}
+- (NSSplitViewController *)splitViewController { return _splitOwner; }
+- (void)setSplitViewController:(NSSplitViewController *)owner { _splitOwner = owner; }
+- (void)setCollapsed:(BOOL)collapsed {
+    _collapsed = collapsed;
+    if (_splitOwner.isViewLoaded) {
+        self.viewController.view.hidden = collapsed;
+        [_splitOwner.splitView adjustSubviews];
+    }
+}
+- (void)setHoldingPriority:(NSLayoutPriority)priority {
+    _holdingPriority = priority;
+    if (!_splitOwner.isViewLoaded) return;
+    NSSplitView *split = _splitOwner.splitView;
+    NSUInteger index = [split.arrangedSubviews indexOfObjectIdenticalTo:self.viewController.view];
+    if (index != NSNotFound) [split setHoldingPriority:priority forSubviewAtIndex:index];
+}
+- (void)dealloc {
+    [_viewController release];
+    [super dealloc];
+}
+@end
+
+@implementation NSSplitViewController {
+    NSMutableArray<NSSplitViewItem *> *_items;
+}
+- (void)loadView {
+    if (self.nibName.length) {
+        [super loadView];
+        return;
+    }
+    NSSplitView *split = [[[NSSplitView alloc] initWithFrame:NSMakeRect(0, 0, 640, 480)] autorelease];
+    split.vertical = YES;
+    split.dividerStyle = NSSplitViewDividerStyleThin;
+    self.view = split;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    NSSplitView *split = self.splitView;
+    if (!split.delegate) split.delegate = self;
+    for (NSSplitViewItem *item in _items) {
+        [split addArrangedSubview:item.viewController.view];
+        item.viewController.view.hidden = item.isCollapsed;
+        item.holdingPriority = item.holdingPriority;
+    }
+    [split adjustSubviews];
+}
+- (NSSplitView *)splitView {
+    NSView *view = self.view;
+    return [view isKindOfClass:NSSplitView.class] ? (NSSplitView *)view : nil;
+}
+- (void)setSplitView:(NSSplitView *)splitView {
+    const BOOL loaded = self.isViewLoaded;
+    if (loaded && self.splitView == splitView) return;
+    self.view = splitView;
+    if (loaded && splitView) [self viewDidLoad];
+}
+- (NSArray<NSSplitViewItem *> *)splitViewItems { return [[_items copy] autorelease] ?: @[]; }
+- (void)setSplitViewItems:(NSArray<NSSplitViewItem *> *)items {
+    NSArray *incoming = [[items copy] autorelease];
+    for (NSSplitViewItem *item in self.splitViewItems) [self removeSplitViewItem:item];
+    for (NSSplitViewItem *item in incoming) [self addSplitViewItem:item];
+}
+- (void)addSplitViewItem:(NSSplitViewItem *)item {
+    [self insertSplitViewItem:item atIndex:_items.count];
+}
+- (void)insertSplitViewItem:(NSSplitViewItem *)item atIndex:(NSInteger)index {
+    if (!item.viewController || item.splitViewController || index < 0 || (NSUInteger)index > _items.count) return;
+    if (!_items) _items = [NSMutableArray new];
+    [super insertChildViewController:item.viewController atIndex:index];
+    [_items insertObject:item atIndex:index];
+    item.splitViewController = self;
+    if (self.isViewLoaded) {
+        [self.splitView insertArrangedSubview:item.viewController.view atIndex:index];
+        item.viewController.view.hidden = item.isCollapsed;
+        item.holdingPriority = item.holdingPriority;
+        [self.splitView adjustSubviews];
+    }
+}
+- (void)removeSplitViewItem:(NSSplitViewItem *)item {
+    NSUInteger index = _items ? [_items indexOfObjectIdenticalTo:item] : NSNotFound;
+    if (index == NSNotFound) return;
+    if (self.isViewLoaded) [self.splitView removeArrangedSubview:item.viewController.view];
+    [super removeChildViewControllerAtIndex:index];
+    item.splitViewController = nil;
+    [_items removeObjectAtIndex:index];
+}
+- (NSSplitViewItem *)splitViewItemForViewController:(NSViewController *)controller {
+    for (NSSplitViewItem *item in _items) if (item.viewController == controller) return item;
+    return nil;
+}
+- (void)toggleSidebar:(id)sender {
+    for (NSSplitViewItem *item in _items) {
+        if (!item.canCollapse) continue;
+        item.collapsed = !item.isCollapsed;
+        break;
+    }
+}
+- (void)dealloc {
+    for (NSSplitViewItem *item in _items) item.splitViewController = nil;
+    [_items release];
     [super dealloc];
 }
 @end

@@ -1291,3 +1291,8 @@ OSStatus ExtAudioFileSeek(ExtAudioFileRef f,int64_t frame) {
     if (!f || f->writing || frame<0 || (uint64_t)frame>f->file->frames)return kExtAudioFileError_InvalidSeek;
     f->frame=(uint64_t)frame;return 0;
 }
+OSStatus ExtAudioFileTell(ExtAudioFileRef file, int64_t *frame) {
+    if (!file || !frame) return -50;
+    *frame = (int64_t)file->frame;
+    return 0;
+}

@@ -183,6 +183,9 @@ size_t CGDisplayModeGetWidth(CGDisplayModeRef d){return d?((MineDisplayMode *)d)
 size_t CGDisplayModeGetHeight(CGDisplayModeRef d){return d?((MineDisplayMode *)d)->timing.logical_height:0;}
 double CGDisplayModeGetRefreshRate(CGDisplayModeRef d){return d?((MineDisplayMode *)d)->timing.refresh_millihz/1000.:0;}
 uint32_t CGDisplayModeGetIOFlags(CGDisplayModeRef d){return d?((MineDisplayMode *)d)->timing.io_flags:0;}
+bool CGDisplayModeIsUsableForDesktopGUI(CGDisplayModeRef mode) {
+    return CGDisplayModeGetWidth(mode) != 0 && CGDisplayModeGetHeight(mode) != 0;
+}
 
 @interface MineDataConsumer : NSObject { @public void *info;CGDataConsumerCallbacks callbacks; }
 @end

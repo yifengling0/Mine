@@ -273,3 +273,21 @@ void glFlushRenderAPPLE(void) {}
 GLenum glObjectPurgeableAPPLE(GLenum objectType,GLuint name,GLenum option) { (void)objectType;(void)name;(void)option; return 0x8A19; }
 GLenum glObjectUnpurgeableAPPLE(GLenum objectType,GLuint name,GLenum option) { (void)objectType;(void)name;(void)option; return 0x8A1A; }
 void glTextureRangeAPPLE(GLenum target,GLsizei length,const void *pointer) { (void)target;(void)length;(void)pointer; }
+void glDrawBuffer(GLenum mode) {
+    void (*fn)(GLenum) = mine_gl_proc("glDrawBuffer");
+    if (fn) fn(mode);
+}
+void glLogicOp(GLenum opcode) {
+    void (*fn)(GLenum) = mine_gl_proc("glLogicOp");
+    if (fn) fn(opcode);
+}
+void glTexImage1D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLint border,
+                  GLenum format, GLenum type, const void *pixels) {
+    void (*fn)(GLenum, GLint, GLint, GLsizei, GLint, GLenum, GLenum, const void *) = mine_gl_proc("glTexImage1D");
+    if (fn) fn(target, level, internalformat, width, border, format, type, pixels);
+}
+void glTexSubImage1D(GLenum target, GLint level, GLint xoffset, GLsizei width,
+                     GLenum format, GLenum type, const void *pixels) {
+    void (*fn)(GLenum, GLint, GLint, GLsizei, GLenum, GLenum, const void *) = mine_gl_proc("glTexSubImage1D");
+    if (fn) fn(target, level, xoffset, width, format, type, pixels);
+}

@@ -340,7 +340,9 @@ static BOOL writeAll(int fd, const uint8_t *bytes, NSUInteger n) {
     [super dealloc];
 }
 @end
-@implementation NSMutableData
+@implementation NSMutableData {
+    BOOL _needsToZero;
+}
 + (instancetype)dataWithCapacity:(NSUInteger)n {
     return [[[self alloc] initWithCapacity:n] autorelease];
 }
@@ -349,7 +351,10 @@ static BOOL writeAll(int fd, const uint8_t *bytes, NSUInteger n) {
 }
 - (instancetype)initWithCapacity:(NSUInteger)n {
     if ((self = [super init])) {
-        _storage = n ? mineAlloc(n, 1) : NULL;
+        if (n) {
+            _storage = mineAlloc(n, 1);
+            memset(_storage, 0, n);
+        }
         _capacity = n;
         _owns = YES;
     }
@@ -375,6 +380,8 @@ static BOOL writeAll(int fd, const uint8_t *bytes, NSUInteger n) {
     uint8_t *next = mineAlloc(capacity, 1);
     if (_length)
         memcpy(next, _storage, _length);
+    if (capacity > _length)
+        memset(next + _length, 0, capacity - _length);
     uint8_t *previous = _storage;
     NSUInteger previousCapacity = _capacity;
     void (^deallocator)(void *, NSUInteger) = _deallocator;
@@ -383,6 +390,7 @@ static BOOL writeAll(int fd, const uint8_t *bytes, NSUInteger n) {
     _deallocator = nil;
     _owns = YES;
     _capacity = capacity;
+    _needsToZero = NO;
     if (deallocator) {
         @try { deallocator(previous, previousCapacity); }
         @finally { Block_release(deallocator); }
@@ -391,9 +399,12 @@ static BOOL writeAll(int fd, const uint8_t *bytes, NSUInteger n) {
     }
 }
 - (void)setLength:(NSUInteger)n {
-    if (n > _length) {
+    if (n < _length) {
+        _needsToZero = YES;
+    } else if (n > _length) {
         [self mineReserve:n];
-        memset(_storage + _length, 0, n - _length);
+        if (_needsToZero)
+            memset(_storage + _length, 0, n - _length);
     }
     _length = n;
 }
@@ -441,6 +452,8 @@ static BOOL writeAll(int fd, const uint8_t *bytes, NSUInteger n) {
             else
                 memset(_storage + r.location, 0, n);
         }
+        if (kept + n < _length)
+            _needsToZero = YES;
         _length = kept + n;
     } @finally {
         free(snapshot);

@@ -84,23 +84,3 @@ size_t wcsftime(wchar_t *out, size_t count, const wchar_t *format, const struct 
 int gettimeofday(struct timeval *out, void *zone) {
     return mine_host_gettimeofday(out, zone);
 }
-static int update_times(const char *path, int fd, const struct timeval values[2]) {
-    struct timespec times[2];
-    if (values)
-        for (int i = 0; i < 2; ++i) {
-            if (values[i].tv_usec < 0 || values[i].tv_usec >= 1000000) {
-                errno = EINVAL;
-                return -1;
-            }
-            times[i].tv_sec = values[i].tv_sec;
-            times[i].tv_nsec = (long)values[i].tv_usec * 1000;
-        }
-    return path ? utimensat(-2, path, values ? times : NULL, 0)
-                : futimens(fd, values ? times : NULL);
-}
-int utimes(const char *path, const struct timeval times[2]) {
-    return update_times(path, -1, times);
-}
-int futimes(int fd, const struct timeval times[2]) {
-    return update_times(NULL, fd, times);
-}

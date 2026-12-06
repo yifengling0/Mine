@@ -3,6 +3,7 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSNotification.h>
+@class NSURL;
 FOUNDATION_EXPORT NSString *const NSGlobalDomain, *const NSArgumentDomain,
                                                       *const NSRegistrationDomain;
 FOUNDATION_EXPORT NSNotificationName const NSUserDefaultsDidChangeNotification;
@@ -11,11 +12,15 @@ FOUNDATION_EXPORT NSNotificationName const NSUserDefaultsDidChangeNotification;
 + (void)resetStandardUserDefaults;
 - (instancetype)initWithSuiteName:(NSString *)suiteName;
 - (id)objectForKey:(NSString *)key;
+- (BOOL)objectIsForcedForKey:(NSString *)key;
+- (BOOL)objectIsForcedForKey:(NSString *)key inDomain:(NSString *)domain;
 - (NSString *)stringForKey:(NSString *)key;
 - (NSArray<NSString *> *)stringArrayForKey:(NSString *)key;
 - (NSArray *)arrayForKey:(NSString *)key;
 - (NSDictionary *)dictionaryForKey:(NSString *)key;
 - (NSData *)dataForKey:(NSString *)key;
+- (NSURL * _Nullable)URLForKey:(NSString *)key __attribute__((swift_name("url(forKey:)")));
+- (void)setURL:(NSURL * _Nullable)value forKey:(NSString *)key __attribute__((swift_name("setURL(_:forKey:)")));
 - (BOOL)boolForKey:(NSString *)key __attribute__((swift_name("bool(forKey:)")));
 - (NSInteger)integerForKey:(NSString *)key;
 - (float)floatForKey:(NSString *)key;

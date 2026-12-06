@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 public import CoreGraphics
 public import Foundation
+import AppKit
 import MineSwiftUIHosting
 
 public enum ShapeRole: Hashable, Sendable {
@@ -64,14 +65,95 @@ public protocol InsettableShape: Shape {
 public struct ForegroundStyle: ShapeStyle {
     public init() {}
     public func resolve(in environment: EnvironmentValues) -> Color {
-        environment.foregroundColor ?? .primary
+        environment.foregroundColor ?? systemShapeColor(.label(), in: environment)
     }
 }
 
 @frozen public struct _ImplicitShapeStyle: ShapeStyle {
-    @inlinable init() {}
+    @usableFromInline @inlinable init() {}
     public func resolve(in environment: EnvironmentValues) -> Color {
-        environment.foregroundColor ?? .primary
+        ForegroundStyle().resolve(in: environment)
+    }
+}
+
+private func systemShapeColor(_ color: NSColor, in environment: EnvironmentValues) -> Color {
+    let name = environment.colorScheme == .dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua
+    let current = NSAppearance.currentDrawing?.name
+    let isDark = current == NSAppearanceNameDarkAqua || current == NSAppearanceNameVibrantDark ||
+        current == NSAppearanceNameAccessibilityHighContrastDarkAqua ||
+        current == NSAppearanceNameAccessibilityHighContrastVibrantDark
+    if isDark == (environment.colorScheme == .dark) {
+        return Color(nsColor: color)
+    }
+    guard let appearance = NSAppearance(named: name) else { return Color(nsColor: color) }
+    var value = Color.clear
+    appearance.perform(asCurrentDrawingAppearance: { value = Color(nsColor: color) })
+    return value
+}
+
+public struct TintShapeStyle: PaintProvidingShapeStyle {
+    public init() {}
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        ShapePaint(color: environment.tintColor ?? systemShapeColor(.controlAccent(), in: environment))
+    }
+}
+
+@frozen public struct FillShapeStyle: PaintProvidingShapeStyle {
+    @_alwaysEmitIntoClient public init() {}
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        ShapePaint(color: systemShapeColor(.quaternaryLabel(), in: environment))
+    }
+}
+
+public struct SeparatorShapeStyle: PaintProvidingShapeStyle {
+    public init() {}
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        ShapePaint(color: systemShapeColor(.separator(), in: environment))
+    }
+
+    nonisolated public static func _makeView<S: Shape>(view: _GraphValue<_ShapeView<S, Self>>,
+                                                      inputs: _ViewInputs) -> _ViewOutputs {
+        _ShapeView<S, Self>._makeView(view: view, inputs: inputs)
+    }
+}
+
+@frozen public struct PlaceholderTextShapeStyle: PaintProvidingShapeStyle {
+    @_alwaysEmitIntoClient public init() {}
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        ShapePaint(color: systemShapeColor(.placeholderText(), in: environment))
+    }
+}
+
+public struct WindowBackgroundShapeStyle: PaintProvidingShapeStyle {
+    public init() {}
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        ShapePaint(color: systemShapeColor(.windowBackground(), in: environment))
+    }
+}
+
+extension ShapeStyle where Self == TintShapeStyle {
+    @_alwaysEmitIntoClient public static var tint: TintShapeStyle { .init() }
+}
+extension ShapeStyle where Self == FillShapeStyle {
+    @_alwaysEmitIntoClient public static var fill: FillShapeStyle { .init() }
+}
+extension ShapeStyle where Self == SeparatorShapeStyle {
+    @_alwaysEmitIntoClient public static var separator: SeparatorShapeStyle { .init() }
+}
+extension ShapeStyle where Self == PlaceholderTextShapeStyle {
+    @_alwaysEmitIntoClient public static var placeholder: PlaceholderTextShapeStyle { .init() }
+}
+extension ShapeStyle where Self == WindowBackgroundShapeStyle {
+    @_alwaysEmitIntoClient public static var windowBackground: WindowBackgroundShapeStyle { .init() }
+}
+
+private func hierarchicalOpacity(_ level: Int) -> Double {
+    switch level {
+    case ...0: return 1
+    case 1: return 0.60
+    case 2: return 0.30
+    case 3: return 0.18
+    default: return 0.10
     }
 }
 
@@ -84,9 +166,16 @@ public struct ForegroundStyle: ShapeStyle {
     public static let quinary = Self(id: 4)
 
     public func resolve(in environment: EnvironmentValues) -> Color {
-        let levels = [1.0, 0.60, 0.30, 0.18, 0.10]
         if id == 1, let secondary = environment.secondaryForegroundColor { return secondary }
-        return (environment.foregroundColor ?? .primary).opacity(levels[min(Int(id), levels.count-1)])
+        let opacity = hierarchicalOpacity(Int(id))
+        if let foreground = environment.foregroundColor { return foreground.opacity(opacity) }
+        switch id {
+        case 0: return systemShapeColor(.label(), in: environment)
+        case 1: return systemShapeColor(.secondaryLabel(), in: environment)
+        case 2: return systemShapeColor(.tertiaryLabel(), in: environment)
+        case 3: return systemShapeColor(.quaternaryLabel(), in: environment)
+        default: return systemShapeColor(.label(), in: environment).opacity(opacity)
+        }
     }
 }
 
@@ -96,6 +185,27 @@ extension ShapeStyle where Self == HierarchicalShapeStyle {
     public static var tertiary: Self { HierarchicalShapeStyle.tertiary }
     public static var quaternary: Self { HierarchicalShapeStyle.quaternary }
     public static var quinary: Self { HierarchicalShapeStyle.quinary }
+}
+
+@frozen public struct HierarchicalShapeStyleModifier<Base: ShapeStyle>: PaintProvidingShapeStyle {
+    @usableFromInline var base: Base
+    @usableFromInline var level: Int
+
+    @_alwaysEmitIntoClient init(base: Base, level: Int) {
+        self.base = base
+        self.level = level
+    }
+
+    package func paint(in environment: EnvironmentValues) -> ShapePaint {
+        shapePaint(base, in: environment).applyingOpacity(hierarchicalOpacity(level))
+    }
+}
+
+extension ShapeStyle {
+    @_alwaysEmitIntoClient public var secondary: some ShapeStyle { HierarchicalShapeStyleModifier(base: self, level: 1) }
+    @_alwaysEmitIntoClient public var tertiary: some ShapeStyle { HierarchicalShapeStyleModifier(base: self, level: 2) }
+    @_alwaysEmitIntoClient public var quaternary: some ShapeStyle { HierarchicalShapeStyleModifier(base: self, level: 3) }
+    @_alwaysEmitIntoClient public var quinary: some ShapeStyle { HierarchicalShapeStyleModifier(base: self, level: 4) }
 }
 
 extension Shape {

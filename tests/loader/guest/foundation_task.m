@@ -39,11 +39,22 @@ int main(int argc, char **argv) {
             CHECK([info isOperatingSystemAtLeastVersion:v] &&
                   ![info isOperatingSystemAtLeastVersion:future]);
             CHECK(![info.globallyUniqueString isEqual:info.globallyUniqueString]);
+            id<NSObject> activity = [info beginActivityWithOptions:NSActivityBackground reason:@"Task test"];
+            CHECK(activity);
+            [info endActivity:activity];
+            [info endActivity:activity];
+            __block BOOL activityExecuted = NO;
+            [info performActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                reason:@"Task setup" usingBlock:^{ activityExecuted = YES; }];
+            CHECK(activityExecuted);
             CHECK(!setenv("MINE_TASK_PARENT", "private", 1));
             char tmp[] = "/tmp/mine-task-XXXXXX";
             CHECK(mkdtemp(tmp));
             NSString *cwd = [NSString stringWithUTF8String:tmp];
             NSTask *t = [NSTask new];
+            CHECK(t.qualityOfService == NSQualityOfServiceDefault && ![t suspend] && ![t resume]);
+            t.qualityOfService = NSQualityOfServiceUtility;
+            CHECK(t.qualityOfService == NSQualityOfServiceUtility);
             t.executableURL = NSBundle.mainBundle.executableURL;
             t.currentDirectoryPath = cwd;
             t.arguments = @[ @"child", @"space $ literal" ];
@@ -73,6 +84,12 @@ int main(int argc, char **argv) {
             } @catch (NSException *e) {
                 CHECK([e.name isEqual:NSInvalidArgumentException]);
             }
+            @try {
+                t.qualityOfService = NSQualityOfServiceBackground;
+                CHECK(0);
+            } @catch (NSException *e) {
+                CHECK([e.name isEqual:NSInvalidArgumentException]);
+            }
             NSTask *bad = [NSTask new];
             bad.launchPath = [cwd stringByAppendingPathComponent:@"absent"];
             CHECK(![bad launchAndReturnError:&error] && error && !bad.running);
@@ -96,8 +113,10 @@ int main(int argc, char **argv) {
             [signal launch];
             CHECK([[[NSString alloc] initWithData:[ready.fileHandleForReading readDataOfLength:6]
                                          encoding:NSASCIIStringEncoding] isEqual:@"ready\n"]);
+            CHECK([signal suspend] && [signal resume]);
             [signal terminate];
             [signal waitUntilExit];
+            CHECK(![signal suspend] && ![signal resume]);
             CHECK(signal.terminationReason == NSTaskTerminationReasonUncaughtSignal &&
                   signal.terminationStatus == SIGTERM);
             CHECK([NSFileManager.defaultManager removeItemAtPath:cwd error:NULL]);

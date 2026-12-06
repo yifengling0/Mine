@@ -7,6 +7,21 @@
 typedef NSInteger NSBackgroundStyle;
 typedef NSInteger NSTableViewSelectionHighlightStyle;
 typedef NSInteger NSTableViewStyle;
+typedef NS_OPTIONS(NSUInteger, NSTableViewGridLineStyle) {
+    NSTableViewGridNone = 0,
+    NSTableViewSolidVerticalGridLineMask = 1 << 0,
+    NSTableViewSolidHorizontalGridLineMask = 1 << 1,
+    NSTableViewDashedHorizontalGridLineMask = 1 << 3
+};
+typedef NS_OPTIONS(NSUInteger, NSTableViewAnimationOptions) {
+    NSTableViewAnimationEffectNone = 0,
+    NSTableViewAnimationEffectFade = 1 << 0,
+    NSTableViewAnimationEffectGap = 1 << 1,
+    NSTableViewAnimationSlideUp = 1 << 4,
+    NSTableViewAnimationSlideDown = 1 << 5,
+    NSTableViewAnimationSlideLeft = 1 << 6,
+    NSTableViewAnimationSlideRight = 1 << 7
+};
 typedef NSUInteger NSTableColumnResizingOptions;
 enum { NSTableColumnNoResizing = 0, NSTableColumnAutoresizingMask = 1 << 0,
        NSTableColumnUserResizingMask = 1 << 1 };
@@ -88,6 +103,8 @@ FOUNDATION_EXPORT NSNotificationName const NSTableViewColumnDidMoveNotification,
 - (NSInteger)columnAtPoint:(NSPoint)point;
 @end
 @interface NSTableRowView : NSView
+@property(readonly) NSInteger numberOfColumns;
+- (NSView *)viewAtColumn:(NSInteger)column;
 @property(nonatomic, getter=isSelected) BOOL selected;
 @property(nonatomic, retain) NSColor *backgroundColor;
 @property(nonatomic) NSBackgroundStyle interiorBackgroundStyle;
@@ -121,6 +138,8 @@ FOUNDATION_EXPORT NSNotificationName const NSTableViewColumnDidMoveNotification,
 @property(nonatomic) NSSize intercellSpacing;
 @property(nonatomic) NSTableViewColumnAutoresizingStyle columnAutoresizingStyle;
 @property(nonatomic, retain) NSColor *backgroundColor;
+@property(nonatomic, retain) NSColor *gridColor;
+@property(nonatomic) NSTableViewGridLineStyle gridStyleMask;
 @property(nonatomic) NSTableViewSelectionHighlightStyle selectionHighlightStyle;
 @property(nonatomic, retain) NSTableHeaderView *headerView;
 @property(nonatomic, retain) NSView *cornerView;
@@ -147,6 +166,11 @@ FOUNDATION_EXPORT NSNotificationName const NSTableViewColumnDidMoveNotification,
 - (void)reloadDataForRowIndexes:(NSIndexSet *)rows columnIndexes:(NSIndexSet *)columns;
 - (void)noteNumberOfRowsChanged;
 - (void)noteHeightOfRowsWithIndexesChanged:(NSIndexSet *)rows;
+- (void)beginUpdates;
+- (void)endUpdates;
+- (void)insertRowsAtIndexes:(NSIndexSet *)indexes withAnimation:(NSTableViewAnimationOptions)options;
+- (void)removeRowsAtIndexes:(NSIndexSet *)indexes withAnimation:(NSTableViewAnimationOptions)options;
+- (void)moveRowAtIndex:(NSInteger)oldIndex toIndex:(NSInteger)newIndex;
 - (void)setDraggingSourceOperationMask:(NSDragOperation)mask forLocal:(BOOL)local;
 - (NSRect)rectOfRow:(NSInteger)row;
 - (NSRect)rectOfColumn:(NSInteger)column;
@@ -167,6 +191,7 @@ FOUNDATION_EXPORT NSNotificationName const NSTableViewColumnDidMoveNotification,
 - (void)deselectAll:(id)sender;
 - (NSView *)viewAtColumn:(NSInteger)column row:(NSInteger)row makeIfNecessary:(BOOL)make;
 - (NSTableRowView *)rowViewAtRow:(NSInteger)row makeIfNecessary:(BOOL)make;
+- (void)enumerateAvailableRowViewsUsingBlock:(void (^)(NSTableRowView *rowView, NSInteger row))handler;
 - (NSView *)makeViewWithIdentifier:(NSString *)identifier owner:(id)owner;
 - (void)registerNib:(NSNib *)nib forIdentifier:(NSUserInterfaceItemIdentifier)identifier;
 @property(readonly,copy) NSDictionary<NSUserInterfaceItemIdentifier,NSNib *> *registeredNibsByIdentifier;

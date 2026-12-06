@@ -50,38 +50,63 @@ void mineCompositeShadow(MineCanvas c, const uint32_t *source, NSShadow *shadow,
     offset.height *= backingScale;
     if (!std::isfinite(offset.width) || !std::isfinite(offset.height))
         return;
-    int w = (int)c.width, h = (int)c.height;
-    std::vector<float> alpha(c.width * c.height);
-    for (size_t i = 0; i < alpha.size(); ++i)
-        alpha[i] = source[i] >> 24;
-    double radius = std::min(shadow.shadowBlurRadius * backingScale, double(std::max(w, h)) * 2);
-    if (radius > 0) {
+    const int w = (int)c.width, h = (int)c.height;
+    NSRect clip = NSIntersectionRect(c.clip, c.baseClip);
+    if (NSIsEmptyRect(clip)) return;
+    const uint32_t color = shadow.shadowColor.minePixel;
+    if (!(color >> 24)) return;
+    const int left = std::max(0, (int)floor(NSMinX(clip)));
+    const int right = std::min(w, (int)ceil(NSMaxX(clip)));
+    const int top = std::max(0, h - (int)ceil(NSMaxY(clip)));
+    const int bottom = std::min(h, h - (int)floor(NSMinY(clip)));
+    const double radius = std::min(shadow.shadowBlurRadius * backingScale, double(std::max(w, h)) * 2);
+    const int filterRadius = radius > 0 ? std::max(1, int(radius * .5 + .5)) : 0;
+    const double padding = 3. * filterRadius;
+    // Include the bilinear taps and the full support of the three box filters.
+    const int sourceLeft = std::clamp(floor(left - offset.width) - padding, 0., double(w));
+    const int sourceTop = std::clamp(floor(top - offset.height) - padding, 0., double(h));
+    const int sourceRight = std::clamp(floor(right - 1 - offset.width) + padding + 2, 0., double(w));
+    const int sourceBottom = std::clamp(floor(bottom - 1 - offset.height) + padding + 2, 0., double(h));
+    const int width = sourceRight - sourceLeft, height = sourceBottom - sourceTop;
+    if (width <= 0 || height <= 0) return;
+    std::vector<float> alpha;
+    if (filterRadius) {
+        alpha.resize(size_t(width) * height);
+        bool anyAlpha = false;
+        for (int y = 0; y < height; ++y) {
+            const uint32_t *row = source + size_t(sourceTop + y) * w + sourceLeft;
+            float *out = alpha.data() + size_t(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const unsigned coverage = row[x] >> 24;
+                out[x] = coverage;
+                anyAlpha |= coverage != 0;
+            }
+        }
+        if (!anyAlpha) return;
         std::vector<float> scratch(alpha.size());
-        // Three equal box widths yield a bell-shaped response.
-        int r = std::max(1, int(radius * .5 + .5));
         for (int pass = 0; pass < 3; ++pass) {
-            for (int y = 0; y < h; ++y)
-                blurLine(alpha.data() + (size_t)y * w, scratch.data() + (size_t)y * w, w, 1, r);
-            for (int x = 0; x < w; ++x)
-                blurLine(scratch.data() + x, alpha.data() + x, h, w, r);
+            for (int y = 0; y < height; ++y)
+                blurLine(alpha.data() + size_t(y) * width, scratch.data() + size_t(y) * width,
+                         width, 1, filterRadius);
+            for (int x = 0; x < width; ++x)
+                blurLine(scratch.data() + x, alpha.data() + x, height, width, filterRadius);
         }
     }
-    NSRect clip = NSIntersectionRect(c.clip, c.baseClip);
-    uint32_t color = shadow.shadowColor.minePixel;
-    for (int y = floor(NSMinY(clip)); y < ceil(NSMaxY(clip)); ++y) {
-        size_t row = h - 1 - y;
-        for (int x = floor(NSMinX(clip)); x < ceil(NSMaxX(clip)); ++x) {
-            double sx = x - offset.width, sy = (double)row - offset.height;
+    auto at = [&](int px, int py) -> double {
+        if (px < sourceLeft || px >= sourceRight || py < sourceTop || py >= sourceBottom) return 0;
+        if (!filterRadius) return source[size_t(py) * w + px] >> 24;
+        return alpha[size_t(py - sourceTop) * width + px - sourceLeft];
+    };
+    for (int y = top; y < bottom; ++y) {
+        for (int x = left; x < right; ++x) {
+            double sx = x - offset.width, sy = y - offset.height;
             if (!(sx > -1 && sx < w && sy > -1 && sy < h))
                 continue;
             int left = floor(sx), top = floor(sy);
-            auto at = [&](int px, int py) {
-                return px >= 0 && px < w && py >= 0 && py < h ? alpha[(size_t)py * w + px] : 0.f;
-            };
             double fx = sx - left, fy = sy - top;
             double coverage = (1 - fy) * ((1 - fx) * at(left, top) + fx * at(left + 1, top)) +
                               fy * ((1 - fx) * at(left, top + 1) + fx * at(left + 1, top + 1));
-            size_t i = row * w + x;
+            size_t i = size_t(y) * w + x;
             if (c.mask)
                 coverage *= c.mask[i] / 255.;
             if (coverage >= .5)

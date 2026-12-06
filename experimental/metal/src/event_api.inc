@@ -904,8 +904,8 @@ extern "C" int mine_gfx_pass_fence_encode(mine_gfx_command *handle,mine_gfx_pass
                 appendLeafLocked(*handle,current);
                 std::move(begin,operations.end(),std::back_inserter(current->compute->operations));
                 operations.erase(begin,operations.end());
-                pass->computeOutput.store(lastComputeOutput(*pass->compute));
-                current->computeOutput.store(lastComputeOutput(*current->compute));
+                std::atomic_store(&pass->computeOutput,lastComputeOutput(*pass->compute));
+                std::atomic_store(&current->computeOutput,lastComputeOutput(*current->compute));
                 ++device->stats.command_creates;
                 pass=std::move(current);
             }

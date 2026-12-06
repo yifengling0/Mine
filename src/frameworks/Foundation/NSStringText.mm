@@ -4,12 +4,15 @@
 #import <Foundation/NSArray.h>
 #import <Foundation/NSLocale.h>
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <unicode/uchar.h>
 #include <unicode/ubrk.h>
 #include <unicode/ucol.h>
+#include <unicode/uloc.h>
 #include <unicode/unorm2.h>
 #include <unicode/uregex.h>
+#include <unicode/utf16.h>
 #include <unicode/usearch.h>
 #include <unicode/ustring.h>
 #include <vector>
@@ -67,6 +70,53 @@ const char *localeName(id locale) {
     if ([locale respondsToSelector:@selector(localeIdentifier)])
         return [[locale localeIdentifier] UTF8String];
     return "root";
+}
+Units foldWidth(const Units &source) {
+    UErrorCode error = U_ZERO_ERROR;
+    auto *compatibility = unorm2_getNFKCInstance(&error);
+    checkUnicode(error);
+    Units result;
+    result.reserve(source.size());
+    bool changed = false;
+    int32_t length = source.size();
+    for (int32_t offset = 0; offset < length;) {
+        int32_t start = offset;
+        UChar32 scalar;
+        U16_NEXT(source.data(), offset, length, scalar);
+        int32_t kind = u_getIntPropertyValue(scalar, UCHAR_DECOMPOSITION_TYPE);
+        if (kind == U_DT_WIDE || kind == U_DT_NARROW) {
+            Units replacement = converted([&](UChar *output, int32_t capacity, UErrorCode *status) {
+                return unorm2_normalize(compatibility, source.data() + start, offset - start,
+                                       output, capacity, status);
+            });
+            result.insert(result.end(), replacement.begin(), replacement.end());
+            changed = true;
+        } else {
+            result.insert(result.end(), source.begin() + start, source.begin() + offset);
+        }
+    }
+    return changed ? normal(result, UNORM2_COMPOSE, false) : source;
+}
+Units foldDiacritics(const Units &source) {
+    Units decomposed = normal(source, UNORM2_DECOMPOSE, false);
+    Units result;
+    result.reserve(decomposed.size());
+    bool foldCluster = false, changed = false;
+    int32_t length = decomposed.size();
+    for (int32_t offset = 0; offset < length;) {
+        int32_t start = offset;
+        UChar32 scalar;
+        U16_NEXT(decomposed.data(), offset, length, scalar);
+        if (!u_hasBinaryProperty(scalar, UCHAR_GRAPHEME_EXTEND)) {
+            // CF's folding range covers Roman, Greek and Cyrillic bases.
+            foldCluster = scalar < 0x0510;
+        } else if (foldCluster && u_hasBinaryProperty(scalar, UCHAR_DIACRITIC)) {
+            changed = true;
+            continue;
+        }
+        result.insert(result.end(), decomposed.begin() + start, decomposed.begin() + offset);
+    }
+    return changed ? normal(result, UNORM2_COMPOSE, false) : source;
 }
 using Collator = std::unique_ptr<UCollator, decltype(&ucol_close)>;
 Collator collator(NSUInteger opts, id locale, bool numeric) {
@@ -210,6 +260,83 @@ static bool lineTerminator(unichar c) {
     return c == '\n' || c == '\r' || c == 0x85 || c == 0x2028 || c == 0x2029;
 }
 @implementation NSString (NSStringTextOperations)
+- (void)enumerateSubstringsInRange:(NSRange)range options:(NSStringEnumerationOptions)options
+                        usingBlock:(void (^)(NSString *, NSRange, NSRange, BOOL *))block {
+    mineCheckRange(range, self.length);
+    if (!block || !range.length) return;
+    const NSUInteger mode = options & 0xff;
+    const bool reverse = (options & NSStringEnumerationReverse) != 0;
+    Units units = characters(self, range);
+    BOOL stop = NO;
+    auto emit = [&](NSUInteger start, NSUInteger end, NSUInteger enclosingStart, NSUInteger enclosingEnd) {
+        NSString *value = nil;
+        if (!(options & NSStringEnumerationSubstringNotRequired))
+            value = [NSString stringWithCharacters:(const unichar *)units.data() + start length:end - start];
+        block(value, NSMakeRange(range.location + start, end - start),
+              NSMakeRange(range.location + enclosingStart, enclosingEnd - enclosingStart), &stop);
+    };
+    if (mode == NSStringEnumerationByLines || mode == NSStringEnumerationByParagraphs) {
+        auto separator = [&](UChar c) {
+            return mode == NSStringEnumerationByLines ? lineTerminator(c) :
+                c == '\r' || c == '\n' || c == 0x2029;
+        };
+        if (reverse) {
+            NSUInteger end = units.size();
+            while (end && !stop) {
+                NSUInteger contents = end;
+                if (separator(units[end - 1])) {
+                    --contents;
+                    if (contents && units[contents] == '\n' && units[contents - 1] == '\r') --contents;
+                }
+                NSUInteger start = contents;
+                while (start && !separator(units[start - 1])) --start;
+                emit(start, contents, start, end);
+                end = start;
+            }
+        } else {
+            NSUInteger start = 0;
+            while (start < units.size() && !stop) {
+                NSUInteger end = start;
+                while (end < units.size() && !separator(units[end])) ++end;
+                NSUInteger contents = end;
+                if (end < units.size() && units[end++] == '\r' && end < units.size() && units[end] == '\n') ++end;
+                emit(start, contents, start, end);
+                start = end;
+            }
+        }
+        return;
+    }
+    UBreakIteratorType type;
+    switch (mode) {
+    case NSStringEnumerationByWords: type = UBRK_WORD; break;
+    case NSStringEnumerationBySentences: type = UBRK_SENTENCE; break;
+    case NSStringEnumerationByComposedCharacterSequences:
+    case NSStringEnumerationByCaretPositions:
+    case NSStringEnumerationByDeletionClusters: type = UBRK_CHARACTER; break;
+    default: mineRaise(NSInvalidArgumentException, @"Unknown substring enumeration mode"); return;
+    }
+    UErrorCode status = U_ZERO_ERROR;
+    const char *locale = options & NSStringEnumerationLocalized ? NSLocale.currentLocale.localeIdentifier.UTF8String : "root";
+    std::unique_ptr<UBreakIterator, decltype(&ubrk_close)> it(
+        ubrk_open(type, locale, units.data(), (int32_t)units.size(), &status), ubrk_close);
+    checkUnicode(status);
+    int32_t edge = reverse ? ubrk_last(it.get()) : ubrk_first(it.get());
+    while (!stop) {
+        int32_t rule = reverse ? ubrk_getRuleStatus(it.get()) : 0;
+        int32_t next = reverse ? ubrk_previous(it.get()) : ubrk_next(it.get());
+        if (next == UBRK_DONE) break;
+        if (!reverse) rule = ubrk_getRuleStatus(it.get());
+        int32_t start = std::min(edge, next), end = std::max(edge, next);
+        if (type != UBRK_WORD || rule >= UBRK_WORD_NONE_LIMIT)
+            emit(start, end, start, end);
+        edge = next;
+    }
+}
+- (void)enumerateLinesUsingBlock:(void (^)(NSString *, BOOL *))block {
+    if (block)
+        [self enumerateSubstringsInRange:NSMakeRange(0, self.length) options:NSStringEnumerationByLines
+            usingBlock:^(NSString *line, NSRange substring, NSRange enclosing, BOOL *stop) { block(line, stop); }];
+}
 - (void)getLineStart:(NSUInteger *)start end:(NSUInteger *)end contentsEnd:(NSUInteger *)contents forRange:(NSRange)r {
     NSUInteger length = self.length;
     mineCheckRange(r, length);
@@ -295,6 +422,26 @@ static bool lineTerminator(unichar c) {
 - (NSComparisonResult)localizedStandardCompare:(NSString *)s {
     return [self compare:s options:(NSStringCompareOptions)(NSCaseInsensitiveSearch|NSNumericSearch|
              NSWidthInsensitiveSearch|NSForcedOrderingSearch) range:NSMakeRange(0,self.length) locale:NSLocale.currentLocale];
+}
+- (NSString *)stringByFoldingWithOptions:(NSStringCompareOptions)options locale:(NSLocale *)locale {
+    constexpr NSUInteger foldingOptions = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch |
+                                          NSWidthInsensitiveSearch;
+    if (!(options & foldingOptions) || !self.length) return [[self copy] autorelease];
+    Units units = characters(self);
+    if (options & NSWidthInsensitiveSearch) units = foldWidth(units);
+    if (options & NSCaseInsensitiveSearch) {
+        char language[ULOC_LANG_CAPACITY];
+        UErrorCode error = U_ZERO_ERROR;
+        uloc_getLanguage(localeName(locale), language, sizeof(language), &error);
+        bool turkic = U_SUCCESS(error) && (!strcmp(language, "tr") || !strcmp(language, "az"));
+        if (turkic) units = normal(units, UNORM2_COMPOSE, false);
+        units = converted([&](UChar *output, int32_t capacity, UErrorCode *status) {
+            return u_strFoldCase(output, capacity, ptr(units), units.size(),
+                                 turkic ? U_FOLD_CASE_EXCLUDE_SPECIAL_I : U_FOLD_CASE_DEFAULT, status);
+        });
+    }
+    if (options & NSDiacriticInsensitiveSearch) units = foldDiacritics(units);
+    return string(units);
 }
 - (NSRange)rangeOfString:(NSString *)s {
     return [self rangeOfString:s options:(NSStringCompareOptions)0];
@@ -409,6 +556,10 @@ static bool lineTerminator(unichar c) {
 - (int)intValue {
     long long n = self.longLongValue;
     return n > INT_MAX ? INT_MAX : n < INT_MIN ? INT_MIN : (int)n;
+}
+- (unsigned int)unsignedIntValue {
+    long long value = self.longLongValue;
+    return value <= 0 ? 0 : value > UINT_MAX ? UINT_MAX : (unsigned int)value;
 }
 - (double)doubleValue {
     const char *s = self.UTF8String;

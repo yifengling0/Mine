@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "allocation.hpp"
 #include "vm.hpp"
+#include "darwin_errno.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -12,10 +13,13 @@
 #include <unordered_map>
 
 namespace mine {
-extern thread_local int guest_errno;
 namespace {
 constexpr uintptr_t default_zone = 1;
 constexpr uintptr_t purgeable_zone = 2;
+constexpr uintptr_t arm64_purgeable_zone = 3;
+bool is_purgeable(uintptr_t zone) {
+    return zone == purgeable_zone || zone == arm64_purgeable_zone;
+}
 constexpr size_t purgeable_threshold = 32 * 1024;
 constexpr size_t page_mask = 4095;
 struct Allocation {
@@ -114,9 +118,12 @@ class AllocationTable {
      * Losing a resize race releases unused storage outside the lock as well. */
     void ensure_insert_capacity(std::unique_lock<std::mutex> &lock, Buckets &retired) {
         while (count_ + 1 > capacity_ - capacity_ / 4) {
-            if (capacity_ > (SIZE_MAX / sizeof(AllocationNode *)) / 2)
-                throw std::bad_alloc();
-            const size_t requested = capacity_ * 2;
+            size_t requested = capacity_;
+            while (count_ + 1 > requested - requested / 4) {
+                if (requested > (SIZE_MAX / sizeof(AllocationNode *)) / 2)
+                    throw std::bad_alloc();
+                requested *= 2;
+            }
             lock.unlock();
             Buckets grown(new AllocationNode *[requested]());
             lock.lock();
@@ -244,7 +251,7 @@ struct alignas(64) HeapShard {
 
     Counters &counters_for(uintptr_t zone) {
         if (zone == default_zone) return ordinary;
-        if (zone == purgeable_zone) return purgeable;
+        if (is_purgeable(zone)) return purgeable;
         return other_zones[zone];
     }
 };
@@ -283,7 +290,7 @@ size_t rounded_capacity(size_t size) {
     return (std::max(size, size_t{1}) + 15) & ~size_t{15};
 }
 void release_allocation(void *pointer, Allocation allocation) {
-    if (allocation.zone == purgeable_zone) {
+    if (is_purgeable(allocation.zone)) {
         if (deallocate_guest_vm(current_task_port, reinterpret_cast<vm_address_t>(pointer),
                                 allocation.size) != KERN_SUCCESS)
             std::abort();
@@ -331,13 +338,14 @@ uintptr_t allocation_zone(uintptr_t requested, size_t size) {
     return requested == purgeable_zone && size <= purgeable_threshold ? default_zone : requested;
 }
 size_t zone_capacity(uintptr_t zone, size_t size) {
-    if (zone != purgeable_zone) return rounded_capacity(size);
-    return size > SIZE_MAX - page_mask ? 0 : (size + page_mask) & ~page_mask;
+    if (!is_purgeable(zone)) return rounded_capacity(size);
+    const size_t mask = zone == arm64_purgeable_zone ? 16383 : page_mask;
+    return size > SIZE_MAX - mask ? 0 : (std::max(size, size_t{1}) + mask) & ~mask;
 }
 void *allocate_memory(uintptr_t zone, size_t size, size_t alignment, bool zero) {
-    if (zone == purgeable_zone) {
+    if (is_purgeable(zone)) {
         vm_address_t address = 0;
-        if (allocate_purgeable_heap(&address, size, alignment) != KERN_SUCCESS) {
+        if (allocate_purgeable_heap(&address, size, alignment, zone == arm64_purgeable_zone) != KERN_SUCCESS) {
             guest_errno = 12;
             return nullptr;
         }
@@ -450,7 +458,7 @@ void *zone_realloc(uintptr_t zone, void *pointer, size_t size) {
         }
         // Darwin realloc(p, 0) returns a minimum-sized allocation, unlike glibc's
         // free-and-NULL behavior. An allocation failure still retains the old block.
-        const bool mapped = old.zone == purgeable_zone || target == purgeable_zone;
+        const bool mapped = is_purgeable(old.zone) || is_purgeable(target);
         void *replacement = mapped ? allocate_memory(target, capacity, 0, false) :
                                     std::realloc(pointer, capacity);
         if (!replacement) {
@@ -458,7 +466,7 @@ void *zone_realloc(uintptr_t zone, void *pointer, size_t size) {
             return nullptr;
         }
         if (mapped) {
-            if (old.zone == purgeable_zone) {
+            if (is_purgeable(old.zone)) {
                 int state = VM_PURGABLE_NONVOLATILE;
                 control_guest_purgeable(current_task_port, reinterpret_cast<vm_address_t>(pointer),
                                         VM_PURGABLE_SET_STATE, &state);
@@ -483,11 +491,19 @@ void *zone_realloc(uintptr_t zone, void *pointer, size_t size) {
     // A moved block belongs to the destination shard. Only one registry lock
     // is ever held, so no lock-order exchange is possible.
     HeapShard &destination = heap_shards[shard_index(node->pointer)];
-    std::lock_guard lock(destination.mutex);
-    auto &next = destination.counters_for(node->allocation.zone);
-    ++next.blocks;
-    account(next, 0, node->allocation.size);
-    destination.table.insert(node);
+    AllocationTable::Buckets dest_retired;
+    {
+        std::unique_lock lock(destination.mutex);
+        try {
+            destination.table.ensure_insert_capacity(lock, dest_retired);
+        } catch (const std::bad_alloc &) {
+            // Keep tracking the moved block even if bucket growth fails.
+        }
+        auto &next = destination.counters_for(node->allocation.zone);
+        ++next.blocks;
+        account(next, 0, node->allocation.size);
+        destination.table.insert(node);
+    }
     return const_cast<void *>(node->pointer);
 }
 size_t allocation_size(uintptr_t zone, const void *pointer) {
@@ -513,11 +529,8 @@ size_t purgeable_good_size(size_t size) {
     const size_t capacity = zone_capacity(allocation_zone(purgeable_zone, size), size);
     return capacity ? capacity : size;
 }
-size_t purgeable_pressure_relief(size_t goal) {
-    return purge_volatile_mappings(true, goal);
-}
 void zone_destroy(uintptr_t zone) {
-    if (zone <= purgeable_zone)
+    if (zone <= arm64_purgeable_zone)
         std::abort();
     for (auto &shard : heap_shards) {
         AllocationNode *retired;
@@ -545,7 +558,7 @@ void zone_statistics(uintptr_t zone, GuestStatistics *out) {
             result.peak += state.peak;
         };
         if (!zone || zone == default_zone) add(shard.ordinary);
-        if (!zone || zone == purgeable_zone) add(shard.purgeable);
+        if (!zone || is_purgeable(zone)) add(shard.purgeable);
         if (!zone) {
             for (const auto &entry : shard.other_zones)
                 add(entry.second);
@@ -571,6 +584,10 @@ void allocation_fork_finish(bool child) {
         heap_shards[i].mutex.unlock();
 }
 size_t guest_good_size(size_t size) { return good_size(size); }
+size_t guest_allocation_size(const void *pointer) { return allocation_size(0, pointer); }
+void guest_allocation_statistics(void *out) {
+    if (out) zone_statistics(default_zone, static_cast<GuestStatistics *>(out));
+}
 void *guest_malloc(size_t size) {
     return zone_allocate(default_zone, 1, size, 0, 0);
 }
@@ -582,6 +599,24 @@ void *guest_realloc(void *pointer, size_t size) {
 }
 void guest_free(void *pointer) {
     zone_free(0, pointer);
+}
+void *guest_arm64_purgeable_allocate(size_t size, size_t alignment) {
+    return zone_allocate(arm64_purgeable_zone, 1, size, alignment, 0);
+}
+size_t guest_arm64_purgeable_size(const void *pointer) {
+    return allocation_size(arm64_purgeable_zone, pointer);
+}
+void *guest_arm64_purgeable_resize(void *pointer, size_t size) {
+    return zone_realloc(arm64_purgeable_zone, pointer, size);
+}
+void guest_arm64_purgeable_free(void *pointer) {
+    zone_free(arm64_purgeable_zone, pointer);
+}
+void guest_arm64_purgeable_statistics(void *out) {
+    if (out) zone_statistics(arm64_purgeable_zone, static_cast<GuestStatistics *>(out));
+}
+size_t guest_purgeable_pressure_relief(size_t goal) {
+    return purge_volatile_mappings(true, goal);
 }
 int guest_try_free(void *pointer) {
     if (!pointer)
@@ -634,7 +669,7 @@ uintptr_t allocation_symbol(const std::string &name) {
     ALLOCATION("allocation_owner", allocation_owner);
     ALLOCATION("malloc_good_size", good_size);
     ALLOCATION("purgeable_good_size", purgeable_good_size);
-    ALLOCATION("purgeable_pressure_relief", purgeable_pressure_relief);
+    ALLOCATION("purgeable_pressure_relief", guest_purgeable_pressure_relief);
     ALLOCATION("zone_statistics", zone_statistics);
 #undef ALLOCATION
     return 0;

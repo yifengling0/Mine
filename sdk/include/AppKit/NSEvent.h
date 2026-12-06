@@ -62,8 +62,15 @@ static inline NSEventMask NSEventMaskFromType(NSEventType type) {
 }
 @interface NSEvent : NSObject <NSCopying>
 @property(class, getter=isMouseCoalescingEnabled) BOOL mouseCoalescingEnabled;
++ (NSTimeInterval)doubleClickInterval;
++ (NSTimeInterval)keyRepeatDelay;
++ (NSTimeInterval)keyRepeatInterval;
++ (BOOL)isSwipeTrackingFromScrollEventsEnabled;
 + (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(NSEvent *(^)(NSEvent *event))handler;
++ (id)addGlobalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(void (^)(NSEvent *event))handler;
 + (void)removeMonitor:(id)monitor;
++ (void)startPeriodicEventsAfterDelay:(NSTimeInterval)delay withPeriod:(NSTimeInterval)period;
++ (void)stopPeriodicEvents;
 + (NSPoint)mouseLocation;
 + (NSUInteger)pressedMouseButtons;
 + (NSEventModifierFlags)modifierFlags;
@@ -125,4 +132,7 @@ static inline NSEventMask NSEventMaskFromType(NSEventType type) {
 - (NSString *)charactersByApplyingModifiers:(NSEventModifierFlags)modifiers;
 @property(readonly) BOOL isARepeat;
 @property(readonly) unsigned short keyCode;
+@property(readonly) CGFloat magnification, deltaZ;
+@property(readonly) float rotation;
+@property(readonly) NSUInteger associatedEventsMask, pointingDeviceID, pointingDeviceType;
 @end

@@ -14,7 +14,6 @@
 #include <asm/prctl.h>
 #include <atomic>
 #include <cerrno>
-#include <charconv>
 #include <chrono>
 #include <climits>
 #include <condition_variable>
@@ -98,6 +97,7 @@ struct Thread {
     sigset_t inherited_signals{};
     void *(*function)(void *) = nullptr;
     void *argument = nullptr, *result = nullptr;
+    bool join_native = false;
     bool detached = false, joining = false, completed = false, ready = false;
     std::atomic<unsigned> cancel_flags{cancel_enabled};
     timer_t cancel_timer{};
@@ -391,6 +391,20 @@ struct KernelQoSSchedule {
     uint32_t minimum = UINT32_MAX, maximum = UINT32_MAX;
 };
 static_assert(sizeof(KernelQoSSchedule) == 56);
+int apply_kernel_schedule(pid_t tid, KernelQoSSchedule settings) {
+    if (native_sys(SYS_sched_setattr, tid, reinterpret_cast<long>(&settings), 0) == 0)
+        return 0;
+    if (errno != EOPNOTSUPP || !(settings.base.flags & SCHED_FLAG_UTIL_CLAMP))
+        return darwin_errno(errno);
+
+    // Kernels built without CONFIG_UCLAMP_TASK still support the base
+    // scheduling policy. Keep guest QoS bookkeeping on those hosts.
+    settings.base.size = sizeof(KernelSchedule);
+    settings.base.flags &= ~uint64_t(SCHED_FLAG_UTIL_CLAMP);
+    if (native_sys(SYS_sched_setattr, tid, reinterpret_cast<long>(&settings), 0) < 0)
+        return darwin_errno(errno);
+    return 0;
+}
 void apply_mach_qos_clamps(KernelQoSSchedule &native, const MachThreadScheduling &policy) {
     if (!policy.importance && !policy.latency_tier && !policy.throughput_tier)
         return;
@@ -472,8 +486,8 @@ int apply_schedule(pid_t tid, ThreadScheduling &state, const mine_thread_schedul
                                   legacy_priority);
         apply_mach_qos_clamps(settings, state.mach);
     }
-    if (native_sys(SYS_sched_setattr, tid, reinterpret_cast<long>(&settings), 0) < 0)
-        return darwin_errno(errno);
+    if (const int error = apply_kernel_schedule(tid, settings))
+        return error;
     state.guest = guest;
     state.applied_policy = int(native.policy);
     state.applied_priority = native.policy == SCHED_OTHER ? native.nice : int(native.priority);
@@ -502,9 +516,7 @@ int apply_qos(const Thread &thread, ThreadQoS requested) {
     native.base.flags = SCHED_FLAG_KEEP_ALL;
     fill_effective_qos_clamps(native, effective_qos(thread, requested), thread.scheduling.legacy_priority);
     apply_mach_qos_clamps(native, thread.scheduling.mach);
-    if (native_sys(SYS_sched_setattr, thread.id, reinterpret_cast<long>(&native), 0) < 0)
-        return darwin_errno(errno);
-    return 0;
+    return apply_kernel_schedule(thread.id, native);
 }
 int host_thread_get_qos(mine_pthread *id, qos_class_t *qos, int *relative) {
     std::lock_guard lock(registry_mutex);
@@ -646,8 +658,8 @@ kern_return_t set_mach_thread_policy(pid_t tid, MachThreadScheduling &state, thr
         fill_effective_qos_clamps(settings, qos, legacy_priority);
         apply_mach_qos_clamps(settings, requested);
     }
-    if (native_sys(SYS_sched_setattr, tid, reinterpret_cast<long>(&settings), 0) < 0)
-        return mach_schedule_result(darwin_errno(errno));
+    if (const int error = apply_kernel_schedule(tid, settings))
+        return mach_schedule_result(error);
     state = requested;
     return KERN_SUCCESS;
 }
@@ -808,7 +820,7 @@ void *start_thread(void *argument) {
 }
 int create_thread(mine_pthread **id, void *(*function)(void *), void *argument,
                   size_t stack_size, size_t guard_size, int detached,
-                  const mine_thread_schedule *schedule, ThreadQoS qos) {
+                  const mine_thread_schedule *schedule, ThreadQoS qos, void *stack_base = nullptr) {
     if (!id || !function || (detached != 1 && detached != 2))
         return 22;
     try {
@@ -816,15 +828,20 @@ int create_thread(mine_pthread **id, void *(*function)(void *), void *argument,
         thread->function = function;
         thread->argument = argument;
         thread->detached = detached == 2;
+        // A caller-supplied stack must remain in use until host pthread teardown.
+        thread->join_native = stack_base && !thread->detached;
         thread->requested_qos = qos;
         auto start = std::make_unique<std::shared_ptr<Thread>>(thread);
         pthread_attr_t attr;
         int error = pthread_attr_init(&attr);
         if (error)
             return darwin_errno(error);
-        error = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        if (!error)
-            error = pthread_attr_setstacksize(&attr, stack_size);
+        error = pthread_attr_setdetachstate(&attr, thread->join_native ? PTHREAD_CREATE_JOINABLE :
+                                                                        PTHREAD_CREATE_DETACHED);
+        if (!error) {
+            if (stack_base) error = pthread_attr_setstack(&attr, stack_base, stack_size);
+            else error = pthread_attr_setstacksize(&attr, stack_size);
+        }
         if (!error)
             error = pthread_attr_setguardsize(&attr, guard_size);
         if (error) {
@@ -859,8 +876,13 @@ int create_thread(mine_pthread **id, void *(*function)(void *), void *argument,
         pthread_sigmask(SIG_SETMASK, &thread->inherited_signals, nullptr);
         lock.lock();
         thread_changed.wait(lock, [&thread] { return thread->ready; });
-        if (thread->start_error)
+        if (thread->start_error) {
             *id = nullptr;
+            if (thread->join_native) {
+                lock.unlock();
+                pthread_join(thread->native, nullptr);
+            }
+        }
         return thread->start_error;
     } catch (const std::bad_alloc &) {
         return 12;
@@ -881,6 +903,14 @@ int host_create(mine_pthread **id, void *(*function)(void *), void *argument, si
                 size_t guard_size, int detached) {
     return create_thread(id, function, argument, stack_size, guard_size, detached, nullptr, {});
 }
+int host_create_on_stack(mine_pthread **id, void *(*function)(void *), void *argument,
+                         const mine_thread_stack *stack) {
+    if (!stack || !stack->base) return 22;
+    const ThreadQoS qos{qos_class_t(stack->qos), stack->relative_priority};
+    if (stack->qos && !valid_qos(qos)) return 22;
+    return create_thread(id, function, argument, stack->size, 0, stack->detached,
+                         stack->explicit_schedule ? &stack->schedule : nullptr, qos, stack->base);
+}
 int host_join(mine_pthread *id, void **result) {
     if (id == &current_thread->guest)
         return 11;
@@ -894,9 +924,19 @@ int host_join(mine_pthread *id, void **result) {
     thread->joining = true;
     while (!thread->completed && !thread_cancel_pending())
         thread_changed.wait(lock);
-    thread->joining = false;
-    if (thread_cancel_pending())
+    if (thread_cancel_pending()) {
+        thread->joining = false;
         return -1; // Internal cancellation marker; guest wrapper must not return it.
+    }
+    if (thread->join_native) {
+        lock.unlock();
+        const int error = pthread_join(thread->native, nullptr);
+        lock.lock();
+        if (error) {
+            thread->joining = false;
+            return darwin_errno(error);
+        }
+    }
     if (result)
         *result = thread->result;
     threads.erase(id);
@@ -910,6 +950,11 @@ int host_detach(mine_pthread *id) {
     auto &thread = *found->second;
     if (thread.detached || thread.joining)
         return 22;
+    if (thread.join_native) {
+        const int error = pthread_detach(thread.native);
+        if (error) return darwin_errno(error);
+        thread.join_native = false;
+    }
     thread.detached = true;
     if (thread.completed)
         threads.erase(found);
@@ -1136,6 +1181,20 @@ kern_return_t host_mach_port_get_refs(task_t task, mach_port_t port, mach_port_r
     auto &thread = *found->second;
     unsigned actual = thread.completed ? MACH_PORT_RIGHT_DEAD_NAME : MACH_PORT_RIGHT_SEND;
     *refs = right == actual ? thread.port_refs : 0;
+    return KERN_SUCCESS;
+}
+kern_return_t host_mach_port_object_type(task_t task, mach_port_t port, ipc_info_object_type_t *type) {
+    if (task != current_task_port) return KERN_INVALID_TASK;
+    if (!type) return KERN_INVALID_ARGUMENT;
+    if (ipc_name(port)) return ipc_port_object_type(port, type);
+    std::lock_guard lock(registry_mutex);
+    if (port == current_task_port) *type = IPC_OTYPE_TASK_CONTROL;
+    else if (auto *refs = special_refs(port); refs && *refs)
+        *type = port == host_endpoint ? IPC_OTYPE_HOST : IPC_OTYPE_UNKNOWN;
+    else if (auto iter = ports.find(port); iter != ports.end() && iter->second->port_refs) {
+        if (iter->second->completed) return KERN_INVALID_RIGHT;
+        *type = IPC_OTYPE_THREAD_CONTROL;
+    } else return KERN_INVALID_NAME;
     return KERN_SUCCESS;
 }
 kern_return_t host_task_threads(task_t task, thread_act_array_t *list,
@@ -1377,8 +1436,22 @@ int host_cancel_pending() {
 }
 int host_thread_kill(mine_pthread *thread, int signal) {
     int native = native_signal_number(signal);
-    if (native < 0) return signal == 7 || signal == 29 ? 45 : 22;
+    if (native < 0) return signal == 7 ? 45 : 22;
     if (!thread) return 3;
+    if (native == 0) {
+        // Darwin pthread_kill(t, 0) safely probes exited/detached handles and
+        // returns ESRCH instead of dereferencing reclaimed Thread storage.
+        pid_t tid = 0;
+        {
+            std::lock_guard lock(registry_mutex);
+            auto it = threads.find(thread);
+            if (it == threads.end() || it->second->completed ||
+                (it->second->signal_users.load(std::memory_order_acquire) & signal_exiting))
+                return 3;
+            tid = static_cast<pid_t>(it->second->id);
+        }
+        return syscall(SYS_tgkill, getpid(), tid, 0) < 0 ? darwin_errno(errno) : 0;
+    }
     // POSIX requires a live pthread handle; joined/detached expired handles
     // are invalid. A valid handle pins this record through its guest lifetime.
     // No registry lock or allocation is permitted in a signal handler.
@@ -1429,22 +1502,6 @@ void *call_main(void *argument) {
 }
 } // namespace
 namespace {
-long thread_stat_ticks() {
-    static const long ticks = sysconf(_SC_CLK_TCK);
-    return ticks;
-}
-
-integer_t native_run_state(char state) {
-    switch (state) {
-    case 'R': return TH_STATE_RUNNING;
-    case 'T': case 't': case 'P': return TH_STATE_STOPPED;
-    case 'S': case 'I': return TH_STATE_WAITING;
-    case 'D': return TH_STATE_UNINTERRUPTIBLE;
-    case 'Z': case 'X': case 'x': return TH_STATE_HALTED;
-    default: return 0;
-    }
-}
-
 int initialize_native_schedule(uint64_t tid, NativeThreadScheduleState &state) {
     if (!tid || tid > INT_MAX)
         return 3;
@@ -1462,95 +1519,6 @@ struct PreserveSchedulingErrno {
     ~PreserveSchedulingErrno() { errno = saved; }
 };
 } // namespace
-kern_return_t sample_native_thread(uint64_t tid, NativeThreadStats &stats) {
-    if (!tid || tid > INT_MAX) return KERN_TERMINATED;
-    if (thread_stat_ticks() <= 0) return KERN_FAILURE;
-
-    char path[64];
-    std::snprintf(path, sizeof(path), "/proc/self/task/%llu/stat", static_cast<unsigned long long>(tid));
-    int fd;
-    do { fd = open(path, O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
-    if (fd < 0) return errno == ENOENT || errno == ESRCH ? KERN_TERMINATED : KERN_FAILURE;
-
-    char buffer[2048];
-    ssize_t length;
-    do { length = read(fd, buffer, sizeof(buffer) - 1); } while (length < 0 && errno == EINTR);
-    const int read_error = errno;
-    close(fd);
-    if (length <= 0)
-        return length == 0 || read_error == ESRCH ? KERN_TERMINATED : KERN_FAILURE;
-    buffer[length] = '\0';
-
-    // Field 2 is a parenthesized comm and may itself contain spaces, ')' or newlines.
-    const char *name_end = std::strrchr(buffer, ')');
-    if (!name_end || name_end[1] != ' ' || !name_end[2] || name_end[3] != ' ')
-        return KERN_FAILURE;
-    stats.state = name_end[2];
-    const char *field = name_end + 4;
-    for (unsigned index = 4; index <= 41; ++index) {
-        const char *end = std::strchr(field, ' ');
-        if (!end) return KERN_FAILURE;
-        uint64_t *value = nullptr;
-        switch (index) {
-        case 14: value = &stats.user_ticks; break;
-        case 15: value = &stats.system_ticks; break;
-        case 22: value = &stats.start_ticks; break;
-        case 41: value = &stats.policy; break;
-        }
-        if (value) {
-            const auto parsed = std::from_chars(field, end, *value);
-            if (parsed.ec != std::errc{} || parsed.ptr != end) return KERN_FAILURE;
-        }
-        field = end + 1;
-    }
-    timespec now{};
-    if (clock_gettime(CLOCK_BOOTTIME, &now)) return KERN_FAILURE;
-    stats.sampled_at_ns = uint64_t(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
-    return KERN_SUCCESS;
-}
-
-void write_native_thread_info(thread_flavor_t flavor, uint64_t tid, uint64_t tsd,
-                              const NativeThreadStats &stats, NativeThreadUsage &usage, thread_info_t out) {
-    if (flavor == THREAD_IDENTIFIER_INFO) {
-        // cthread_self is the guest's pthread TSD base. Mine's libdispatch
-        // stores its queue in compiler TLS, so no reserved TSD queue slot exists.
-        const thread_identifier_info_data_t identifier{tid, tsd, 0};
-        std::memcpy(out, &identifier, sizeof(identifier));
-        return;
-    }
-
-    const auto hz = uint64_t(thread_stat_ticks());
-    auto time_value = [hz](uint64_t ticks) -> time_value_t {
-        const auto seconds = ticks / hz;
-        if (seconds > INT_MAX) return {INT_MAX, 999999};
-        return {integer_t(seconds), integer_t(ticks % hz * 1'000'000 / hz)};
-    };
-    const auto ticks = stats.user_ticks + stats.system_ticks;
-    const double ns_per_tick = 1'000'000'000.0 / double(hz);
-    auto update_rate = [&](uint64_t elapsed_cpu, double elapsed_ns) {
-        const auto rate = TH_USAGE_SCALE * double(elapsed_cpu) * ns_per_tick / elapsed_ns;
-        usage = {stats.sampled_at_ns, ticks, integer_t(std::clamp(rate, 0.0, double(TH_USAGE_SCALE)))};
-    };
-    if (!usage.sampled_at_ns) {
-        // Take a lifetime average until we have two observations of this thread.
-        const auto elapsed = double(stats.sampled_at_ns) - double(stats.start_ticks) * ns_per_tick;
-        update_rate(ticks, std::max(ns_per_tick, elapsed));
-    } else if (stats.sampled_at_ns > usage.sampled_at_ns && ticks >= usage.cpu_ticks) {
-        // Accumulate sub-tick queries to keep the rate stable during rapid polling.
-        const auto elapsed = stats.sampled_at_ns - usage.sampled_at_ns;
-        if (elapsed >= 100'000'000)
-            update_rate(ticks - usage.cpu_ticks, double(elapsed));
-    }
-    thread_basic_info_data_t basic{};
-    basic.user_time = time_value(stats.user_ticks);
-    basic.system_time = time_value(stats.system_ticks);
-    basic.cpu_usage = usage.rate;
-    basic.policy = stats.policy == SCHED_FIFO ? POLICY_FIFO :
-                   stats.policy == SCHED_RR || stats.policy == SCHED_DEADLINE ? POLICY_RR : POLICY_TIMESHARE;
-    basic.run_state = native_run_state(stats.state);
-    std::memcpy(out, &basic, sizeof(basic));
-}
-
 int guest_native_thread_get_schedule(uint64_t tid, NativeThreadScheduleState *state,
                                      mine_thread_schedule *out) {
     if (!state || !out)
@@ -1592,9 +1560,7 @@ int guest_native_thread_apply_qos(uint64_t tid, NativeThreadScheduleState *state
     native.base.flags = SCHED_FLAG_KEEP_ALL;
     fill_effective_qos_clamps(native, requested, state->legacy_priority);
     apply_mach_qos_clamps(native, state->mach);
-    if (native_sys(SYS_sched_setattr, tid, reinterpret_cast<long>(&native), 0) < 0)
-        return darwin_errno(errno);
-    return 0;
+    return apply_kernel_schedule(pid_t(tid), native);
 }
 kern_return_t guest_native_thread_set_policy(uint64_t tid, NativeThreadScheduleState &state,
                                             thread_policy_flavor_t flavor, const integer_t *words,
@@ -1735,6 +1701,9 @@ bool thread_cancel_pending() {
     constexpr unsigned pending = cancel_enabled | cancel_requested;
     return (current_thread->cancel_flags.load(std::memory_order_acquire) & pending) == pending;
 }
+void *guest_thread_identity() {
+    return current_thread ? &current_thread->guest : nullptr;
+}
 int thread_poll_wait_begin(sigset_t *saved, sigset_t *wait) {
     if(!current_thread)return 0;
     sigset_t blocked;
@@ -1856,6 +1825,7 @@ uintptr_t thread_symbol(const std::string &name) {
     THREAD_BRIDGE("thread_create", host_create);
     THREAD_BRIDGE("thread_create_scheduled", host_create_scheduled);
     THREAD_BRIDGE("thread_create_qos", host_create_qos);
+    THREAD_BRIDGE("thread_create_on_stack", host_create_on_stack);
     THREAD_BRIDGE("thread_get_schedule", host_thread_get_schedule);
     THREAD_BRIDGE("thread_set_schedule", host_thread_set_schedule);
     THREAD_BRIDGE("thread_get_qos", host_thread_get_qos);
@@ -1883,6 +1853,7 @@ uintptr_t thread_symbol(const std::string &name) {
     THREAD_BRIDGE("task_get_special_port", host_task_get_special_port);
     THREAD_BRIDGE("mach_port_deallocate", host_mach_port_deallocate);
     THREAD_BRIDGE("mach_port_get_refs", host_mach_port_get_refs);
+    THREAD_BRIDGE("mach_port_object_type", host_mach_port_object_type);
     THREAD_BRIDGE("mach_port_type", host_mach_port_type);
     THREAD_BRIDGE("task_threads", host_task_threads);
     THREAD_BRIDGE("thread_info", host_thread_info);

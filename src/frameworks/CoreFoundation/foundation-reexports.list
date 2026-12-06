@@ -3,6 +3,8 @@ _NSGetSizeAndAlignment
 _NSDefaultRunLoopMode
 _NSGregorianCalendar
 _NSInvalidArgumentException
+_NSStringTransformFullwidthToHalfwidth
+_NSStringTransformHiraganaToKatakana
 _NSURLIsAliasFileKey
 _NSURLIsDirectoryKey
 _OBJC_CLASS_$_NSArray
@@ -86,6 +88,7 @@ _NSURLFileAllocatedSizeKey
 _NSURLFileResourceIdentifierKey
 _NSURLFileResourceTypeKey
 _NSURLIsExcludedFromBackupKey
+_NSURLQuarantinePropertiesKey
 _NSURLIsExecutableKey
 _NSURLIsHiddenKey
 _NSURLIsMountTriggerKey
@@ -107,6 +110,7 @@ _NSURLPreferredIOBlockSizeKey
 _NSURLTotalFileAllocatedSizeKey
 _NSURLTotalFileSizeKey
 _NSURLTypeIdentifierKey
+_NSURLContentTypeKey
 _NSURLUbiquitousItemDownloadingErrorKey
 _NSURLUbiquitousItemDownloadingStatusKey
 _NSURLUbiquitousItemHasUnresolvedConflictsKey

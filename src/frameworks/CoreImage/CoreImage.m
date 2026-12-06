@@ -4,6 +4,7 @@
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ NSString *const kCIInputSaturationKey=@"inputSaturation",*const kCIInputBrightne
 NSString *const kCIInputContrastKey=@"inputContrast",*const kCIInputAngleKey=@"inputAngle";
 NSString *const kCIInputSharpnessKey=@"inputSharpness";
 NSString *const kCIInputMaskImageKey=@"inputMaskImage",*const kCIInputCenterKey=@"inputCenter",*const kCIInputScaleKey=@"inputScale";
+NSString *const kCIInputAspectRatioKey=@"inputAspectRatio";
 NSString *const kCIInputWeightsKey=@"inputWeights",*const kCIInputBiasKey=@"inputBias";
 NSString *const kCICategoryColorAdjustment=@"CICategoryColorAdjustment",*const kCICategoryColorEffect=@"CICategoryColorEffect";
 NSString *const kCICategoryBlur=@"CICategoryBlur",*const kCICategoryCompositeOperation=@"CICategoryCompositeOperation";
@@ -2499,6 +2501,21 @@ static NSMutableDictionary *filterRegistry;
     CIFilter *filter = [self filterWithName:name];
     if (!filter) return nil;
     for (NSString *key in params) [filter setValue:params[key] forKey:key];
+    return filter;
+}
++ (instancetype)filterWithName:(NSString *)name keysAndValues:(NSString *)key, ... {
+    CIFilter *filter = [self filterWithName:name];
+    if (!filter || !key) return filter;
+    va_list arguments;
+    va_start(arguments, key);
+    @try {
+        do {
+            [filter setValue:va_arg(arguments, id) forKey:key];
+            key = va_arg(arguments, NSString *);
+        } while (key);
+    } @finally {
+        va_end(arguments);
+    }
     return filter;
 }
 + (NSArray *)filterNamesInCategory:(NSString *)category{return [self filterNamesInCategories:category?@[category]:nil];}

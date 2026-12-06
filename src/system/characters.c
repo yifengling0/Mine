@@ -64,6 +64,7 @@ int __fpclassifyl(long double x) { return fpclassify(x); }
 int __isfinitef(float x) { return isfinite(x); }
 int __isfinited(double x) { return isfinite(x); }
 int __isfinitel(long double x) { return isfinite(x); }
+intmax_t strtoimax(const char *s, char **end, int base) { return strtoll(s, end, base); }
 uintmax_t strtoumax(const char *s, char **end, int base) { return strtoull(s, end, base); }
 int isascii(int c) {
     return (unsigned)c < 128;

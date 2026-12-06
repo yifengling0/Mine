@@ -56,8 +56,15 @@ class Tableau {
     std::vector<size_t> basic;
     std::vector<bool> isBasic;
     std::vector<size_t> pivotColumns;
+    std::vector<size_t> pivotRows;
     std::vector<bool> artificial;
     bool feasible = false;
+    void collectPivotRows(size_t column) {
+        pivotRows.clear();
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (std::abs(rows[i][column]) >= epsilon)
+                pivotRows.push_back(i);
+    }
     void pivot(size_t row, size_t column) {
         Row &p = rows[row];
         double divisor = p[column];
@@ -73,11 +80,9 @@ class Tableau {
             }
         }
         p[column] = 1;
-        for (size_t i = 0; i < rows.size(); i++)
+        for (size_t i : pivotRows)
             if (i != row) {
                 double factor = rows[i][column];
-                if (std::abs(factor) < epsilon)
-                    continue;
                 for (size_t j : pivotColumns)
                     rows[i][j] -= factor * p[j];
                 rows[i][column] = 0;
@@ -86,7 +91,7 @@ class Tableau {
         basic[row] = column;
         isBasic[column] = true;
     }
-    bool optimize(const Row &cost, bool allowArtificials) {
+    bool optimize(const Row &cost) {
         Row reduced = cost;
         for (size_t i = 0; i < rows.size(); i++) {
             double w = cost[basic[i]];
@@ -95,10 +100,11 @@ class Tableau {
             for (size_t j = 0; j < columns; ++j)
                 reduced[j] -= w * rows[i][j];
         }
+        size_t firstCandidate = 0;
         for (;;) {
             size_t enter = columns;
-            for (size_t j = 0; j < columns; j++)
-                if (reduced[j] > epsilon && (allowArtificials || !artificial[j])) {
+            for (size_t j = firstCandidate; j < columns; j++)
+                if (reduced[j] > epsilon) {
                     enter = j;
                     break;
                 }
@@ -106,19 +112,29 @@ class Tableau {
                 return true;
             size_t leave = rows.size();
             double best = 0;
-            for (size_t i = 0; i < rows.size(); i++)
-                if (rows[i][enter] > epsilon) {
-                    double ratio = std::max(0.0, rows[i].back()) / rows[i][enter];
+            // Reuse the ratio test's candidate column for elimination.
+            // Most rows in a layout problem do not intersect this pivot.
+            pivotRows.clear();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const double coefficient = rows[i][enter];
+                if (std::abs(coefficient) >= epsilon)
+                    pivotRows.push_back(i);
+                if (coefficient > epsilon) {
+                    double ratio = std::max(0.0, rows[i].back()) / coefficient;
                     if (leave == rows.size() || ratio < best - epsilon ||
                         (std::abs(ratio - best) <= epsilon && basic[i] < basic[leave])) {
                         leave = i;
                         best = ratio;
                     }
                 }
+            }
             if (leave == rows.size())
                 return false;
             pivot(leave, enter);
             double weight = reduced[enter];
+            // Bland's rule still chooses the first positive coefficient.
+            // A smaller index can only become eligible if this pivot touched it.
+            firstCandidate = std::min(enter + 1, pivotColumns.front());
             for (size_t j : pivotColumns)
                 if (j < columns)
                     reduced[j] -= weight * rows[leave][j];
@@ -138,6 +154,7 @@ class Tableau {
         basic.reserve(bounds.size());
         rows.reserve(bounds.size());
         pivotColumns.reserve(columns + 1);
+        pivotRows.reserve(bounds.size());
         size_t next = vars;
         for (auto &b : bounds) {
             Row row(columns + 1);
@@ -165,7 +182,7 @@ class Tableau {
             for (size_t j = 0; j < columns; j++)
                 if (artificial[j])
                     cost[j] = -1;
-            if (!optimize(cost, true))
+            if (!optimize(cost))
                 return false;
         }
         for (size_t i = rows.size(); i--;) {
@@ -179,9 +196,10 @@ class Tableau {
                     enter = j;
                     break;
                 }
-            if (enter != columns)
+            if (enter != columns) {
+                collectPivotRows(enter);
                 pivot(i, enter);
-            else {
+            } else {
                 isBasic[basic[i]] = false;
                 rows.erase(rows.begin() + i);
                 basic.erase(basic.begin() + i);
@@ -246,7 +264,7 @@ class Tableau {
             return false;
         Row cost(columns);
         std::copy(objective.begin(), objective.end(), cost.begin());
-        if (!optimize(cost, false))
+        if (!optimize(cost))
             return false;
         solution.assign(objective.size(), 0);
         for (size_t i = 0; i < rows.size(); i++)

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #import "../Foundation/FoundationPrivate.h"
 #import "AppKitPrivate.h"
+#import <AppKit/NSImageRep.h>
+#import <AppKit/NSLayoutGuide.h>
 @interface NSView (MineTrackingRegistration)
 - (void)mineTrackingAreasDidMoveToWindow;
 - (void)mineTrackingAreasWillDeallocate;
@@ -263,7 +265,7 @@ static void mineLayerCollectVersions(CALayer *layer,NSMutableArray *versions) {
  else if([contents respondsToSelector:@selector(mineLayerContentsVersion)])[versions addObject:@([contents mineLayerContentsVersion])];
  for(CALayer *child in layer.sublayers)mineLayerCollectVersions(child,versions);
 }
-static void mineComposeLayerContent(CALayer *,NSPoint,CGFloat,BOOL);
+static void mineComposeLayerContent(CALayer *,NSPoint,CGFloat,BOOL,void (^)(void));
 static BOOL mineDrawLayerRasterGPU(CALayer *layer,NSPoint at,CGFloat opacity) {
  NSGraphicsContext *drawing=NSGraphicsContext.currentContext;MineCanvas canvas=drawing.mineCanvas;
  if(!canvas.gpu || canvas.mask || drawing.mineGPUFailure || !mineLayerCanRasterGPU(layer))return NO;
@@ -287,7 +289,7 @@ static BOOL mineDrawLayerRasterGPU(CALayer *layer,NSPoint at,CGFloat opacity) {
    [local mineSetTransform:(NSAffineTransformStruct){width/bounds.size.width,0,0,height/bounds.size.height,-bounds.origin.x*width/bounds.size.width,-bounds.origin.y*height/bounds.size.height} append:NO];
    BOOL complete=NO;
    [NSGraphicsContext saveGraphicsState];[NSGraphicsContext setCurrentContext:local];
-   @try { mineComposeLayerContent(layer,NSZeroPoint,1,YES);complete=!local.mineGPUFailure; }
+   @try { mineComposeLayerContent(layer,NSZeroPoint,1,YES,nil);complete=!local.mineGPUFailure; }
    @finally {
     [NSGraphicsContext restoreGraphicsState];
     if(mine_ui_gpu_raster_end(canvas.gpu,handle,complete))complete=NO;
@@ -310,9 +312,9 @@ static BOOL mineDrawLayerRasterGPU(CALayer *layer,NSPoint at,CGFloat opacity) {
  } @finally { [cache release]; }
 }
 static void mineComposeLayer(CALayer *layer,NSPoint origin,CGFloat parentOpacity) {
- mineComposeLayerContent(layer,origin,parentOpacity,NO);
+ mineComposeLayerContent(layer,origin,parentOpacity,NO,nil);
 }
-static void mineComposeLayerContent(CALayer *layer,NSPoint origin,CGFloat parentOpacity,BOOL rasterContent) {
+static void mineComposeLayerContent(CALayer *layer,NSPoint origin,CGFloat parentOpacity,BOOL rasterContent,void (^drawBackingContents)(void)) {
  layer=layer.presentationLayer;
  if(layer.hidden||layer.opacity<=0)return;
  CGFloat opacity=rasterContent?1:parentOpacity*layer.opacity;NSRect frame=layer.frame;
@@ -449,8 +451,13 @@ static void mineComposeLayerContent(CALayer *layer,NSPoint origin,CGFloat parent
   }
  }
  }
+ if (drawBackingContents) {
+  [drawing saveGraphicsState];
+  @try { drawBackingContents(); } @finally { [drawing restoreGraphicsState]; }
+ }
  NSColor *stroke=mineLayerColor(layer.borderColor,opacity);if(stroke&&layer.borderWidth>0){[stroke setStroke];border.lineWidth=layer.borderWidth;[border stroke];}
- NSArray *children=[layer.sublayers sortedArrayUsingComparator:^NSComparisonResult(CALayer *a,CALayer *b){return a.zPosition<b.zPosition?NSOrderedAscending:a.zPosition>b.zPosition?NSOrderedDescending:NSOrderedSame;}];
+ NSArray *children=layer.sublayers;
+ if (children.count>1) children=[children sortedArrayUsingComparator:^NSComparisonResult(CALayer *a,CALayer *b){return a.zPosition<b.zPosition?NSOrderedAscending:a.zPosition>b.zPosition?NSOrderedDescending:NSOrderedSame;}];
  [NSGraphicsContext saveGraphicsState];@try{
   if(layer.masksToBounds)NSRectClip((NSRect){at,frame.size});
   NSPoint childOrigin=NSMakePoint(at.x-layer.bounds.origin.x,at.y-layer.bounds.origin.y);
@@ -547,6 +554,9 @@ static void mineAttachOpenGLLayer(CALayer *layer, NSView *view, NSGraphicsContex
     NSMutableArray *_cursorRects;
     BOOL _cursorRectsValid;
     NSRect _frame, _bounds, _dirty;
+    BOOL _allowsDrawingOutsideBounds;
+    const NSRect *_drawingRect;
+    BOOL _needsSeparateDrawingSurface;
     BOOL _automaticLayer, _explicitRedrawPolicy, _explicitContentsPlacement;
     NSViewLayerContentsRedrawPolicy _redrawPolicy;
     NSViewLayerContentsPlacement _contentsPlacement;
@@ -568,6 +578,11 @@ static void mineAttachOpenGLLayer(CALayer *layer, NSView *view, NSGraphicsContex
     NSFocusRingType _focusRingType;
     NSTouchTypeMask _allowedTouchTypes;
     BOOL _postsFrameChanges, _postsBoundsChanges, _pendingFrameChange, _pendingBoundsChange;
+    NSUInteger _frameChangeDepth;
+    NSShadow *_shadow;
+    BOOL _canDrawConcurrently, _canDrawSubviewsIntoLayer;
+    NSArray *_contentFilters, *_backgroundFilters;
+    id _compositingFilter;
 }
 @synthesize allowedTouchTypes = _allowedTouchTypes;
 - (BOOL)acceptsTouchEvents {
@@ -797,6 +812,14 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
 - (instancetype)init {
     return [self initWithFrame:NSZeroRect];
 }
+- (NSSize)sizeThatFits:(NSSize)limit {
+    NSSize size = self.fittingSize;
+    if (size.width <= 0) size.width = _frame.size.width;
+    if (size.height <= 0) size.height = _frame.size.height;
+    if (limit.width > 0 && size.width > limit.width) size.width = limit.width;
+    if (limit.height > 0 && size.height > limit.height) size.height = limit.height;
+    return size;
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super init])) {
         _alphaValue = 1;
@@ -846,6 +869,71 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
     [self mineApplyLayerContentsPlacement];
     [self mineLayerNeedsDisplay];
 }
+- (void)mineApplyShadowToLayer {
+    if (!_layer) return;
+    if (_shadow) {
+        _layer.shadowColor = _shadow.shadowColor.CGColor;
+        _layer.shadowOffset = _shadow.shadowOffset;
+        _layer.shadowRadius = _shadow.shadowBlurRadius;
+        _layer.shadowOpacity = 1.0f;
+    } else {
+        _layer.shadowOpacity = 0.0f;
+    }
+}
+- (NSShadow *)shadow { return _shadow; }
+- (void)setShadow:(NSShadow *)shadow {
+    if (_shadow == shadow) return;
+    NSShadow *copy = [shadow copy];
+    [_shadow release];
+    _shadow = copy;
+    [self mineApplyShadowToLayer];
+    self.needsDisplay = YES;
+}
+- (BOOL)canDrawConcurrently { return _canDrawConcurrently; }
+- (BOOL)isFirstResponder { return self.window.firstResponder == self; }
+- (BOOL)lockFocusIfCanDraw {
+    NSGraphicsContext *context = NSGraphicsContext.currentContext;
+    NSView *drawingView = context.mineDrawingView;
+    NSRect visible = self.visibleRect;
+    if (NSIsEmptyRect(visible) || self.hiddenOrHasHiddenAncestor) return NO;
+    if (drawingView != self && (!self.window || drawingView.window != self.window)) return NO;
+    [NSGraphicsContext saveGraphicsState];
+    [context mineSetView:self];
+    NSRectClip(visible);
+    return YES;
+}
+- (void)unlockFocus { [NSGraphicsContext restoreGraphicsState]; }
+- (void)setCanDrawConcurrently:(BOOL)flag { _canDrawConcurrently = !!flag; }
+- (BOOL)canDrawSubviewsIntoLayer { return _canDrawSubviewsIntoLayer; }
+- (void)setCanDrawSubviewsIntoLayer:(BOOL)flag { _canDrawSubviewsIntoLayer = !!flag; }
+- (BOOL)allowsVibrancy { return NO; }
+- (BOOL)wantsDefaultClipping { return YES; }
+- (BOOL)clipsToBounds { return !_allowsDrawingOutsideBounds; }
+- (void)setClipsToBounds:(BOOL)clips {
+    if (clips == self.clipsToBounds) return;
+    _allowsDrawingOutsideBounds = !clips;
+    self.window.viewsNeedDisplay = YES;
+}
+- (BOOL)preservesContentDuringLiveResize { return NO; }
+- (void)prepareForReuse {}
+- (NSArray *)contentFilters { return _contentFilters ?: @[]; }
+- (void)setContentFilters:(NSArray *)filters {
+    NSArray *copy = [filters copy]; [_contentFilters release]; _contentFilters = copy;
+    if (_layer) _layer.filters = _contentFilters;
+    self.needsDisplay = YES;
+}
+- (NSArray *)backgroundFilters { return _backgroundFilters ?: @[]; }
+- (void)setBackgroundFilters:(NSArray *)filters {
+    NSArray *copy = [filters copy]; [_backgroundFilters release]; _backgroundFilters = copy;
+    if (_layer) _layer.backgroundFilters = _backgroundFilters;
+    self.needsDisplay = YES;
+}
+- (id)compositingFilter { return _compositingFilter; }
+- (void)setCompositingFilter:(id)filter {
+    if (_compositingFilter == filter) return;
+    [filter retain]; [_compositingFilter release]; _compositingFilter = filter;
+    self.needsDisplay = YES;
+}
 - (CALayer *)makeBackingLayer { return [CALayer layer]; }
 - (void)setLayer:(CALayer *)layer {
     if (_layer == layer) return;
@@ -857,6 +945,9 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
     _automaticLayer = NO;
     [_layer mineSetHost:self];
     if (_explicitContentsPlacement) [self mineApplyLayerContentsPlacement];
+    if (_shadow) [self mineApplyShadowToLayer];
+    if (_contentFilters.count) _layer.filters = _contentFilters;
+    if (_backgroundFilters.count) _layer.backgroundFilters = _backgroundFilters;
     if (_wantsLayer && self.window.visible) mineAttachOpenGLLayer(_layer, self, nil);
     self.needsDisplay = YES;
 }
@@ -934,9 +1025,17 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
     [NSNotificationCenter.defaultCenter postNotificationName:NSViewGlobalFrameDidChangeNotification object:self];
     for (NSView *child in self.subviews) [child minePostGlobalFrameChange];
 }
-- (void)setFrame:(NSRect)frame {
+- (void)mineFrameDidChange {
+    [self minePostFrameChange];
+    [self minePostGlobalFrameChange];
+}
+- (void)mineApplyFrame:(NSRect)frame {
     if (NSEqualRects(_frame, frame))
         return;
+    // The whole-frame setter already supplies automatic KVO. A direct
+    // component setter still changes the observable frame property.
+    BOOL notify = !_frameChangeDepth && [[self class] automaticallyNotifiesObserversForKey:@"frame"];
+    if (notify) [self willChangeValueForKey:@"frame"];
     _cursorRectsValid = NO;
     NSRect previous = _frame;
     NSSize oldBounds = _bounds.size;
@@ -965,14 +1064,26 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
     if(_controller && [_controller respondsToSelector:@selector(mineViewMetricsDidChange:)])
         [_controller mineViewMetricsDidChange:self];
     [self mineTrackingGeometryDidChange];
-    [self minePostFrameChange];
-    [self minePostGlobalFrameChange];
+    if (!_frameChangeDepth) [self mineFrameDidChange];
+    if (notify) [self didChangeValueForKey:@"frame"];
+}
+- (void)setFrame:(NSRect)frame {
+    // AppKit dispatches both setters so subclasses can react to size changes.
+    NSRect previous = _frame;
+    ++_frameChangeDepth;
+    @try {
+        [self setFrameOrigin:frame.origin];
+        [self setFrameSize:frame.size];
+    } @finally {
+        --_frameChangeDepth;
+    }
+    if (!_frameChangeDepth && !NSEqualRects(previous, _frame)) [self mineFrameDidChange];
 }
 - (void)setFrameOrigin:(NSPoint)p {
-    [self setFrame:(NSRect){p, _frame.size}];
+    [self mineApplyFrame:(NSRect){p, _frame.size}];
 }
 - (void)setFrameSize:(NSSize)s {
-    [self setFrame:(NSRect){_frame.origin, s}];
+    [self mineApplyFrame:(NSRect){_frame.origin, s}];
 }
 - (void)setBounds:(NSRect)bounds {
     if (NSEqualRects(_bounds, bounds)) return;
@@ -1215,10 +1326,13 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
 - (void)minePrepareToLeaveSuperview:(NSView *)parent window:(NSWindow *)window {
     [window mineInvalidateKeyViewLoop];
     for (NSView *ancestor = parent; ancestor; ancestor = ancestor.superview) {
-        for (NSLayoutConstraint *constraint in ancestor.constraints)
-            if ([(NSView *)constraint.firstItem isDescendantOf:self] ||
-                [(NSView *)constraint.secondItem isDescendantOf:self])
+        for (NSLayoutConstraint *constraint in ancestor.constraints) {
+            id first = constraint.firstItem, second = constraint.secondItem;
+            if ([first isKindOfClass:NSLayoutGuide.class]) first = [(NSLayoutGuide *)first owningView];
+            if ([second isKindOfClass:NSLayoutGuide.class]) second = [(NSLayoutGuide *)second owningView];
+            if ([(NSView *)first isDescendantOf:self] || [(NSView *)second isDescendantOf:self])
                 [ancestor removeConstraint:constraint];
+        }
     }
     if ([window.firstResponder isKindOfClass:[NSView class]] &&
         [(NSView *)window.firstResponder isDescendantOf:self])
@@ -1243,8 +1357,9 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
             [_children removeObjectAtIndex:index];
             [self mineInvalidateSubviewSnapshot];
         } else {
-            if (view->_rootWindow)
-                [view->_rootWindow setContentView:nil];
+            NSWindow *oldWindow = view.window;
+            if (oldWindow.contentView == view)
+                [oldWindow setContentView:nil];
             NSWindow *window = self.window;
             if (view->_parent && window && view.window == window) {
                 // AppKit keeps the window and its backing metrics available
@@ -1277,7 +1392,8 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
         if (view->_parent != self) {
             invalidateViewGeometry();
             view->_parent = self;
-            view.nextResponder = self;
+            NSWindow *window = self.window;
+            view.nextResponder = window.contentView == view ? window : self;
             [view viewDidMoveToSuperview];
             if (previousParent && self.window)
                 [view mineWillMoveToWindow:self.window];
@@ -1332,10 +1448,14 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
 - (void)mineRemoveRedrawing:(BOOL)redraw {
     if (!_parent)
         return;
+    NSWindow *oldWindow = self.window;
+    if (oldWindow.contentView == self) {
+        [oldWindow setContentView:nil];
+        return;
+    }
     [self retain];
     NSView *parent = _parent;
     @try {
-        NSWindow *oldWindow = self.window;
         [self minePrepareToLeaveSuperview:parent window:oldWindow];
         [self viewWillMoveToSuperview:nil];
         if (oldWindow)
@@ -1378,8 +1498,11 @@ static void appendKeyViews(NSView *parent, NSMutableArray *order) {
 }
 static NSPoint toParent(NSView *v, NSPoint p) {
     NSRect f = v.frame, b = v.bounds;
-    double x = b.size.width ? (p.x - b.origin.x) * f.size.width / b.size.width : 0;
-    double y = b.size.height ? (p.y - b.origin.y) * f.size.height / b.size.height : 0;
+    // An empty bounds axis supplies no scale. Its coordinate transform still
+    // carries the translation and flipping of the containing view.
+    double x = p.x - b.origin.x, y = p.y - b.origin.y;
+    if (b.size.width) x *= f.size.width / b.size.width;
+    if (b.size.height) y *= f.size.height / b.size.height;
     if (v.isFlipped != v.superview.isFlipped)
         y = f.size.height - y;
     return NSMakePoint(f.origin.x + x, f.origin.y + y);
@@ -1389,8 +1512,9 @@ static NSPoint fromParent(NSView *v, NSPoint p) {
     double x = p.x - f.origin.x, y = p.y - f.origin.y;
     if (v.isFlipped != v.superview.isFlipped)
         y = f.size.height - y;
-    return NSMakePoint(b.origin.x + (f.size.width ? x * b.size.width / f.size.width : 0),
-                       b.origin.y + (f.size.height ? y * b.size.height / f.size.height : 0));
+    if (b.size.width) x = f.size.width ? x * b.size.width / f.size.width : 0;
+    if (b.size.height) y = f.size.height ? y * b.size.height / f.size.height : 0;
+    return NSMakePoint(b.origin.x + x, b.origin.y + y);
 }
 static NSPoint fromBase(NSView *view, NSPoint p) {
     return view ? fromParent(view, fromBase(view.superview, p)) : p;
@@ -1431,12 +1555,16 @@ static NSRect convertRect(NSRect r, NSView *from, NSView *to) {
 - (NSSize)convertSize:(NSSize)s toView:(NSView *)view {
     return convertRect((NSRect){NSZeroPoint, s}, self, view).size;
 }
-- (NSRect)visibleRect {
+- (NSRect)mineDrawingClip {
     if (self.isHiddenOrHasHiddenAncestor)
         return NSZeroRect;
-    return _parent ? NSIntersectionRect(_bounds, [self convertRect:_parent.visibleRect
-                                                          fromView:_parent])
-                   : _bounds;
+    if (!_parent) return _bounds;
+    NSRect parentClip = [self convertRect:[_parent mineDrawingClip] fromView:_parent];
+    return self.clipsToBounds ? NSIntersectionRect(_bounds, parentClip) : parentClip;
+}
+- (NSRect)visibleRect {
+    NSRect clip = [self mineDrawingClip];
+    return self.clipsToBounds ? clip : NSIntersectionRect(_bounds, clip);
 }
 - (BOOL)mouse:(NSPoint)p inRect:(NSRect)r {
     return NSMouseInRect(p, r, self.isFlipped);
@@ -1464,7 +1592,7 @@ static NSRect convertRect(NSRect r, NSView *from, NSView *to) {
         _dirty = NSZeroRect;
 }
 - (void)setNeedsDisplayInRect:(NSRect)rect {
-    rect = NSIntersectionRect(rect, _bounds);
+    rect = NSIntersectionRect(rect, self.clipsToBounds ? _bounds : [self mineDrawingClip]);
     if (!NSIsEmptyRect(rect)) {
         if (_wantsLayer && self.layerContentsRedrawPolicy!=NSViewLayerContentsRedrawNever && !_layer.needsDisplay)
             [_layer setNeedsDisplayInRect:rect];
@@ -1472,6 +1600,10 @@ static NSRect convertRect(NSRect r, NSView *from, NSView *to) {
     }
 }
 - (void)drawRect:(NSRect)dirtyRect {
+}
+- (void)getRectsBeingDrawn:(const NSRect **)rects count:(NSInteger *)count {
+    if (rects) *rects = _drawingRect;
+    if (count) *count = _drawingRect ? 1 : 0;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.isHiddenOrHasHiddenAncestor)
@@ -1494,18 +1626,46 @@ static NSRect convertRect(NSRect r, NSView *from, NSView *to) {
     if (self.needsDisplay)
         [self.window displayIfNeeded];
 }
+- (NSBitmapImageRep *)bitmapImageRepForCachingDisplayInRect:(NSRect)rect {
+    if (NSIsEmptyRect(rect)) return nil;
+    NSRect windowRect = [self convertRect:rect toView:nil];
+    CGFloat scale = self.window ? self.window.backingScaleFactor : 1;
+    CGFloat width = ceil(NSWidth(windowRect) * scale), height = ceil(NSHeight(windowRect) * scale);
+    if (!(width > 0 && width <= INT_MAX && height > 0 && height <= INT_MAX)) return nil;
+    NSBitmapImageRep *bitmap = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:(NSInteger)width pixelsHigh:(NSInteger)height bitsPerSample:8 samplesPerPixel:4
+        hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0] autorelease];
+    bitmap.size = windowRect.size;
+    return bitmap;
+}
+- (void)cacheDisplayInRect:(NSRect)rect toBitmapImageRep:(NSBitmapImageRep *)bitmap {
+    if (NSIsEmptyRect(rect)) return;
+    NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    if (!context) return;
+    NSRect windowRect = [self convertRect:rect toView:nil];
+    [context mineSetWindowOffset:NSMakePoint(-NSMinX(windowRect), -NSMinY(windowRect))];
+    NSGraphicsContext *previous = [NSGraphicsContext.currentContext retain];
+    @try {
+        [NSGraphicsContext setCurrentContext:context];
+        [self mineDrawTreeInContext:context windowDamage:&windowRect];
+        [context flushGraphics];
+    } @finally {
+        [NSGraphicsContext setCurrentContext:previous];
+        [previous release];
+    }
+}
 - (void)mineDrawTreeInContext:(NSGraphicsContext *)context {
     [self mineDrawTreeInContext:context windowDamage:NULL];
 }
 - (void)mineDrawTreeInContext:(NSGraphicsContext *)context windowDamage:(const NSRect *)damage {
-    NSRect visible = self.visibleRect;
+
+    NSRect visible = [self mineDrawingClip];
     if (NSIsEmptyRect(visible) || _alphaValue == 0) {
         mineDetachOpenGLLayer(_layer);
         return;
     }
-    // A view and its descendants are clipped to its visible bounds. Preserve
-    // the full source clip for filters and native GL children. The root GPU
-    // attachment clips their final writes to the invalidated backing pixels.
+    // Preserve the ancestor clip for filters and native GL children. The root
+    // GPU attachment clips their final writes to the invalidated backing pixels.
     if (damage && !NSIntersectsRect(*damage, [self convertRect:visible toView:nil])) return;
     if (_alphaValue < 1) {
         MineCanvas canvas = [context mineCanvas];
@@ -1540,24 +1700,64 @@ static NSRect convertRect(NSRect r, NSView *from, NSView *to) {
         [self mineDrawContents:visible inContext:context windowDamage:damage];
     }
 }
+- (void)mineDidCopyTranslucentPixels {
+    if (!_drawingRect || _needsSeparateDrawingSurface || !_parent || self.isOpaque) return;
+    for (NSView *view=self; view; view=view.superview) {
+        if (view.wantsLayer) {
+            // A copy replaces pixels in this backing layer. The parent is
+            // composited underneath it, including where the copy is transparent.
+            _needsSeparateDrawingSurface = YES;
+            [self setNeedsDisplay:YES];
+            break;
+        }
+    }
+}
+- (void)mineDrawRect:(NSRect)rect inContext:(NSGraphicsContext *)context {
+    const NSRect *previous = _drawingRect;
+    _drawingRect = &rect;
+    @try {
+        if (_needsSeparateDrawingSurface && context.isDrawingToScreen) {
+            struct mine_ui_gpu_effect group = {.kind=MINE_UI_EFFECT_GROUP, .color=0xff000000};
+            [context mineDrawEffect:group inRect:rect content:^{ [self drawRect:rect]; } mask:nil];
+        } else {
+            [self drawRect:rect];
+        }
+    } @finally { _drawingRect = previous; }
+}
 - (void)mineDrawContents:(NSRect)visible inContext:(NSGraphicsContext *)context windowDamage:(const NSRect *)damage {
-    _dirty = NSZeroRect;
+    if (context.isDrawingToScreen) _dirty = NSZeroRect;
     [context saveGraphicsState];
     @try {
         [context mineSetView:self];
         NSRectClip(visible);
-        if (!mineDrawOpenGLView(self,visible)) {
+        NSRect drawingRect = self.clipsToBounds ? visible : NSIntersectionRect(visible, _bounds);
+        BOOL drawControlOverLayer = NO;
+        BOOL drawInBackingLayer = NO;
+        if (!mineDrawOpenGLView(self,drawingRect)) {
             if (_wantsLayer && self.wantsUpdateLayer) {
                 if (_layer.needsDisplay) [self updateLayer];
-            } else if (!_wantsLayer || self.layerContentsRedrawPolicy!=NSViewLayerContentsRedrawNever)
-                [self drawRect:visible];
+                if ([self isKindOfClass:NSControl.class] && !_layer.contents)
+                    drawControlOverLayer = YES;
+            } else if (!_wantsLayer || self.layerContentsRedrawPolicy!=NSViewLayerContentsRedrawNever) {
+                // A layer-backed control's cell is drawn between its background and its sublayers.
+                drawInBackingLayer = _wantsLayer && [self isKindOfClass:NSControl.class] &&
+                    !_layer.contents && !_layer.shouldRasterize &&
+                    ![_layer isKindOfClass:CATransformLayer.class] && !mineCALayerHasMonochromeFilter(_layer);
+                if (!drawInBackingLayer) [self mineDrawRect:drawingRect inContext:context];
+            }
         }
         mineCompositeOpenGLView(self);
         if (_wantsLayer) {
             mineAttachOpenGLLayer(_layer, self, context);
             if(context.mineCanvas.gpu)[_layer mineDisplayTreeForGPU:^BOOL(CALayer *candidate){return mineLayerNativeDrawing(candidate);}];
             else [_layer mineDisplayTree];
-            mineComposeLayer(_layer, NSMakePoint(-_layer.frame.origin.x,-_layer.frame.origin.y),1);
+            NSPoint origin = NSMakePoint(-_layer.frame.origin.x,-_layer.frame.origin.y);
+            if (drawInBackingLayer)
+                mineComposeLayerContent(_layer,origin,1,NO,^{ [self mineDrawRect:drawingRect inContext:context]; });
+            else mineComposeLayer(_layer,origin,1);
+        }
+        if (drawControlOverLayer) {
+            [self mineDrawRect:drawingRect inContext:context];
         }
     } @finally {
         [context restoreGraphicsState];
@@ -1582,6 +1782,10 @@ static NSRect convertRect(NSRect r, NSView *from, NSView *to) {
     [_subviewSnapshot release];
     [_children release];
     [_toolTip release];
+    [_shadow release];
+    [_contentFilters release];
+    [_backgroundFilters release];
+    [_compositingFilter release];
     [super dealloc];
 }
 @end

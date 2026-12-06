@@ -29,7 +29,11 @@ int main(void){@autoreleasepool{
  char folder[]="/tmp/mine-files-XXXXXX";CHECK(mkdtemp(folder));char path[1024],renamed[1024],locked[1024],fresh[1024];snprintf(path,sizeof(path),"%s/文件.txt",folder);snprintf(renamed,sizeof(renamed),"%s/重命名.txt",folder);snprintf(locked,sizeof(locked),"%s/locked",folder);snprintf(fresh,sizeof(fresh),"%s/not-created",folder);
  int fd=open(path,O_CREAT|O_RDWR|O_EXCL,0600);CHECK(fd>=0);CHECK(write(fd,"real",4)==4);CHECK(!close(fd));
  FSRef ref,copy,root;Boolean directory=2;CHECK(!FSPathMakeRef((UInt8*)path,&ref,&directory)&&!directory);CHECK(!FSPathMakeRef((UInt8*)path,&copy,NULL)&&!memcmp(&ref,&copy,80));CHECK(!FSPathMakeRef((UInt8*)folder,&root,&directory)&&directory);
- char linkPath[1024];snprintf(linkPath,sizeof(linkPath),"%s/link",folder);CHECK(!symlink(path,linkPath));FSRef linked;CHECK(!FSPathMakeRef((UInt8*)linkPath,&linked,NULL)&&!memcmp(&ref,&linked,80));CHECK(!unlink(linkPath));
+ char linkPath[1024];snprintf(linkPath,sizeof(linkPath),"%s/link",folder);CHECK(!symlink(path,linkPath));FSRef linked;CHECK(!FSPathMakeRef((UInt8*)linkPath,&linked,NULL)&&!memcmp(&ref,&linked,80));
+ CHECK(!FSPathMakeRefWithOptions((UInt8*)linkPath,kFSPathMakeRefDoNotFollowLeafSymlink,&linked,&directory));
+ CHECK(!directory && memcmp(&ref,&linked,sizeof(ref)));
+ CHECK(FSPathMakeRefWithOptions((UInt8*)linkPath,2,&linked,NULL)==-50);
+ CHECK(!unlink(linkPath));
  struct {uint8_t a[4];FSCatalogInfo info;uint8_t b[4];} cat;memset(&cat,0xa5,sizeof(cat));CHECK(!FSGetCatalogInfo(&ref,4,&cat.info,NULL,NULL,NULL));CHECK(cat.info.volume>0);for(size_t i=0;i<sizeof(cat);i++)if(i<6||i>=8)CHECK(((uint8_t*)&cat)[i]==0xa5);
  GetVolParmsInfoBuffer params;CHECK(!FSGetVolumeParms(cat.info.volume,&params,sizeof(params))&&params.vMVersion==4);void *device=params.vMDeviceID;
  fd=open(path,O_RDONLY|O_EVTONLY|O_CLOEXEC);CHECK(fd>=0);CHECK((fcntl(fd,F_GETFL)&O_EVTONLY)&&fcntl(fd,F_GETFD)&FD_CLOEXEC);struct stat st;struct statfs fs;CHECK(!fstat(fd,&st)&&S_ISREG(st.st_mode));CHECK(!fstatfs(fd,&fs)&&fs.f_mntonname[0]);char byte;CHECK(read(fd,&byte,1)==-1&&errno==EBADF);CHECK(write(fd,"x",1)==-1&&errno==EBADF);CHECK(!close(fd));CHECK(fstat(fd,&st)==-1&&errno==EBADF);

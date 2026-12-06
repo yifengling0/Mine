@@ -154,6 +154,49 @@ static BOOL validMacroName(NSString *name) {
     return YES;
 }
 
+static NSString *normalizeMSLSubheaders(NSString *source) {
+    static NSArray<NSString *> *subheaders = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        subheaders = [@[
+            @"<metal_graphics>", @"<metal_common>", @"<metal_math>", @"<metal_geometric>",
+            @"<metal_matrix>", @"<metal_relational>", @"<metal_integer>", @"<metal_texture>",
+            @"<metal_compute>", @"<metal_pack>", @"<metal_atomic>", @"<metal_interpolation>",
+            @"<metal_quadgroup>", @"<metal_simdgroup>", @"<metal_simdgroup_matrix>",
+            @"<metal_types>"
+        ] retain];
+    });
+    BOOL found = NO;
+    for (NSString *hdr in subheaders) {
+        if ([source rangeOfString:hdr].location != NSNotFound) { found = YES; break; }
+    }
+    if (!found) return source;
+    BOOL hasStdlib = [source rangeOfString:@"<metal_stdlib>"].location != NSNotFound;
+    NSMutableString *out = [NSMutableString stringWithCapacity:source.length + 32];
+    NSArray<NSString *> *lines = [source componentsSeparatedByString:@"\n"];
+    for (NSUInteger i = 0; i < lines.count; ++i) {
+        NSString *line = lines[i];
+        BOOL replaced = NO;
+        if ([line rangeOfString:@"#include"].location != NSNotFound) {
+            for (NSString *hdr in subheaders) {
+                if ([line rangeOfString:hdr].location != NSNotFound) {
+                    if (!hasStdlib) {
+                        [out appendString:@"#include <metal_stdlib>"];
+                        hasStdlib = YES;
+                    } else {
+                        [out appendString:@"/* subheader in metal_stdlib */"];
+                    }
+                    replaced = YES;
+                    break;
+                }
+            }
+        }
+        if (!replaced) [out appendString:line];
+        if (i + 1 < lines.count) [out appendString:@"\n"];
+    }
+    return out;
+}
+
 static NSString *sourceWithMacros(NSString *source, NSDictionary *definitions, NSError **error) {
     if (!definitions.count) return source;
     NSArray *names = definitions.allKeys;
@@ -283,6 +326,14 @@ static NSString *sourceWithMacros(NSString *source, NSDictionary *definitions, N
     if (gpuTimestamp) *gpuTimestamp = 0;
 }
 - (NSArray *)counterSets { return @[]; }
+- (id<MTLCounterSampleBuffer>)newCounterSampleBufferWithDescriptor:(MTLCounterSampleBufferDescriptor *)descriptor
+                                                             error:(NSError **)error {
+    // This backend exposes calibrated timestamps, but no GPU sample buffers.
+    (void)descriptor;
+    if (error) *error = [NSError errorWithDomain:MTLCounterErrorDomain code:MTLCounterSampleBufferErrorInvalid
+                                       userInfo:@{NSLocalizedDescriptionKey: @"GPU counter sampling is unavailable"}];
+    return nil;
+}
 /* Optional capability query used by clients that can supply texture storage.
  * Mine currently requires a backing buffer or an explicit IOSurface. */
 - (BOOL)supportsBufferlessClientStorageTexture {return NO;}
@@ -294,6 +345,14 @@ static NSString *sourceWithMacros(NSString *source, NSDictionary *definitions, N
 - (NSUInteger)maxBufferLength { return (NSUInteger)_maxBufferLength; }
 - (NSUInteger)maxThreadgroupMemoryLength { return _maxThreadgroupMemoryLength; }
 - (MTLSize)maxThreadsPerThreadgroup { return _maxThreadsPerThreadgroup; }
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format {
+    (void)format;
+    return 256;
+}
+- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)format {
+    (void)format;
+    return 256;
+}
 - (MTLReadWriteTextureTier)readWriteTextureSupport {
     return (_capabilityFlags & MINE_METAL_CAP_READ_WRITE_TIER2) ? 2 : 1;
 }
@@ -364,6 +423,7 @@ static NSString *sourceWithMacros(NSString *source, NSDictionary *definitions, N
     if(options.libraryType||options.libraries.count||options.installName.length){libraryError(error,MINE_METAL_UNSUPPORTED,"Mine Metal source compiler does not support dynamic libraries or install names");return nil;}
     source = sourceWithMacros(source, options.preprocessorMacros, error);
     if (!source) return nil;
+    source = normalizeMSLSubheaders(source);
     const char *bytes=[source UTF8String];NSUInteger length=[source lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     mine_metal_handle handle=0;char d[4096]={0};
     uint32_t compilerVersion=version>=MTLLanguageVersion2_0?MTLLanguageVersion2_0:MTLLanguageVersion1_2;
@@ -371,6 +431,28 @@ static NSString *sourceWithMacros(NSString *source, NSDictionary *definitions, N
     int status=mine_metal_library_create_options(_handle,bytes,length,&sourceOptions,&handle,d,sizeof(d));
     if(status){libraryError(error,status,d);return nil;}
     return [[MineMTLLibrary alloc]initWithHandle:handle device:self];
+}
+- (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options
+           completionHandler:(void (^)(id<MTLLibrary> library, NSError *error))completionHandler {
+    if (!completionHandler) return;
+    void (^copied)(id<MTLLibrary>, NSError *) = Block_copy(completionHandler);
+    NSString *srcCopy = [source copy];
+    MTLCompileOptions *optCopy = [options copy];
+    MineMTLDevice *dev = [self retain];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @autoreleasepool {
+            NSError *error = nil;
+            id<MTLLibrary> library = [dev newLibraryWithSource:srcCopy options:optCopy error:&error];
+            copied([library autorelease], error);
+        }
+        Block_release(copied);
+        [srcCopy release];
+        [optCopy release];
+        [dev release];
+    });
+}
+- (id<MTLLibrary>)newDefaultLibrary {
+    return [self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:NULL];
 }
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
     return mineNewBinaryLibrary(self,data,error);
@@ -1146,6 +1228,21 @@ static BOOL heapAlias(mine_metal_handle handle, uint32_t operation, BOOL enable)
     return result.aliasable!=0;
 }
 
+@interface MTLTexture (MineParentBuffer)
+- (void)mineSetParentBuffer:(MTLBuffer *)buffer offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow;
+@end
+
+@interface MTLBuffer () {
+    void *_externalBytes;
+    void (^_externalDeallocator)(void *, NSUInteger);
+}
+- (void)mineSetExternalBytes:(void *)bytes deallocator:(void (^)(void *, NSUInteger))deallocator;
+- (void)mineSyncExternalBytes;
+- (BOOL)mineHasExternalBytes;
+- (BOOL)minePublishExternalBytesAtOffset:(NSUInteger)offset row:(NSUInteger)row
+                              rowBytes:(NSUInteger)rowBytes rows:(NSUInteger)rows;
+@end
+
 @implementation MTLBuffer
 @synthesize device=_device,storageMode=_storageMode,heap=_heap,heapOffset=_heapOffset;
 - (instancetype)initWithHandle:(mine_metal_handle)handle device:(id<MTLDevice>)device length:(NSUInteger)length options:(MTLResourceOptions)options {
@@ -1157,20 +1254,82 @@ static BOOL heapAlias(mine_metal_handle handle, uint32_t operation, BOOL enable)
     }
     return self;
 }
+- (void)mineSetExternalBytes:(void *)bytes deallocator:(void (^)(void *, NSUInteger))deallocator {
+    _externalBytes = bytes;
+    _externalDeallocator = deallocator ? Block_copy(deallocator) : NULL;
+}
+- (void)mineSyncExternalBytes {
+    if (!_externalBytes || !_length) return;
+    char d[256];
+    void *dst = mine_metal_buffer_contents(_handle, d, sizeof(d));
+    if (dst && dst != _externalBytes) memcpy(dst, _externalBytes, _length);
+}
+- (BOOL)mineHasExternalBytes { return _externalBytes != NULL; }
+- (BOOL)minePublishExternalBytesAtOffset:(NSUInteger)offset row:(NSUInteger)row
+                              rowBytes:(NSUInteger)rowBytes rows:(NSUInteger)rows {
+    char diagnostic[256];
+    const uint8_t *mapped = mine_metal_buffer_contents(_handle, diagnostic, sizeof(diagnostic));
+    if (!mapped) return NO;
+    uint8_t *external = _externalBytes;
+    if (mapped != external) {
+        for (NSUInteger y = 0; y < rows; ++y) {
+            const NSUInteger start = offset + y * row;
+            memcpy(external + start, mapped + start, rowBytes);
+        }
+    }
+    return YES;
+}
 - (NSUInteger)length{return _length;}
 - (NSUInteger)cpuCacheMode{return (_resourceOptions&MTLResourceCPUCacheModeMask)>>MTLResourceCPUCacheModeShift;}
 - (NSUInteger)hazardTrackingMode{return (_resourceOptions&MTLResourceHazardTrackingModeMask)>>MTLResourceHazardTrackingModeShift;}
 - (MTLResourceOptions)resourceOptions{return _resourceOptions;}
 - (void)makeAliasable { if(_heap)heapAlias(_handle,MINE_METAL_HEAP_BUFFER_ALIAS,YES); }
 - (BOOL)isAliasable { return _heap && heapAlias(_handle,MINE_METAL_HEAP_BUFFER_ALIAS,NO); }
-- (void *)contents {char d[256];return mine_metal_buffer_contents(_handle,d,sizeof(d));}
+- (void *)contents {
+    if (_externalBytes) return _externalBytes;
+    char d[256];
+    return mine_metal_buffer_contents(_handle,d,sizeof(d));
+}
 - (void)didModifyRange:(NSRange)range {
     if(_storageMode!=MTLStorageModeManaged || range.location>_length || range.length>_length-range.location)
         metalRaise(@"Metal didModifyRange requires a managed buffer and a valid byte range");
+    if (_externalBytes && range.length) {
+        char d[256];
+        void *dst = mine_metal_buffer_contents(_handle, d, sizeof(d));
+        if (dst && dst != _externalBytes)
+            memcpy((uint8_t *)dst + range.location, (const uint8_t *)_externalBytes + range.location, range.length);
+    }
     // Managed buffers use Vulkan host-coherent storage. The submit path
     // already synchronizes preceding host writes with device access.
 }
-- (void)dealloc {[_argumentResources release];releaseHandle(_handle);[_heap release];[_device release];[_label release];[super dealloc];}
+- (MTLTexture *)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                  offset:(NSUInteger)offset
+                             bytesPerRow:(NSUInteger)bytesPerRow {
+    if (![descriptor isKindOfClass:MTLTextureDescriptor.class] || !descriptor.width || !descriptor.height ||
+        offset > _length || !bytesPerRow)
+        return nil;
+    MTLTextureDescriptor *desc = [descriptor copy];
+    NSUInteger usage = desc.usage & ~MTLTextureUsagePixelFormatView;
+    desc.usage = usage ? usage : MTLTextureUsageShaderRead;
+    if (desc.storageMode != _storageMode) desc.storageMode = _storageMode;
+    MTLTexture *texture = [_device newTextureWithDescriptor:desc];
+    if (!texture && desc.usage != MTLTextureUsageShaderRead) {
+        desc.usage = MTLTextureUsageShaderRead;
+        texture = [_device newTextureWithDescriptor:desc];
+    }
+    [desc release];
+    if (!texture) return nil;
+    [texture mineSetParentBuffer:self offset:offset bytesPerRow:bytesPerRow];
+    return texture;
+}
+- (void)dealloc {
+    if (_externalDeallocator) {
+        _externalDeallocator(_externalBytes, _length);
+        Block_release(_externalDeallocator);
+        _externalDeallocator = NULL;
+    }
+    [_argumentResources release];releaseHandle(_handle);[_heap release];[_device release];[_label release];[super dealloc];
+}
 @end
 
 static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInvalidArgumentException reason:reason userInfo:nil]raise];}
@@ -1267,10 +1426,30 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
 }
 - (void)dealloc {releaseHandle(_command);[_device release];[super dealloc];}
 @end
-@implementation MTLTexture
+@implementation MTLTexture {
+    MTLBuffer *_parentBuffer;
+    NSUInteger _parentBufferOffset;
+    NSUInteger _parentBufferBytesPerRow;
+    BOOL _preparingParentBuffer;
+}
 @synthesize device=_device,width=_width,height=_height,pixelFormat=_pixelFormat,usage=_usage,textureType=_textureType,
     arrayLength=_arrayLength,storageMode=_storageMode,sampleCount=_sampleCount,mipmapLevelCount=_mipmapLevelCount,
     resourceOptions=_resourceOptions,heap=_heap,heapOffset=_heapOffset;
+- (void)mineSetParentBuffer:(MTLBuffer *)buffer offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow {
+    [buffer retain];
+    [_parentBuffer release];
+    _parentBuffer = buffer;
+    _parentBufferOffset = offset;
+    _parentBufferBytesPerRow = bytesPerRow;
+}
+- (MTLBuffer *)buffer { return _parentBuffer; }
+- (NSUInteger)bufferOffset { return _parentBufferOffset; }
+- (NSUInteger)bufferBytesPerRow { return _parentBufferBytesPerRow; }
+- (NSUInteger)depth { return 1; }
+- (BOOL)isFramebufferOnly { return NO; }
+- (MTLTexture *)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat {
+    return pixelFormat == _pixelFormat ? [self retain] : nil;
+}
 - (instancetype)initWithHandle:(mine_metal_handle)h device:(id<MTLDevice>)d surface:(IOSurfaceRef)surface descriptor:(MTLTextureDescriptor *)desc {
  if((self=[super init])){_handle=h;_device=[d retain];_surface=(IOSurfaceRef)[(id)surface retain];_width=desc.width;_height=desc.height;_pixelFormat=desc.pixelFormat;_usage=desc.usage;_textureType=desc.textureType;_arrayLength=desc.arrayLength;_storageMode=desc.storageMode;_resourceOptions=mineMetalOptions(_storageMode,desc.cpuCacheMode,mineMetalResolvedHazard(desc.hazardTrackingMode,NO));_sampleCount=desc.sampleCount;_mipmapLevelCount=desc.mipmapLevelCount;}return self;
 }
@@ -1367,6 +1546,28 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
     [self mineTransferBytes:(void *)bytes row:row image:imageBytes region:region level:level slice:slice write:YES];
 }
 - (int)minePrepareSurfaceContents:(char *)diagnostic capacity:(size_t)capacity {
+ if (_parentBuffer && _storageMode != MTLStorageModePrivate && !_preparingParentBuffer) {
+  _preparingParentBuffer = YES;
+  @try {
+   [_parentBuffer mineSyncExternalBytes];
+   const uint8_t *src = (const uint8_t *)[_parentBuffer contents];
+   NSUInteger element = [self mineTransferPixelBytes];
+   if (src && element && _width && _height && _parentBufferBytesPerRow >= _width * element) {
+    NSUInteger needed = _parentBufferOffset + (_height - 1) * _parentBufferBytesPerRow + _width * element;
+    if (needed <= _parentBuffer.length) {
+     [self replaceRegion:MTLRegionMake2D(0, 0, _width, _height)
+             mipmapLevel:0
+               withBytes:src + _parentBufferOffset
+             bytesPerRow:_parentBufferBytesPerRow];
+    }
+   }
+  } @catch (NSException *e) {
+   (void)e;
+  } @finally {
+   _preparingParentBuffer = NO;
+  }
+  return 0;
+ }
  id surface=(id)_surface;
  if(![surface respondsToSelector:@selector(minePixelBytesForUpload:)])return 0;
  @synchronized(surface) {
@@ -1380,11 +1581,12 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
     return status;
  }
 }
-- (void)dealloc {releaseHandle(_handle);[_heap release];[_device release];[(id)_surface release];[_label release];[super dealloc];}
+- (void)dealloc {[_parentBuffer release];releaseHandle(_handle);[_heap release];[_device release];[(id)_surface release];[_label release];[super dealloc];}
 @end
 #include "ResourceHeap.inc"
 @implementation MTLCommandBuffer {
     NSMutableArray *_scheduledHandlers,*_completionHandlers;
+    NSMutableArray *_bufferPublications;
     NSString *_label;
     id<MTLCommandQueue> _commandQueue;
     dispatch_once_t _finishDeferredOnce;
@@ -1410,7 +1612,12 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
     unsigned value=strtoul(d,NULL,10);
     if(value==MINE_GFX_ENCODING)return MTLCommandBufferStatusCommitted;
     if(value==MINE_GFX_SUBMITTED)return MTLCommandBufferStatusScheduled;
-    if(value==MINE_GFX_COMPLETED)return MTLCommandBufferStatusCompleted;
+    if(value==MINE_GFX_COMPLETED) {
+        @synchronized(self) {
+            if (_error) return MTLCommandBufferStatusError;
+            return _bufferPublications.count ? MTLCommandBufferStatusScheduled : MTLCommandBufferStatusCompleted;
+        }
+    }
     return MTLCommandBufferStatusError;
 }
 - (BOOL)isCommitted {return _committed||_error!=nil;}
@@ -1461,6 +1668,17 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
     dispatch_group_t delivery = NULL;
     @synchronized(self) {
         if (!_completed) {
+            if (!_error) {
+                for (BOOL (^publish)(void) in _bufferPublications) {
+                    if (!publish()) {
+                        [self mineSetError:"Cannot map Metal blit destination to publish its external bytes"
+                                    status:MINE_METAL_BACKEND];
+                        break;
+                    }
+                }
+            }
+            [_bufferPublications release];
+            _bufferPublications = nil;
             _completed = YES;
             handlers = _completionHandlers;
             _completionHandlers = nil;
@@ -1486,6 +1704,16 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
         }
     }
 }
+- (void)mineTrackExternalBufferWrite:(MTLBuffer *)buffer offset:(NSUInteger)offset
+                                row:(NSUInteger)row rowBytes:(NSUInteger)rowBytes rows:(NSUInteger)rows {
+    if (!rowBytes || !rows || ![buffer mineHasExternalBytes]) return;
+    if (!_bufferPublications) _bufferPublications = [NSMutableArray new];
+    BOOL (^publish)(void) = Block_copy(^BOOL {
+        return [buffer minePublishExternalBytesAtOffset:offset row:row rowBytes:rowBytes rows:rows];
+    });
+    [_bufferPublications addObject:publish];
+    Block_release(publish);
+}
 - (void)mineFinishSubmission {
     NSArray *scheduled;
     @synchronized(self) {
@@ -1503,7 +1731,8 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
 }
 - (void)mineStartCompletionIfNeeded {
     @synchronized(self) {
-        if(!_completionStarted||_completed||_completionWaiting||!_completionHandlers.count)return;
+        if(!_completionStarted||_completed||_completionWaiting||
+           (!_completionHandlers.count&&!_bufferPublications.count))return;
         _completionWaiting=YES;
     }
     if(_handle && _committed && !_error) {
@@ -1649,7 +1878,7 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
 - (void)mineObserveDeferredIfNeeded {
     @synchronized(self) {
         if (!_deferred || _observingDeferred || _completionStarted) return;
-        if (!_scheduledHandlers.count && !_completionHandlers.count &&
+        if (!_scheduledHandlers.count && !_completionHandlers.count && !_bufferPublications.count &&
             !_mineOutputTextures.count && !_minePresentationDrawable) return;
         _observingDeferred = YES;
     }
@@ -1818,7 +2047,21 @@ static void metalRaise(NSString *reason){[[NSException exceptionWithName:NSInval
 - (BOOL)mineReadbackTensorBytes:(void *)bytes length:(NSUInteger)length {if(!_committed||!_handle)return NO;char d[2048];int st=mine_host_metal_tensor_readback(_handle,bytes,length,10000000000ull,d,sizeof(d));if(st){[self mineSetError:d status:st];return NO;}return YES;}
 - (BOOL)mineReadbackFloat32:(void *)bytes length:(NSUInteger)length {return [self mineReadbackTensorBytes:bytes length:length];}
 - (void)mineTrackSurface:(MTLTexture*)texture{if(!texture.iosurface)return;if(!_mineOutputTextures)_mineOutputTextures=[NSMutableArray new];if(![_mineOutputTextures containsObject:texture])[_mineOutputTextures addObject:texture];}
-- (void)dealloc {if (_completionDelivery) dispatch_release(_completionDelivery);[_commandQueue release];[_scheduledHandlers release];[_completionHandlers release];[_mineOutputTextures release];[_minePresentationDrawable release];releaseHandle(_handle);[_device release];[_targetTexture release];[_error release];[_label release];[super dealloc];}
+- (void)dealloc {
+    if (_completionDelivery) dispatch_release(_completionDelivery);
+    [_commandQueue release];
+    [_scheduledHandlers release];
+    [_completionHandlers release];
+    [_bufferPublications release];
+    [_mineOutputTextures release];
+    [_minePresentationDrawable release];
+    releaseHandle(_handle);
+    [_device release];
+    [_targetTexture release];
+    [_error release];
+    [_label release];
+    [super dealloc];
+}
 @end
 
 enum { RenderBufferSlots=31, RenderTextureSlots=128, RenderSamplerSlots=16, RenderInlineLimit=4096 };
@@ -1840,21 +2083,24 @@ enum { RenderBufferSlots=31, RenderTextureSlots=128, RenderSamplerSlots=16, Rend
 @public mine_metal_handle handle;
     BOOL supportsArgumentBuffers;
     id<MTLDevice> _device;
+    NSString *_label;
 }
-- (instancetype)initWithHandle:(mine_metal_handle)value device:(id<MTLDevice>)device;
+- (instancetype)initWithHandle:(mine_metal_handle)value device:(id<MTLDevice>)device label:(NSString *)label;
 @end
 @implementation MineMTLRenderSampler
-@synthesize device=_device;
-- (instancetype)initWithHandle:(mine_metal_handle)value device:(id<MTLDevice>)device {
+@synthesize device=_device, label=_label;
+- (instancetype)initWithHandle:(mine_metal_handle)value device:(id<MTLDevice>)device label:(NSString *)label {
     if ((self=[super init])) {
         handle=value;
         _device=[device retain];
+        _label=[label copy];
     }
     return self;
 }
 - (void)dealloc {
     releaseHandle(handle);
     [_device release];
+    [_label release];
     [super dealloc];
 }
 @end
@@ -1863,6 +2109,10 @@ enum { RenderBufferSlots=31, RenderTextureSlots=128, RenderSamplerSlots=16, Rend
 @public
     NSUInteger comparison;
     BOOL writesDepth;
+    id _frontFaceStencil;
+    id _backFaceStencil;
+    id<MTLDevice> _device;
+    NSString *_label;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLDepthStencilDescriptor *)descriptor;
 @end
@@ -1871,12 +2121,15 @@ enum { RenderBufferSlots=31, RenderTextureSlots=128, RenderSamplerSlots=16, Rend
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLDepthStencilDescriptor *)descriptor {
     if((self=[super init])) {
         _device=[device retain];
+        _label=[descriptor.label copy];
         comparison=descriptor.depthCompareFunction;
         writesDepth=descriptor.depthWriteEnabled;
+        _frontFaceStencil=[descriptor.frontFaceStencil copy];
+        _backFaceStencil=[descriptor.backFaceStencil copy];
     }
     return self;
 }
-- (void)dealloc {[_device release];[_label release];[super dealloc];}
+- (void)dealloc {[_frontFaceStencil release];[_backFaceStencil release];[_device release];[_label release];[super dealloc];}
 @end
 @interface MTLRenderCommandEncoder () {
     NSString *_label;
@@ -1891,6 +2144,7 @@ enum { RenderBufferSlots=31, RenderTextureSlots=128, RenderSamplerSlots=16, Rend
     MTLDepthClipMode _depthClipMode;
     MTLTriangleFillMode _triangleFillMode;
     float _depthBias,_depthBiasSlope,_depthBiasClamp,_blendColor[4];
+    uint32_t _stencilFrontRef, _stencilBackRef;
 }
 @end
 
@@ -1925,6 +2179,7 @@ static BOOL validRenderBuffer(MTLBuffer *buffer,NSUInteger offset,id<MTLDevice> 
 
 static mine_metal_render_binding renderConstant(uint32_t kind,uint32_t index,MTLBuffer *buffer,
                                                  NSUInteger offset,NSData *bytes) {
+    [buffer mineSyncExternalBytes];
     return (mine_metal_render_binding){kind,index,buffer?buffer->_handle:0,offset,bytes.bytes,bytes.length};
 }
 
@@ -2013,6 +2268,16 @@ static void encodeRenderPassFence(MTLCommandBuffer *command,BOOL ended,id<MTLFen
 - (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha {
     if(_ended||!isfinite(red)||!isfinite(green)||!isfinite(blue)||!isfinite(alpha)){metalRaise(@"Invalid Metal blend color");return;}
     _blendColor[0]=red;_blendColor[1]=green;_blendColor[2]=blue;_blendColor[3]=alpha;
+}
+- (void)setStencilReferenceValue:(uint32_t)referenceValue {
+    if (_ended) { metalRaise(@"Invalid Metal stencil reference value"); return; }
+    _stencilFrontRef = referenceValue;
+    _stencilBackRef = referenceValue;
+}
+- (void)setStencilFrontReferenceValue:(uint32_t)frontReferenceValue backReferenceValue:(uint32_t)backReferenceValue {
+    if (_ended) { metalRaise(@"Invalid Metal stencil reference value"); return; }
+    _stencilFrontRef = frontReferenceValue;
+    _stencilBackRef = backReferenceValue;
 }
 - (void)setVertexBuffer:(MTLBuffer *)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
     if (_ended || index>=RenderBufferSlots || !validRenderBuffer(buffer,offset,_command.device)) {
@@ -2206,6 +2471,8 @@ static void encodeRenderPassFence(MTLCommandBuffer *command,BOOL ended,id<MTLFen
     if(!count||!instances)return;
     MTLBuffer *vertices=_pipeline->_vertexStreams?nil:_vertex;
     NSUInteger offset=vertices?_vertexOffset:0;
+    if (vertices) [vertices mineSyncExternalBytes];
+    if (indexBuffer) [indexBuffer mineSyncExternalBytes];
     if (!vertices||primitiveType!=MTLPrimitiveTypeTriangle||[self mineHasRenderResources] || _pipeline->_perDrawRaster || _viewport.width || _hasScissor || indexBuffer || instances!=1 || baseInstance ||
         _depthClipMode || _triangleFillMode || _depthBias || _depthBiasSlope || _depthBiasClamp ||
         _blendColor[0] || _blendColor[1] || _blendColor[2] || _blendColor[3]) {
@@ -2549,8 +2816,7 @@ static NSArray *pipelineStageArguments(mine_metal_handle pipeline,uint32_t stage
 
 @implementation MineMTLDevice (MineGraphicsDeviceMethods)
 - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor {
-    if(![descriptor isKindOfClass:MTLDepthStencilDescriptor.class]||descriptor.depthCompareFunction>7||
-       descriptor.frontFaceStencil||descriptor.backFaceStencil)return nil;
+    if(![descriptor isKindOfClass:MTLDepthStencilDescriptor.class]||descriptor.depthCompareFunction>7)return nil;
     return [[MineMTLDepthStencilState alloc] initWithDevice:self descriptor:descriptor];
 }
 - (MTLRenderPipelineState *)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error {
@@ -2680,7 +2946,7 @@ static NSArray *pipelineStageArguments(mine_metal_handle pipeline,uint32_t stage
     mine_metal_handle handle=0;
     char text[1024];
     if (mine_host_metal_render_sampler_create(_handle,&options,&handle,text,sizeof(text))) return nil;
-    MineMTLRenderSampler *sampler=[[MineMTLRenderSampler alloc] initWithHandle:handle device:self];
+    MineMTLRenderSampler *sampler=[[MineMTLRenderSampler alloc] initWithHandle:handle device:self label:descriptor.label];
     if (sampler) sampler->supportsArgumentBuffers=descriptor.supportArgumentBuffers;
     else releaseHandle(handle);
     return sampler;
@@ -2705,6 +2971,17 @@ static NSArray *pipelineStageArguments(mine_metal_handle pipeline,uint32_t stage
     if (!contents) { [buffer release]; return nil; }
     memcpy(contents,bytes,length);
     if (buffer.storageMode==MTLStorageModeManaged) [buffer didModifyRange:NSMakeRange(0,length)];
+    return buffer;
+}
+- (MTLBuffer *)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options
+                            deallocator:(void (^)(void *pointer, NSUInteger length))deallocator {
+    NSUInteger storage=0;
+    if (!pointer || !length || !mineMetalDecodeOptions(options,&storage,NULL,NULL) || storage==MTLStorageModePrivate) return nil;
+    MTLBuffer *buffer=[self newBufferWithLength:length options:options];
+    if (!buffer) return nil;
+    void *contents=buffer.contents;
+    if (contents) memcpy(contents,pointer,length);
+    [buffer mineSetExternalBytes:pointer deallocator:deallocator];
     return buffer;
 }
 - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor

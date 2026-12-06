@@ -80,12 +80,71 @@ extension _KeyValueCodingAndObserving {
             changeHandler(typed,change)
         }
     }
-    public func willChangeValue<Value>(for keyPath: KeyPath<Self,Value>) {
-        guard let object=self as? NSObject, let path=keyPath._kvcKeyPathString else { preconditionFailure("An Objective-C key path is required") }
+    private func changeTarget<Value>(for keyPath: KeyPath<Self, Value>) -> (NSObject, String) {
+        guard let object = self as? NSObject, let path = keyPath._kvcKeyPathString else {
+            preconditionFailure("An Objective-C key path is required")
+        }
+        return (object, path)
+    }
+
+    @available(*, noasync, message: "Keep a key-value change notification pair in synchronous code.")
+    public func willChangeValue<Value>(for keyPath: __owned KeyPath<Self, Value>) {
+        let (object, path) = changeTarget(for: keyPath)
         object.willChangeValue(forKey: path)
     }
-    public func didChangeValue<Value>(for keyPath: KeyPath<Self,Value>) {
-        guard let object=self as? NSObject, let path=keyPath._kvcKeyPathString else { preconditionFailure("An Objective-C key path is required") }
+
+    @available(*, noasync, message: "Keep a key-value change notification pair in synchronous code.")
+    public func didChangeValue<Value>(for keyPath: __owned KeyPath<Self, Value>) {
+        let (object, path) = changeTarget(for: keyPath)
         object.didChangeValue(forKey: path)
     }
+
+    // Retain the borrowed-key-path entry points from earlier Mine SDK builds.
+    @usableFromInline
+    @_silgen_name("$s10Foundation27_KeyValueCodingAndObservingPAAE010willChangeC03forys0B4PathCyxqd__G_tlF")
+    internal func mineWillChangeValue<Value>(for keyPath: KeyPath<Self, Value>) {
+        willChangeValue(for: keyPath)
+    }
+
+    @usableFromInline
+    @_silgen_name("$s10Foundation27_KeyValueCodingAndObservingPAAE09didChangeC03forys0B4PathCyxqd__G_tlF")
+    internal func mineDidChangeValue<Value>(for keyPath: KeyPath<Self, Value>) {
+        didChangeValue(for: keyPath)
+    }
+
+    @available(*, noasync, message: "Keep a key-value change notification pair in synchronous code.")
+    public func willChange<Value>(_ changeKind: NSKeyValueChange, valuesAt indexes: IndexSet,
+                                  for keyPath: __owned KeyPath<Self, Value>) {
+        let (object, path) = changeTarget(for: keyPath)
+        object.willChange(changeKind, valuesAt: indexes._bridgeToObjectiveC(), forKey: path)
+    }
+
+    @available(*, noasync, message: "Keep a key-value change notification pair in synchronous code.")
+    public func didChange<Value>(_ changeKind: NSKeyValueChange, valuesAt indexes: IndexSet,
+                                 for keyPath: __owned KeyPath<Self, Value>) {
+        let (object, path) = changeTarget(for: keyPath)
+        object.didChange(changeKind, valuesAt: indexes._bridgeToObjectiveC(), forKey: path)
+    }
+
+    @available(*, noasync, message: "Keep a key-value change notification pair in synchronous code.")
+    public func willChangeValue<Value: Hashable>(for keyPath: __owned KeyPath<Self, Value>,
+                                                  withSetMutation mutation: NSKeyValueSetMutationKind,
+                                                  using set: Set<Value>) {
+        let (object, path) = changeTarget(for: keyPath)
+        object.willChangeValue(forKey: path, withSetMutation: mutation, using: observationObjects(set))
+    }
+
+    @available(*, noasync, message: "Keep a key-value change notification pair in synchronous code.")
+    public func didChangeValue<Value: Hashable>(for keyPath: __owned KeyPath<Self, Value>,
+                                                 withSetMutation mutation: NSKeyValueSetMutationKind,
+                                                 using set: Set<Value>) {
+        let (object, path) = changeTarget(for: keyPath)
+        object.didChangeValue(forKey: path, withSetMutation: mutation, using: observationObjects(set))
+    }
+}
+
+private func observationObjects<Value: Hashable>(_ values: Set<Value>) -> NSSet {
+    let objects = NSMutableSet(capacity: values.count)!
+    for value in values { objects.add(_bridgeAnythingToObjectiveC(value)) }
+    return objects
 }

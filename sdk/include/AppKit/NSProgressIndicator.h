@@ -15,6 +15,7 @@ enum {
 @property(nonatomic, getter=isDisplayedWhenStopped) BOOL displayedWhenStopped;
 @property(nonatomic) BOOL usesThreadedAnimation;
 @property(nonatomic) double doubleValue, minValue, maxValue;
+- (void)sizeToFit;
 - (void)incrementBy:(double)delta;
 - (void)startAnimation:(id)sender;
 - (void)stopAnimation:(id)sender;

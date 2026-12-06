@@ -78,6 +78,7 @@ void retire_guest_main_thread(void *result);
 int invoke_guest_main(int (*entry)(int, char **, char **, char **), int argc, char **argv,
                       char **envp, char **apple);
 bool thread_cancel_pending();
+void *guest_thread_identity();
 // These return Darwin error numbers. The timer interrupts only the specified
 // Linux thread and is owned by the caller after a successful start.
 int prepare_thread_cancel_interrupt();

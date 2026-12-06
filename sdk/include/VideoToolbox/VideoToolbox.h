@@ -23,12 +23,14 @@ extern CFStringRef const kVTCompressionPropertyKey_ColorPrimaries;
 extern CFStringRef const kVTCompressionPropertyKey_DataRateLimits;
 extern CFStringRef const kVTCompressionPropertyKey_EncoderID;
 extern CFStringRef const kVTCompressionPropertyKey_ExpectedFrameRate;
+extern CFStringRef const kVTCompressionPropertyKey_BaseLayerFrameRate;
 extern CFStringRef const kVTCompressionPropertyKey_H264EntropyMode;
 extern CFStringRef const kVTCompressionPropertyKey_MaxKeyFrameInterval;
 extern CFStringRef const kVTCompressionPropertyKey_MaxH264SliceBytes;
 extern CFStringRef const kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration;
 extern CFStringRef const kVTCompressionPropertyKey_MoreFramesAfterEnd;
 extern CFStringRef const kVTCompressionPropertyKey_MoreFramesBeforeStart;
+extern CFStringRef const kVTCompressionPropertyKey_NumberOfPendingFrames;
 extern CFStringRef const kVTCompressionPropertyKey_PixelAspectRatio;
 extern CFStringRef const kVTCompressionPropertyKey_PixelTransferProperties;
 extern CFStringRef const kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality;
@@ -147,3 +149,4 @@ void VTDecompressionSessionInvalidate(VTDecompressionSessionRef);
 #endif
 #include <VideoToolbox/VTCompressionSession.h>
 #include <VideoToolbox/VTCodecRegistry.h>
+#include <VideoToolbox/VTFrameSilo.h>

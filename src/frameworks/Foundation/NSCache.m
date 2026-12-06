@@ -144,7 +144,11 @@
 }
 - (void)setObject:(id)object forKey:(id)key { [self setObject:object forKey:key cost:0]; }
 - (void)setObject:(id)object forKey:(id)key cost:(NSUInteger)cost {
-    if (!object || !key) mineRaise(NSInvalidArgumentException, @"A cache key and object are required");
+    if (!key) return;
+    if (!object) {
+        [self removeObjectForKey:key];
+        return;
+    }
     MineCacheEntry *entry = [MineCacheEntry new], *old = nil;
     @try {
         entry->key = [key retain];

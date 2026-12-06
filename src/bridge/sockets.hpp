@@ -2,9 +2,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <sys/types.h>
 struct iovec;
 namespace mine {
+uintptr_t socket_symbol(const std::string &name);
 // Darwin LP64 values. These never contain a Linux sockaddr or addrinfo layout.
 struct SocketAddress { uint8_t length, family, data[126]; };
 struct SocketMessage {
@@ -56,6 +58,12 @@ ssize_t socket_aware_writev(int fd, const iovec *, int);
 int socket_aware_close(int fd);
 int socket_aware_dup(int fd, int target);
 int socket_aware_fcntl_dup(int fd, int command, int minimum);
+int socket_aware_getfd(int fd);
+int socket_aware_setfd(int fd, int flags);
+int guarded_close(int fd, const uint64_t *guard);
+int change_fdguard(int fd, const uint64_t *oldGuard, unsigned oldFlags,
+                   const uint64_t *newGuard, unsigned newFlags, int *fdFlags);
+int duplicate_for_fileport(int fd);
 void sockets_fork_prepare();
 void sockets_fork_finish(bool child);
 }

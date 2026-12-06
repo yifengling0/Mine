@@ -70,6 +70,7 @@ def main():
     for name in ['root', 'build', 'guest-build', 'swift-build', 'runtime', 'linker']:
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--with-combine', action='store_true')
+    parser.add_argument('--with-concurrency', action='store_true')
     parser.add_argument('--arch', choices=['x86_64', 'arm64'], default='x86_64')
     args = parser.parse_args()
     deployment = ARM64_DEPLOYMENT_TARGET if args.arch == 'arm64' else X86_DEPLOYMENT_TARGET
@@ -192,9 +193,11 @@ def main():
         for relative in core_resources:
             (view / relative).symlink_to(resource / relative, target_is_directory=(resource / relative).is_dir())
         if args.phase == 'final':
-            overlays = ['CoreGraphics', 'ObjectiveC']
+            overlays = ['CoreGraphics', 'ObjectiveC', 'Darwin', '_errno', '_StringProcessing', '_RegexParser']
             if args.with_combine:
                 overlays.append('Combine')
+            if args.with_concurrency:
+                overlays.append('_Concurrency')
             for name in overlays:
                 (view / 'macosx' / (name + '.swiftmodule')).symlink_to(resource / 'macosx' / (name + '.swiftmodule'))
         # Match the public installed SDK ownership of generated objc4 headers.
@@ -270,17 +273,20 @@ def main():
         command[command.index('-o') + 1] = str(destination.with_name(destination.name + '.tmp'))
         extra = [str(obj), str(core)]
         if args.phase == 'final':
-            extra += [str(collection_obj), str(runtime / 'usr/lib/swift/libswiftObjectiveC.dylib'),
+            swift_libraries = runtime / 'usr/lib/swift'
+            extra += ['-syslibroot', str(runtime), '-L', str(swift_libraries),
+                      str(collection_obj), str(swift_libraries / 'libswiftObjectiveC.dylib'),
+                      str(swift_libraries / 'libswiftDarwin.dylib'),
+                      str(swift_libraries / 'libswift_StringProcessing.dylib'),
                       str(runtime / 'System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'),
                       '-reexport_library', str(runtime / COREGRAPHICS.lstrip('/')),
-                      '-alias',
-                      '_$s10Foundation12NotificationV4name6object8userInfoACSo8NSStringC_ypSgSDys11AnyHashableVypGSgtcfC',
-                      '_$s10Foundation12NotificationV4name6object8userInfoACSo18NSNotificationNamea_ypSgSDys11AnyHashableVypGSgtcfC',
                       '-alias',
                       '_$s10Foundation12URLQueryItemV4name5valueACSSh_SSSghtcfC',
                       '_$s10Foundation12URLQueryItemV4name5valueACSS_SSSgtcfC']
             if args.with_combine:
                 extra.append(str(runtime / COMBINE.lstrip('/')))
+            if args.with_concurrency:
+                extra.append(str(swift_libraries / 'libswift_Concurrency.dylib'))
         command[command.index('-o'):command.index('-o')] = extra
         run(command, 'final-' + module_name + '-link')
         Path(command[command.index('-o') + 1]).replace(destination)

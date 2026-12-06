@@ -177,7 +177,7 @@ static int recordComputeDispatch(mine_gfx_command *h,mine_gfx_compute_pipeline *
   }
   auto image=computeWriteOutput(op);
   command->compute->operations.emplace_back(std::move(op));
-  if(image)command->computeOutput.store(std::move(image));
+  if(image)std::atomic_store(&command->computeOutput,std::move(image));
  });
 }
 extern "C" int mine_gfx_compute_dispatch(mine_gfx_command *h,mine_gfx_compute_pipeline *p,

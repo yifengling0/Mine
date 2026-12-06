@@ -56,6 +56,33 @@ enum { MPSGraphOptimizationLevel0=0, MPSGraphOptimizationLevel1=1 };
 @property MPSGraphPaddingStyle paddingStyle;
 @property BOOL ceilMode,includeZeroPadToAverage;
 @end
+@interface MPSGraphDepthwiseConvolution2DOpDescriptor : MPSGraphObject <NSCopying>
++ (instancetype)descriptorWithDataLayout:(MPSGraphTensorNamedDataLayout)dataLayout weightsLayout:(MPSGraphTensorNamedDataLayout)weightsLayout;
+@property NSUInteger strideInX,strideInY,dilationRateInX,dilationRateInY;
+@property NSUInteger paddingLeft,paddingRight,paddingTop,paddingBottom;
+@property MPSGraphPaddingStyle paddingStyle;
+@property MPSGraphTensorNamedDataLayout dataLayout,weightsLayout;
+@property NSUInteger channelMultiplier;
+@end
+@interface MPSGraphPooling2DOpDescriptor : MPSGraphObject <NSCopying>
++ (instancetype)descriptorWithKernelWidth:(NSUInteger)kernelWidth kernelHeight:(NSUInteger)kernelHeight
+    strideInX:(NSUInteger)strideInX strideInY:(NSUInteger)strideInY
+    dilationRateInX:(NSUInteger)dilationRateInX dilationRateInY:(NSUInteger)dilationRateInY
+    paddingLeft:(NSUInteger)paddingLeft paddingRight:(NSUInteger)paddingRight
+    paddingTop:(NSUInteger)paddingTop paddingBottom:(NSUInteger)paddingBottom
+    paddingStyle:(MPSGraphPaddingStyle)paddingStyle dataLayout:(MPSGraphTensorNamedDataLayout)dataLayout;
+@property NSUInteger kernelWidth,kernelHeight,strideInX,strideInY,dilationRateInX,dilationRateInY;
+@property NSUInteger paddingLeft,paddingRight,paddingTop,paddingBottom;
+@property MPSGraphPaddingStyle paddingStyle;
+@property MPSGraphTensorNamedDataLayout dataLayout;
+@property BOOL ceilMode,includeZeroPadToAverage;
+@end
+@interface MPSGraphExecutionDescriptor : MPSGraphObject <NSCopying>
+@property(copy) id scheduledHandler;
+@property(copy) id completionHandler;
+@property BOOL waitUntilCompleted;
+@property(copy) MPSGraphCompilationDescriptor *compilationDescriptor;
+@end
 
 @class MPSGraphOperation, MPSGraphExecutableExecutionDescriptor;
 @interface MPSGraphExecutable : MPSGraphObject

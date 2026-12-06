@@ -20,6 +20,9 @@ int32_t OSAtomicDecrement32Barrier(volatile int32_t *where) {
 int64_t OSAtomicIncrement64(volatile int64_t *where) {
     return __atomic_add_fetch(where, 1, __ATOMIC_RELAXED);
 }
+int64_t OSAtomicAdd64(int64_t amount, volatile int64_t *where) {
+    return __atomic_add_fetch(where, amount, __ATOMIC_RELAXED);
+}
 void OSMemoryBarrier(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }

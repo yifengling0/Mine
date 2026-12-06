@@ -27,3 +27,16 @@ public extension LocalizedError {
     var recoverySuggestion: String? { nil }
     var helpAnchor: String? { nil }
 }
+
+@available(macOS 10.10, iOS 8.0, watchOS 2.0, tvOS 9.0, *)
+public protocol RecoverableError: Error {
+    var recoveryOptions: [String] { get }
+    func attemptRecovery(optionIndex: Int, resultHandler: @escaping (Bool) -> Void)
+    func attemptRecovery(optionIndex: Int) -> Bool
+}
+
+public extension RecoverableError {
+    func attemptRecovery(optionIndex: Int, resultHandler: @escaping (Bool) -> Void) {
+        resultHandler(attemptRecovery(optionIndex: optionIndex))
+    }
+}

@@ -1,0 +1,67 @@
+--- sysvipc.c
++++ sysvipc.c
+@@ -22,6 +22,8 @@
+ #include <pthread.h>
+ 
+ #define MAGIC 0x53564932u
++#define SHM_DEST 02000
++#define IPC_FILE_OFFSET (16 * 1024)
+ #define RECORDS 256
+ #define NSEMS 64
+ #define OWNERS 64
+@@ -39,9 +41,11 @@
+ static int Root(void) {
+     // SysV objects are temporary and must not share the persistent Cloud/NSS root.
+     // Keep the legacy root for standalone diagnostics that have no host session.
+-    const char *path = getenv("STEAMOHOS_SYSVIPC_ROOT");
+-    if (!path) path = getenv("STEAMOHOS_IPC_ROOT");
+-    if (!path || path[0] != '/') return Fail(ENOSYS);
++    const char *temporary = getenv("TMPDIR");
++    if (!temporary || temporary[0] != '/') temporary = "/tmp";
++    char path[4096];
++    const int length = snprintf(path, sizeof(path), "%s/.mine-sysvipc-%u", temporary, geteuid());
++    if (length < 0 || (size_t)length >= sizeof(path)) return Fail(ENAMETOOLONG);
+     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+     // Semop/semctl revisit this directory frequently. Open the current object
+     // first; mkdir on an existing directory adds a captured pathname syscall
+@@ -129,14 +133,14 @@
+             error=ENOSPC;
+             static int reported;
+             if (!__atomic_exchange_n(&reported,1,__ATOMIC_RELAXED))
+-                fprintf(stderr,"STEAMOHOS_SYSVIPC exhausted capacity=%d next=%d pid=%d\n",RECORDS,registry->next,getpid());
++                fprintf(stderr,"Mine SysV IPC exhausted capacity=%d next=%d pid=%d\n",RECORDS,registry->next,getpid());
+         }
+         else {
+             int candidate=registry->next++; char name[40]; Name(name,sizeof(name),kind,candidate);
+             int file=openat(root,name,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+             if (file<0) error=errno;
+             else {
+-                size_t bytes=kind==SEM_KIND?sizeof(struct Sem):(size_t)sysconf(_SC_PAGESIZE)+amount;
++                size_t bytes=kind==SEM_KIND?sizeof(struct Sem):IPC_FILE_OFFSET+amount;
+                 if (ftruncate(file,bytes)) error=errno;
+                 else if (kind==SEM_KIND) {
+                     struct Sem *sem=mmap(NULL,sizeof(*sem),PROT_READ|PROT_WRITE,MAP_SHARED,file,0);
+@@ -299,11 +303,21 @@
+     for(int i=0;i<OWNERS;++i)if(shm->users[i].pid==pid){slot=i;break;}else if(!shm->users[i].pid&&slot<0)slot=i;
+     if(slot<0)error=ENOSPC;
+     if(flags&~(SHM_RDONLY|SHM_RND))error=EINVAL;
+-    size_t page=sysconf(_SC_PAGESIZE);void *address=(void*)requested;
++    size_t page=SHMLBA;void *address=(void*)requested;
+     if(flags&SHM_RND)address=(void*)((uintptr_t)address&~(page-1));
+     if(address&&(uintptr_t)address%page)error=EINVAL;
+     void *mapped=MAP_FAILED;size_t bytes=shm->size;
+-    if(!error)mapped=mmap(address,bytes,PROT_READ|((flags&SHM_RDONLY)?0:PROT_WRITE),MAP_SHARED|(address?MAP_FIXED_NOREPLACE:0),fd,page);
++    if (!error && (shm->mode & ((flags & SHM_RDONLY) ? 0400 : 0600)) !=
++                  ((flags & SHM_RDONLY) ? 0400 : 0600)) error = EACCES;
++    if (!error) {
++        mapped = mmap(address, bytes, PROT_READ | ((flags & SHM_RDONLY) ? 0 : PROT_WRITE),
++                      MAP_SHARED, fd, IPC_FILE_OFFSET);
++        if (address && mapped != MAP_FAILED && mapped != address) {
++            munmap(mapped, bytes);
++            mapped = MAP_FAILED;
++            errno = EINVAL;
++        }
++    }
+     if(mapped==MAP_FAILED&&!error)error=errno;
+     if(!error){pthread_mutex_lock(&mapping_mutex);int local=-1;for(int i=0;i<128;++i)if(!mappings[i].address){local=i;break;}
+         if(local<0){munmap(mapped,bytes);error=ENOMEM;}else{mappings[local]=(struct LocalMapping){mapped,bytes,id};shm->users[slot]=(struct Attachment){pid,Birth(pid),shm->users[slot].count+1};shm->atime=time(NULL);shm->lpid=pid;}

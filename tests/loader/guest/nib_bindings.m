@@ -175,6 +175,57 @@ static void matrixIndexBinding(void) {
     [matrix unbind:NSSelectedIndexBinding];owner.level=7;CHECK(matrix.selectedColumn==1);
     [matrix selectCellAtRow:0 column:0];CHECK(owner.level==7);
 }
+static void matrixTagBinding(void) {
+    BindingOwner *owner = [[[BindingOwner alloc] init] autorelease];
+    NSMatrix *matrix = [[[NSMatrix alloc] initWithFrame:NSMakeRect(0, 0, 120, 40)
+        mode:NSRadioModeMatrix cellClass:NSButtonCell.class numberOfRows:1 numberOfColumns:3] autorelease];
+    [matrix cellAtRow:0 column:0].tag = 10;
+    [matrix cellAtRow:0 column:1].tag = 42;
+    [matrix cellAtRow:0 column:2].tag = -5;
+    owner.level = 42;
+    CHECK([matrix.exposedBindings containsObject:NSSelectedTagBinding]);
+    [matrix bind:NSSelectedTagBinding toObject:owner withKeyPath:@"level" options:nil];
+    CHECK(matrix.selectedTag == 42 && matrix.selectedColumn == 1);
+    owner.level = -5;
+    CHECK(matrix.selectedTag == -5 && matrix.selectedColumn == 2);
+    CHECK([matrix selectCellWithTag:10] && owner.level == 10);
+    owner.level = 19;
+    CHECK(matrix.selectedTag == 10 && owner.level == 19);
+    [matrix deselectAllCells];
+    CHECK(matrix.selectedTag == 10);
+    matrix.allowsEmptySelection = YES;
+    [matrix deselectAllCells];
+    CHECK(!matrix.selectedCell && owner.level == -1);
+    [matrix unbind:NSSelectedTagBinding];
+    CHECK([matrix selectCellWithTag:42] && owner.level == -1);
+}
+static void segmentedTagBinding(void) {
+    BindingOwner *owner = [[[BindingOwner alloc] init] autorelease];
+    NSSegmentedControl *control = [[[NSSegmentedControl alloc] initWithFrame:NSMakeRect(0, 0, 160, 24)] autorelease];
+    control.segmentCount = 3;
+    [control setTag:42 forSegment:0];
+    [control setTag:-5 forSegment:1];
+    [control setTag:10 forSegment:2];
+    owner.level = -5;
+    [control bind:NSSelectedTagBinding toObject:owner withKeyPath:@"level" options:nil];
+    CHECK(control.selectedTag == -5 && control.selectedSegment == 1);
+    owner.level = 10;
+    CHECK(control.selectedTag == 10 && control.selectedSegment == 2);
+    NSSegmentedCell *cell = (NSSegmentedCell *)control.cell;
+    [cell setTag:11 forSegment:2];
+    CHECK(owner.level == 11);
+    [cell setSelected:YES forSegment:0];
+    CHECK(owner.level == 42);
+    control.selectedSegment = -1;
+    CHECK(owner.level == -1 && control.selectedTag == -1);
+    [control unbind:NSSelectedTagBinding];
+    owner.level = 11;
+    [cell bind:NSSelectedTagBinding toObject:owner withKeyPath:@"level" options:nil];
+    CHECK(control.selectedSegment == 2);
+    control.segmentCount = 2;
+    CHECK(owner.level == -1);
+    [cell unbind:NSSelectedTagBinding];
+}
 static void popupTagBinding(void) {
     BindingOwner *owner=[[[BindingOwner alloc]init]autorelease];owner.level=77;
     NSPopUpButton *popup=[[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,100,24) pullsDown:NO]autorelease];
@@ -203,6 +254,8 @@ int main(int argc,char **argv){@try{@autoreleasepool{
     [NSApplication sharedApplication];
     multipleBooleanBindings();
     matrixIndexBinding();
+    matrixTagBinding();
+    segmentedTagBinding();
     popupTagBinding();
     if(argc==3){originalOpen([NSString stringWithUTF8String:argv[1]],[NSString stringWithUTF8String:argv[2]]);puts("nib-bindings-original-open:whole unchanged archive outlets numeric bindings and formatters");return 0;}
     BindingOwner *owner=[[[BindingOwner alloc] init] autorelease];owner.level=12.5;

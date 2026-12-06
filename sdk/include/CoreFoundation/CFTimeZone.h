@@ -8,6 +8,7 @@ extern "C" {
 CFTypeID CFTimeZoneGetTypeID(void);
 CFTimeZoneRef CFTimeZoneCreateWithName(CFAllocatorRef, CFStringRef, Boolean);
 CFTimeZoneRef CFTimeZoneCopySystem(void);
+void CFTimeZoneResetSystem(void);
 CFStringRef CFTimeZoneGetName(CFTimeZoneRef);
 #ifdef __cplusplus
 }

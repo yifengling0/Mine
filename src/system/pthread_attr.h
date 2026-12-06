@@ -11,6 +11,7 @@ struct thread_options {
     struct mine_thread_schedule schedule;
     qos_class_t qos;
     int relative_priority, schedule_configured;
+    void *stack_base;
 };
 _Static_assert(sizeof(struct thread_options) <= sizeof(((pthread_attr_t *)0)->opaque),
                "scheduler options must fit the Darwin pthread attribute");

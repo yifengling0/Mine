@@ -21,6 +21,8 @@
 @end
 
 @interface WKWebView : NSView
+@property(nonatomic) BOOL drawsBackground;
++ (BOOL)handlesURLScheme:(NSString *)scheme;
 - (instancetype)initWithFrame:(NSRect)frame configuration:(WKWebViewConfiguration *)configuration;
 @property(nonatomic, readonly, copy) WKWebViewConfiguration *configuration;
 @property(nonatomic, weak) id<WKNavigationDelegate> navigationDelegate;
@@ -36,5 +38,9 @@
 - (WKNavigation *)goBack;
 - (WKNavigation *)goForward;
 - (void)stopLoading;
+- (void)stopLoading:(id)sender;
+- (void)reload:(id)sender;
+- (void)goBack:(id)sender;
+- (void)goForward:(id)sender;
 - (void)evaluateJavaScript:(NSString *)script completionHandler:(void (^)(id result, NSError *error))completionHandler;
 @end

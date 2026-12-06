@@ -21,6 +21,7 @@ MINE_CI_KEY(kCIInputRadiusKey);MINE_CI_KEY(kCIInputIntensityKey);
 MINE_CI_KEY(kCIInputSaturationKey);MINE_CI_KEY(kCIInputBrightnessKey);MINE_CI_KEY(kCIInputContrastKey);
 MINE_CI_KEY(kCIInputAngleKey);MINE_CI_KEY(kCIInputSharpnessKey);
 MINE_CI_KEY(kCIInputMaskImageKey);MINE_CI_KEY(kCIInputCenterKey);MINE_CI_KEY(kCIInputScaleKey);
+MINE_CI_KEY(kCIInputAspectRatioKey);
 MINE_CI_KEY(kCIInputWeightsKey);MINE_CI_KEY(kCIInputBiasKey);
 MINE_CI_KEY(kCICategoryColorAdjustment);MINE_CI_KEY(kCICategoryColorEffect);
 MINE_CI_KEY(kCICategoryBlur);MINE_CI_KEY(kCICategoryCompositeOperation);
@@ -116,6 +117,7 @@ MINE_CI_KEY(CIFeatureTypeText);
 @end
 @interface CIFilter : NSObject
 + (instancetype)filterWithName:(NSString *)name;
++ (instancetype)filterWithName:(NSString *)name keysAndValues:(NSString *)key, ... __attribute__((sentinel));
 + (instancetype)filterWithName:(NSString *)name withInputParameters:(NSDictionary<NSString *, id> *)params;
 + (NSArray *)filterNamesInCategory:(NSString *)category;
 + (NSArray *)filterNamesInCategories:(NSArray *)categories;

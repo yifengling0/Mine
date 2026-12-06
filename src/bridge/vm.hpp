@@ -21,7 +21,7 @@ kern_return_t map_memory_entry(task_t, uintptr_t *, uintptr_t, uintptr_t, int, m
                                boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t, size_t page_size);
 kern_return_t allocate_guest_vm(task_t, vm_address_t *, vm_size_t, int);
 kern_return_t allocate_translated_vm(task_t, vm_address_t *, vm_size_t, int);
-kern_return_t allocate_purgeable_heap(vm_address_t *, vm_size_t, size_t alignment);
+kern_return_t allocate_purgeable_heap(vm_address_t *, vm_size_t, size_t alignment, bool arm64);
 kern_return_t control_guest_purgeable(task_t, mach_vm_address_t, vm_purgable_t, int *);
 size_t purge_volatile_mappings(bool heap_only, size_t goal);
 kern_return_t deallocate_guest_vm(task_t, vm_address_t, vm_size_t);
@@ -39,10 +39,13 @@ kern_return_t protect_image_vm(vm_address_t, vm_size_t, vm_prot_t, vm_prot_t);
 bool readonly_guest_vm(uintptr_t, size_t);
 bool guest_executable_matches(uintptr_t, size_t, std::span<const uint8_t>);
 bool translated_vm_region(uintptr_t address, uintptr_t &start, uintptr_t &end, unsigned &access);
+bool translated_vm_range(uintptr_t address, size_t size, unsigned required,
+                         uintptr_t &start, uintptr_t &end, unsigned &access);
 bool next_translated_vm_region(uintptr_t address, uintptr_t &start, uintptr_t &end);
 void *map_translated_posix(void *, size_t, int, int, int, int64_t);
 int unmap_translated_posix(void *, size_t);
 int protect_translated_posix(void *, size_t, int);
 int sync_translated_posix(void *, size_t, int);
+int guest_memory_residency(uintptr_t, size_t, char *, size_t);
 uintptr_t vm_symbol(const std::string &);
 } // namespace mine

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 option(MINE_BUILD_SWIFT_RUNTIME "Build the official source-based Darwin Swift core" OFF)
+option(MINE_BUILD_SWIFT_CONCURRENCY "Build the locked official Swift concurrency runtime" OFF)
 if(MINE_BUILD_SWIFT_FOUNDATION AND NOT MINE_BUILD_SWIFT_RUNTIME)
   message(FATAL_ERROR "MINE_BUILD_SWIFT_FOUNDATION requires MINE_BUILD_SWIFT_RUNTIME=ON")
 endif()
@@ -95,6 +96,14 @@ if(MINE_BUILD_SWIFT_RUNTIME)
       set(MINE_FOUNDATION_COMBINE_DEPENDS "${MINE_SWIFT_COMBINE_SUBSET_IMAGE}" "${MINE_SWIFT_COMBINE_SUBSET_MODULE}")
       set(MINE_FOUNDATION_COMBINE_TARGET mine_swift_combine_subset)
     endif()
+    set(foundation_concurrency_args)
+    set(foundation_concurrency_depends)
+    if(MINE_BUILD_SWIFT_CONCURRENCY OR MINE_BUILD_SWIFTUI)
+      set(foundation_concurrency_args --with-concurrency)
+      set(foundation_concurrency_depends
+        "${CMAKE_BINARY_DIR}/runtime/usr/lib/swift/libswift_Concurrency.dylib"
+        "${MINE_SWIFT_BUILD}/resource/macosx/_Concurrency.swiftmodule")
+    endif()
     add_custom_command(OUTPUT "${MINE_SWIFT_FOUNDATION_BUILD}/final-record.json"
         "${MINE_SWIFT_FOUNDATION_RUNTIME}" "${MINE_SWIFT_FOUNDATION_MODULE}"
         "${MINE_SWIFT_BUILD}/resource/macosx/_FoundationCollections.swiftmodule"
@@ -102,27 +111,35 @@ if(MINE_BUILD_SWIFT_RUNTIME)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_swift_foundation.py" final
         --root "${CMAKE_SOURCE_DIR}" --build "${MINE_SWIFT_FOUNDATION_BUILD}"
         --guest-build "${CMAKE_BINARY_DIR}" --swift-build "${MINE_SWIFT_BUILD}"
-        --runtime "${CMAKE_BINARY_DIR}/runtime" --linker "${MINE_GUEST_LD}" --with-combine
+        --runtime "${CMAKE_BINARY_DIR}/runtime" --linker "${MINE_GUEST_LD}" --with-combine ${foundation_concurrency_args}
       DEPENDS "${MINE_SWIFT_BUILD}/build-record.json" "${MINE_SWIFT_RUNTIME}"
         "${MINE_SWIFT_FOUNDATION_BOOTSTRAP}" tools/build_swift_foundation.py
         "${MINE_SWIFT_FOUNDATION_BUILD}/coregraphics-record.json"
         "${MINE_SWIFT_COREGRAPHICS_RUNTIME}" "${MINE_SWIFT_COREGRAPHICS_MODULE}"
         "${MINE_SWIFT_OVERLAYS_BUILD}/ObjectiveC-record.json"
         "${MINE_SWIFT_OBJECTIVEC_RUNTIME}" "${MINE_SWIFT_OBJECTIVEC_MODULE}"
+        "${MINE_SWIFT_DARWIN_RUNTIME}" "${MINE_SWIFT_DARWIN_MODULE}"
+        "${CMAKE_BINARY_DIR}/runtime/usr/lib/swift/libswift_StringProcessing.dylib"
+        "${MINE_SWIFT_BUILD}/resource/macosx/_StringProcessing.swiftmodule"
+        "${MINE_SWIFT_BUILD}/resource/macosx/_RegexParser.swiftmodule"
         third_party/swift-foundation.lock.json ${MINE_SWIFT_FOUNDATION_SOURCES} ${MINE_FOUNDATION_COMBINE_DEPENDS}
-        third_party/patches/swift-foundation-attributed-string.patch third_party/licenses/Swift-Collections.txt
+        ${foundation_concurrency_depends}
+        third_party/patches/swift-foundation-attributed-string.patch third_party/patches/swift-foundation-sort-order.patch
+        third_party/licenses/Swift-Collections.txt
         tools/fetch_sources.py sdk/include/module.modulemap sdk/include/Foundation/NSAttributedString.h
         sdk/include/Foundation/Foundation.h sdk/include/Foundation/NSArray.h sdk/include/Foundation/NSDictionary.h
+        sdk/include/Foundation/NSNotification.h sdk/include/Foundation/NSLocale.h
         sdk/include/Foundation/NSSet.h sdk/include/Foundation/NSOrderedSet.h VERBATIM)
     add_custom_target(mine_swift_foundation ALL DEPENDS
       "${MINE_SWIFT_FOUNDATION_BUILD}/final-record.json"
       "${MINE_SWIFT_FOUNDATION_RUNTIME}" "${MINE_SWIFT_FOUNDATION_MODULE}"
       "${MINE_SWIFT_BUILD}/resource/macosx/_FoundationCollections.swiftmodule"
       "${CMAKE_BINARY_DIR}/runtime/usr/lib/swift/libswiftFoundation.dylib")
-    add_dependencies(mine_swift_foundation mine_swift_coregraphics mine_swift_objectivec ${MINE_FOUNDATION_COMBINE_TARGET})
+    add_dependencies(mine_swift_foundation mine_swift_coregraphics mine_swift_objectivec
+      mine_swift_darwin ${MINE_FOUNDATION_COMBINE_TARGET})
     install(FILES "${MINE_SWIFT_FOUNDATION_BUILD}/final-record.json"
       "${MINE_SWIFT_FOUNDATION_BUILD}/final-commands.json" third_party/swift-foundation.lock.json
-      third_party/patches/swift-foundation-attributed-string.patch
+      third_party/patches/swift-foundation-attributed-string.patch third_party/patches/swift-foundation-sort-order.patch
       DESTINATION share/mine/upstream/swift-foundation COMPONENT SwiftRuntime)
     install(FILES "${MINE_SWIFT_FOUNDATION_BUILD}/coregraphics-record.json"
       "${MINE_SWIFT_FOUNDATION_BUILD}/coregraphics-commands.json" third_party/swift-coregraphics.lock.json
@@ -156,7 +173,7 @@ endif()
 include(cmake/swift_naturallanguage.cmake)
 
 include(cmake/swift_coremedia.cmake)
-include(cmake/swift_uniformtypeidentifiers.cmake)
+include(cmake/swift_appkit.cmake)
 include(cmake/swift_developer_tools_support.cmake)
 include(cmake/swift_swiftui.cmake)
 include(cmake/swift_observation.cmake)
@@ -175,5 +192,10 @@ include(cmake/swift_dispatch.cmake)
 include(cmake/swift_avfoundation.cmake)
 
 include(cmake/swift_stringprocessing.cmake)
+if(TARGET mine_swift_foundation)
+  add_dependencies(mine_swift_foundation mine_swift_stringprocessing)
+endif()
 
 include(cmake/swift_arm64.cmake)
+
+include(cmake/swift_synchronization.cmake)

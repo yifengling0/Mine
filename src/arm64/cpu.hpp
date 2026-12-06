@@ -33,6 +33,7 @@ inline constexpr int64_t trySharedRetry = 0x7fffffff;
 enum Access : unsigned { Read = 1, Write = 2, Execute = 4 };
 struct MemoryRange { uint64_t start = 0, end = 0; unsigned access = 0; };
 struct CheckedRange { uint64_t start = 0, end = 0; };
+struct JscFinalizers;
 struct DataRanges {
     using Cache = std::array<CheckedRange, 4>;
     using Pages = std::array<CheckedRange, 64>;
@@ -89,8 +90,8 @@ enum class Opcode : uint8_t {
     Branch, BranchRegister, ConditionalBranch, CompareBranch, TestBranch, Supervisor,
     LoadLiteral, LoadStore, LoadPair, Atomic, VectorImmediate, VectorLogical, SystemRegister, Hint, Unknown,
     PointerAuth, LoadAuth, FloatingConditionalCompare, VectorPermute, FloatingAbsDifference, VectorCopy,
-    PackedFloating, VectorNarrowWiden, VectorCompare, VectorInteger, VectorWidenShift,
-    VectorCountBits, VectorSum, VectorReverse, VectorReverseBits, VectorSaturatingNarrow,
+    PackedFloating, VectorRoundAway, VectorNarrowWiden, VectorCompare, VectorInteger, VectorWidenShift,
+    VectorCountBits, VectorSum, VectorMinMax, VectorReverse, VectorReverseBits, VectorSaturatingNarrow,
     VectorExtract, VectorShift, VectorNarrowShift, VectorImmediateShift,
     VectorAbsNeg, VectorStructure, VectorReplicate, IndexedFloating, CRC, VectorPairAdd, VectorLaneStructure, VectorWideAdd,
     VectorWideMultiply, PolynomialMultiply, VectorThreeInputBits, VectorSaturatingAdd,
@@ -226,6 +227,7 @@ class Cpu {
     void write(uint64_t address, const void *source, size_t size);
     void setStack(uint64_t address);
     void report() const;
+    void drainJscFinalizers();
     uint64_t call(uint64_t entry, std::span<const uint64_t> arguments);
     int start(uint64_t entry, uint64_t stack);
     bool exited() const { return exited_ || process_.exitStatus.load(std::memory_order_acquire) >= 0; }
@@ -357,6 +359,18 @@ class Cpu {
             std::array<void *, numClasses> freeLists{};
             std::array<Chunk *, numClasses> active{};
             std::vector<std::unique_ptr<Chunk>> chunks;
+            size_t liveBlocks = 0, liveBytes = 0, peakBytes = 0, directBytes = 0;
+            void accountAllocation(size_t bytes, bool direct = false) {
+                ++liveBlocks;
+                liveBytes += bytes;
+                peakBytes = std::max(peakBytes, liveBytes);
+                if (direct) directBytes += bytes;
+            }
+            void accountFree(size_t bytes, bool direct = false) {
+                --liveBlocks;
+                liveBytes -= bytes;
+                if (direct) directBytes -= bytes;
+            }
             // Sorted base addresses for fast O(log N) chunk ownership lookup.
             std::vector<std::pair<uint64_t, Chunk *>> byBase;
             static int classIndex(size_t size) {
@@ -398,6 +412,8 @@ class Cpu {
         std::unordered_map<uint64_t, uintptr_t> metalMappingHandles;
         std::unordered_map<uintptr_t, size_t> metalMappingReferences;
         std::unordered_map<uint64_t, AssetSession> assetSessions;
+        uint64_t jscBorrowedBuffer = 0;
+        std::shared_ptr<JscFinalizers> jscFinalizers;
         std::unordered_map<uint64_t, std::shared_ptr<const void>> xarArchives;
         std::unordered_map<uint64_t, XarIterator> xarIterators;
         std::unordered_map<uint64_t, XarEntry> xarEntries;
@@ -457,6 +473,7 @@ class Cpu {
     };
     ExclusiveAccess exclusive_{};
     uint64_t stack_ = 0, stackBase_ = 0, stackSize_ = 0, guardSize_ = 0, errno_ = 0;
+    bool ownsStack_ = true;
     uint64_t threadPointer_ = 0;
     pthread_t nativeThread_{};
     bool cancellationEnabled_ = true;
@@ -548,7 +565,8 @@ private:
     void invalidateReservations(uint64_t address, size_t size);
     int createThread(uint64_t output, uint64_t entry, uint64_t argument,
                      size_t stackSize, size_t guardSize, bool detached,
-                     const mine_thread_schedule *schedule = nullptr, uint32_t qos = 0, int relative = 0);
+                     const mine_thread_schedule *schedule = nullptr, uint32_t qos = 0, int relative = 0,
+                     uint64_t stackBase = 0);
     int joinThread(uint64_t thread, uint64_t output, bool detach);
     int openThreadSendWatch(uint32_t port);
     int modifyThreadPort(uint32_t port, uint32_t right, int32_t delta);

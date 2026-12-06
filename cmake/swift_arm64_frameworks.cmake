@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 function(mine_arm64_swift_framework module tag)
-  cmake_parse_arguments(FRAMEWORK "" "" "ARGS;DEPENDS;TARGETS" ${ARGN})
+  cmake_parse_arguments(FRAMEWORK "" "" "ARGS;DEPENDS;TARGETS;OUTPUTS" ${ARGN})
   set(build "${CMAKE_BINARY_DIR}/swift-arm64-${tag}")
   set(bundle "${MINE_ARM64_RUNTIME}/System/Library/Frameworks/${module}.framework")
   set(image "${bundle}/Versions/A/${module}")
@@ -9,7 +9,7 @@ function(mine_arm64_swift_framework module tag)
   set(record "${build}/build-record.json")
   set(builder "tools/build_swift_${tag}.py")
   set(lock "third_party/swift-${tag}.lock.json")
-  add_custom_command(OUTPUT "${record}" "${image}" "${interface}"
+  add_custom_command(OUTPUT "${record}" "${image}" "${interface}" ${FRAMEWORK_OUTPUTS}
     BYPRODUCTS "${bundle}/${module}" "${bundle}/Versions/Current"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/${builder}"
       --root "${CMAKE_SOURCE_DIR}" --build "${build}" --guest-build "${CMAKE_BINARY_DIR}"
@@ -22,7 +22,7 @@ function(mine_arm64_swift_framework module tag)
       "${MINE_SWIFT_ARM64_FOUNDATION_MODULE}" "${MINE_SWIFT_ARM64_FOUNDATION_ALIAS}"
       "${builder}" "${lock}" tools/guest_versions.py sdk/include/module.modulemap
       ${FRAMEWORK_DEPENDS} VERBATIM)
-  add_custom_target(mine_swift_arm64_${tag} ALL DEPENDS "${record}" "${image}" "${interface}")
+  add_custom_target(mine_swift_arm64_${tag} ALL DEPENDS "${record}" "${image}" "${interface}" ${FRAMEWORK_OUTPUTS})
   add_dependencies(mine_swift_arm64_${tag} mine_swift_arm64_foundation ${FRAMEWORK_TARGETS})
   install(FILES "${lock}" "${record}" "${build}/commands.json"
     DESTINATION share/mine/upstream/swift/arm64/${tag} COMPONENT SwiftRuntime)
@@ -36,13 +36,14 @@ mine_arm64_swift_framework(CryptoKit cryptokit
 
 if(TARGET mine_swift_arm64_dispatch)
   mine_arm64_swift_framework(Network network
+    OUTPUTS "${MINE_ARM64_RUNTIME}/usr/lib/libnetwork.dylib"
     ARGS --runtime "${MINE_ARM64_RUNTIME}" --dispatch-build "${MINE_SWIFT_ARM64_DISPATCH_BUILD}"
       --clang "${MINE_ARM64_CLANG}"
     DEPENDS "${MINE_SWIFT_ARM64_DISPATCH_RECORD}" "${MINE_SWIFT_ARM64_DISPATCH_IMAGE}"
       "${MINE_SWIFT_ARM64_DISPATCH_MODULE}" "${MINE_ARM64_DISPATCH}"
       third_party/licenses/swift-LICENSE.txt
-      src/frameworks/Network/Swift/NWPath.swift src/frameworks/Network/PathMonitor.m
-      src/bridge/network_state.cpp src/system/network_state.c
+      src/frameworks/Network/Swift/NWPath.swift src/frameworks/Network/PathMonitor.m src/frameworks/Network/NWPath.m
+      src/bridge/network_state.cpp src/bridge/network_events.hpp src/system/network_state.c
       sdk/include/mine/network_state_abi.h sdk/include/Network/MineNetworkShims.h
     TARGETS mine_swift_arm64_dispatch)
 endif()

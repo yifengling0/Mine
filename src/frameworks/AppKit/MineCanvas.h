@@ -40,18 +40,22 @@ enum { MineFillPath, MineStrokePath, MineAddClip, MineReplaceClip, MineCopyPath 
 // until context destruction, for callers such as Swift Array.withUnsafeMutableBufferPointer.
 + (instancetype)mineContextWithBorrowedPixels:(uint32_t *)pixels width:(NSUInteger)width height:(NSUInteger)height backingScale:(CGFloat)scale;
 - (MineCanvas)mineCanvas;
+- (CGContextRef)mineActiveQuartzTarget;
+- (BOOL)mineHasPatternForStroke:(BOOL)stroke;
+- (CGColorRef)minePatternForStroke:(BOOL)stroke;
 - (BOOL)mineDrawWithFocusRing:(void (^)(void))draw outline:(void (^)(void))outline;
 - (void)mineShadowForDrawing:(void (^)(void))capture;
 - (void)mineSetShadow:(NSShadow *)shadow;
 
 - (void)mineSetTransform:(NSAffineTransformStruct)t append:(BOOL)append;
+- (void)mineSetFlipped:(BOOL)flipped;
 - (void)mineSetWindowOffset:(NSPoint)offset;
 - (void)mineInstallClip:(NSData *)mask bounds:(NSRect)bounds;
 + (instancetype)mineContextWithGPU:(uint64_t)gpu width:(NSUInteger)width height:(NSUInteger)height backingScale:(CGFloat)scale;
 @property(readonly) NSString *mineGPUFailure;
 - (void)mineRequireCPU:(NSString *)reason;
 - (void)mineInstallGPUClip:(uint64_t)clip bounds:(NSRect)bounds;
-- (void)mineInstallGPUClipRect:(NSRect)bounds replacing:(BOOL)replace;
+- (void)mineInstallClipRect:(NSRect)bounds replacing:(BOOL)replace;
 - (void)mineDrawColorFunction:(const struct mine_color_program *)program uniforms:(const float *)uniforms
                         count:(NSUInteger)count inRect:(NSRect)bounds content:(void (^)(void))content;
 - (void)mineDrawProjective:(const double *)forward inRect:(NSRect)bounds content:(void (^)(void))content;

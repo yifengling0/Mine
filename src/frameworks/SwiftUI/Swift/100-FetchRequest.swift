@@ -73,13 +73,14 @@ public struct FetchRequest<Result: NSManagedObject>: DynamicProperty {
         }
         let key = path + "/fetchrequest:" + String(describing: Result.self)
         context.active.insert(key)
+        let changeName = NSNotification.Name.NSManagedObjectContextObjectsDidChange.rawValue
         let notification: MountedNotification
         if let existing = context.records[key] as? MountedNotification,
-           existing.matches(NSManagedObjectContextObjectsDidChangeNotification, object: managedContext) {
+           existing.matches(changeName, object: managedContext) {
             notification = existing
         } else {
             notification = MountedNotification(context: context,
-                                               name: NSManagedObjectContextObjectsDidChangeNotification,
+                                               name: changeName,
                                                object: managedContext, path: key)
             context.records[key] = notification
         }

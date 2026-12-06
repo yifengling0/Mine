@@ -38,6 +38,10 @@ int main(void) {
         TEST([[[NSString stringWithUTF8String:"桥😀"] substringFromIndex:1] isEqualToString:@"😀"]);
         NSString *half = [unicode substringWithRange:NSMakeRange(2, 1)];
         TEST(half.length == 1 && [half characterAtIndex:0] == 0xde00);
+        NSString *shortened = [unicode stringByPaddingToLength:2 withString:@"x" startingAtIndex:0];
+        TEST(shortened.length == 2 && [shortened characterAtIndex:1] == 0xd83d);
+        TEST([[ascii stringByPaddingToLength:12 withString:@"abc" startingAtIndex:1]
+                isEqualToString:@"Minebcabcabc"]);
         NSMutableString *source = [NSMutableString stringWithString:@"0123456789桥😀"];
         NSString *slice = [source substringWithRange:NSMakeRange(1, 12)];
         [source setString:@"changed"];
@@ -60,6 +64,13 @@ int main(void) {
                                      encoding:NSUTF16StringEncoding] isEqualToString:@"桥"]);
         TEST([unicode lengthOfBytesUsingEncoding:NSUTF8StringEncoding] == 7);
         BOOL caught = NO;
+        @try {
+            [ascii stringByPaddingToLength:5 withString:@"" startingAtIndex:0];
+        } @catch (NSException *e) {
+            caught = [e.name isEqualToString:NSInvalidArgumentException];
+        }
+        TEST(caught);
+        caught = NO;
         @try {
             [ascii substringWithRange:NSMakeRange((NSUInteger)-1, 2)];
         } @catch (NSException *e) {
@@ -84,6 +95,16 @@ int main(void) {
             TEST([[immortal copy] isEqual:unicode]);
         }
         TEST(immortal == unicode);
+        TEST([[@"ＡＢＣ" stringByApplyingTransform:NSStringTransformFullwidthToHalfwidth reverse:NO] isEqual:@"ABC"]);
+        TEST([[@"カナ" stringByApplyingTransform:NSStringTransformHiraganaToKatakana reverse:YES] isEqual:@"かな"]);
+        NSMutableString *transformed = [NSMutableString stringWithString:@"ＡＢＣ"];
+        NSRange updated = NSMakeRange(NSNotFound, 0);
+        TEST([transformed applyTransform:NSStringTransformFullwidthToHalfwidth reverse:NO
+                                  range:NSMakeRange(1, 1) updatedRange:&updated]);
+        TEST([transformed isEqual:@"ＡBＣ"] && NSEqualRanges(updated, NSMakeRange(1, 1)));
+        TEST(![transformed applyTransform:@"NoSuchLanguage-NoSuchTransform" reverse:NO
+                                   range:NSMakeRange(0, 3) updatedRange:&updated]);
+        TEST([transformed isEqual:@"ＡBＣ"] && NSEqualRanges(updated, NSMakeRange(1, 1)));
     }
     puts("foundation-strings:literals utf16 utf8 embedded-nul mutation subclass exceptions");
     return 0;

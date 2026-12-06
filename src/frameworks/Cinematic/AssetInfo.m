@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #import "CinematicInternal.h"
-#import "../AVFoundation/MineMovieBox.h"
+#import "../AVFoundation/MineMovieTransform.h"
 #import <AVFoundation/AVFoundation.h>
 #import <mine/avasset_inspection.h>
 #include <dispatch/dispatch.h>
@@ -17,7 +17,6 @@ typedef struct {
     MovieBox entry, references;
 } TrackDescription;
 
-static double fixed16(const uint8_t *bytes) { return (int32_t)big32(bytes) / 65536.0; }
 
 static BOOL describeTrack(int fd,MovieBox track,TrackDescription *value) {
     MovieBox header,media,handler,information,table,descriptions;
@@ -32,9 +31,7 @@ static BOOL describeTrack(int fd,MovieBox track,TrackDescription *value) {
     value->identifier=big32(headerBytes+(wide ? 20 : 12));
     value->handler=big32(identity+8);
     value->dimensions=CGSizeMake(big32(headerBytes+dimensions)/65536.0,big32(headerBytes+dimensions+4)/65536.0);
-    const uint8_t *transform=headerBytes+matrix;
-    value->transform=CGAffineTransformMake(fixed16(transform),fixed16(transform+4),fixed16(transform+12),
-                                          fixed16(transform+16),fixed16(transform+24),fixed16(transform+28));
+    value->transform=movieAffineTransform(headerBytes+matrix);
     findBox(fd,track,'tref',&value->references);
     MovieBox map;
     if (value->references.end && findBox(fd,value->references,'vmap',&map) && map.end-map.begin==4 &&

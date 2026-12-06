@@ -4,6 +4,26 @@
 #import <objc/runtime.h>
 #include <math.h>
 
+@interface NSCell (MineControlCompat)
+@property BOOL refusesFirstResponder;
+@property BOOL truncatesLastVisibleLine;
+@property BOOL importsGraphics;
+@property BOOL allowsUndo;
+@property BOOL allowsMixedState;
+@property BOOL showsFirstResponder;
+@property NSLineBreakMode lineBreakMode;
+@property BOOL wraps;
+@property BOOL usesSingleLineMode;
+@property BOOL allowsEditingTextAttributes;
+@property(getter=isSelectable) BOOL selectable;
+@property(copy) NSAttributedString *attributedStringValue;
+@property NSInteger baseWritingDirection;
+@property NSInteger focusRingType;
+@property NSInteger backgroundStyle;
+@property(readonly) NSInteger interiorBackgroundStyle;
+@property NSUInteger controlTint;
+@property(retain) id representedObject;
+@end
 @implementation NSCell {
   @protected
     /* Darwin x86_64 exposes this packed word to prebuilt NSCell subclasses.
@@ -20,6 +40,24 @@
     NSEventMask _sendActionMask;
     BOOL _hasExplicitActionMask;
     BOOL _sendsActionOnEndEditing;
+    BOOL _scrollable;
+    BOOL _refusesFirstResponder;
+    BOOL _truncatesLastVisibleLine;
+    BOOL _importsGraphics;
+    BOOL _allowsUndo;
+    BOOL _allowsMixedState;
+    BOOL _showsFirstResponder;
+    NSLineBreakMode _cellLineBreakMode;
+    BOOL _cellWraps;
+    BOOL _cellUsesSingleLineMode;
+    BOOL _cellAllowsEditingTextAttributes;
+    BOOL _cellSelectable;
+    NSInteger _baseWritingDirection;
+    NSInteger _focusRingType;
+    NSInteger _backgroundStyle;
+    NSUInteger _controlTint;
+    id _representedObject;
+    NSInteger _selectionState;
 }
 - (NSFont *)font {
     if(!_cellFont)_cellFont=[[NSFont systemFontOfSize:0] retain];
@@ -59,12 +97,89 @@ enum { MineCellContinuous = 1u<<23, MineCellDisabled = 1u<<29, MineCellEditable 
 - (void)setEnabled:(BOOL)value { if (value) _cFlags &= ~((uint64_t)MineCellDisabled); else _cFlags |= MineCellDisabled; }
 - (BOOL)isEditable { return (_cFlags & MineCellEditable) != 0; }
 - (void)setEditable:(BOOL)value { if (value) _cFlags |= MineCellEditable; else _cFlags &= ~((uint64_t)MineCellEditable); }
+- (BOOL)isScrollable { return _scrollable; }
+- (void)setScrollable:(BOOL)scrollable {
+    if (_scrollable == scrollable)
+        return;
+    _scrollable = scrollable;
+    [_control setNeedsDisplay:YES];
+    [_control invalidateIntrinsicContentSize];
+}
+- (BOOL)refusesFirstResponder { return _refusesFirstResponder; }
+- (void)setRefusesFirstResponder:(BOOL)value { _refusesFirstResponder = value; }
+- (BOOL)truncatesLastVisibleLine { return _truncatesLastVisibleLine; }
+- (void)setTruncatesLastVisibleLine:(BOOL)value {
+    if (_truncatesLastVisibleLine == !!value) return;
+    _truncatesLastVisibleLine = !!value;
+    [_control setNeedsDisplay:YES];
+}
+- (BOOL)importsGraphics { return _importsGraphics; }
+- (void)setImportsGraphics:(BOOL)value { _importsGraphics = !!value; }
+- (BOOL)allowsUndo { return _allowsUndo; }
+- (void)setAllowsUndo:(BOOL)value { _allowsUndo = !!value; }
+- (BOOL)allowsMixedState { return _allowsMixedState; }
+- (void)setAllowsMixedState:(BOOL)value { _allowsMixedState = !!value; }
+- (BOOL)showsFirstResponder { return _showsFirstResponder; }
+- (void)setShowsFirstResponder:(BOOL)value { _showsFirstResponder = !!value; [_control setNeedsDisplay:YES]; }
+- (NSLineBreakMode)lineBreakMode { return _cellLineBreakMode; }
+- (void)setLineBreakMode:(NSLineBreakMode)mode { _cellLineBreakMode = mode; [_control setNeedsDisplay:YES]; }
+- (BOOL)wraps { return _cellWraps; }
+- (void)setWraps:(BOOL)wraps { _cellWraps = !!wraps; if (_cellWraps) _scrollable = NO; [_control setNeedsDisplay:YES]; }
+- (BOOL)usesSingleLineMode { return _cellUsesSingleLineMode; }
+- (void)setUsesSingleLineMode:(BOOL)flag { _cellUsesSingleLineMode = !!flag; [_control setNeedsDisplay:YES]; }
+- (BOOL)allowsEditingTextAttributes { return _cellAllowsEditingTextAttributes; }
+- (void)setAllowsEditingTextAttributes:(BOOL)flag { _cellAllowsEditingTextAttributes = !!flag; }
+- (BOOL)isSelectable { return _cellSelectable; }
+- (void)setSelectable:(BOOL)flag { _cellSelectable = !!flag; if (!_cellSelectable) self.editable = NO; }
+- (NSAttributedString *)attributedStringValue {
+    if ([_value isKindOfClass:NSAttributedString.class]) return _value;
+    return [[[NSAttributedString alloc] initWithString:self.stringValue ?: @""] autorelease];
+}
+- (void)setAttributedStringValue:(NSAttributedString *)str {
+    self.objectValue = [[str copy] autorelease];
+}
+- (NSInteger)backgroundStyle { return _backgroundStyle; }
+- (void)setBackgroundStyle:(NSInteger)style { _backgroundStyle = style; [_control setNeedsDisplay:YES]; }
+- (NSInteger)interiorBackgroundStyle { return _backgroundStyle; }
+- (NSUInteger)controlTint { return _controlTint; }
+- (void)setControlTint:(NSUInteger)tint { _controlTint = tint; [_control setNeedsDisplay:YES]; }
+- (NSInteger)nextState {
+    NSInteger s = self.state;
+    if (_allowsMixedState) {
+        if (s == NSControlStateValueOff) return NSControlStateValueMixed;
+        if (s == NSControlStateValueMixed) return NSControlStateValueOn;
+        return NSControlStateValueOff;
+    }
+    return s == NSControlStateValueOff ? NSControlStateValueOn : NSControlStateValueOff;
+}
+- (NSInteger)baseWritingDirection { return _baseWritingDirection; }
+- (void)setBaseWritingDirection:(NSInteger)direction {
+    if (_baseWritingDirection == direction) return;
+    _baseWritingDirection = direction;
+    [_control setNeedsDisplay:YES];
+}
+- (NSInteger)focusRingType { return _focusRingType; }
+- (void)setFocusRingType:(NSInteger)type { _focusRingType = type; [_control setNeedsDisplay:YES]; }
+- (id)representedObject { return _representedObject; }
+- (void)setRepresentedObject:(id)object {
+    if (_representedObject == object) return;
+    [object retain]; [_representedObject release]; _representedObject = object;
+}
 - (BOOL)isHighlighted { return (_cFlags & MineCellHighlighted) != 0; }
 - (void)setHighlighted:(BOOL)value { if (value) _cFlags |= MineCellHighlighted; else _cFlags &= ~((uint64_t)MineCellHighlighted); }
 - (BOOL)isBezeled { return (_cFlags & MineCellBezeled) != 0; }
 - (BOOL)isBordered { return _cellBordered; }
-- (void)setBordered:(BOOL)value { _cellBordered=value; [_control setNeedsDisplay:YES]; }
-- (void)setBezeled:(BOOL)value { if (value) _cFlags |= MineCellBezeled; else _cFlags &= ~((uint64_t)MineCellBezeled); }
+- (void)setBordered:(BOOL)value {
+    _cellBordered = value;
+    _cFlags &= ~((uint64_t)MineCellBezeled);
+    [_control setNeedsDisplay:YES];
+}
+- (void)setBezeled:(BOOL)value {
+    if (value) _cFlags |= MineCellBezeled;
+    else _cFlags &= ~((uint64_t)MineCellBezeled);
+    _cellBordered = NO;
+    [_control setNeedsDisplay:YES];
+}
 - (BOOL)isContinuous { return (_cFlags & MineCellContinuous) != 0; }
 - (BOOL)sendsActionOnEndEditing { return _sendsActionOnEndEditing; }
 - (void)setSendsActionOnEndEditing:(BOOL)value { _sendsActionOnEndEditing=value; }
@@ -181,10 +296,12 @@ enum { MineCellContinuous = 1u<<23, MineCellDisabled = 1u<<29, MineCellEditable 
 - (void)takeObjectValueFrom:(id)sender { self.objectValue=[sender objectValue]; }
 - (void)takeStringValueFrom:(id)sender { self.stringValue=[sender stringValue]; }
 - (NSInteger)state {
-    return self.integerValue;
+    return _selectionState;
 }
 - (void)setState:(NSInteger)n {
-    self.integerValue = n;
+    if (_selectionState == n) return;
+    _selectionState = n;
+    [_control setNeedsDisplay:YES];
 }
 - (NSSize)cellSize {
     return [self cellSizeForBounds:NSMakeRect(0, 0, 100000, 100000)];
@@ -195,6 +312,12 @@ enum { MineCellContinuous = 1u<<23, MineCellDisabled = 1u<<29, MineCellEditable 
 }
 - (NSRect)drawingRectForBounds:(NSRect)bounds {
     return self.bezeled ? NSInsetRect(bounds, 2, 2) : self.bordered ? NSInsetRect(bounds,1,1) : bounds;
+}
+- (NSRect)titleRectForBounds:(NSRect)bounds {
+    return [self drawingRectForBounds:bounds];
+}
+- (NSRect)imageRectForBounds:(NSRect)bounds {
+    return [self drawingRectForBounds:bounds];
 }
 - (void)drawWithFrame:(NSRect)frame inView:(NSView *)view {
     if (self.bezeled || self.bordered) {
@@ -220,9 +343,27 @@ enum { MineCellContinuous = 1u<<23, MineCellDisabled = 1u<<29, MineCellEditable 
     NSCell *copy = [[[self class] alloc] init];
     copy.objectValue = _value;
     copy->_cFlags = _cFlags;
+    copy->_selectionState = _selectionState;
     copy->_sendActionMask=_sendActionMask;
     copy->_hasExplicitActionMask=_hasExplicitActionMask;
     copy->_sendsActionOnEndEditing=_sendsActionOnEndEditing;
+    copy->_scrollable = _scrollable;
+    copy->_refusesFirstResponder = _refusesFirstResponder;
+    copy->_truncatesLastVisibleLine = _truncatesLastVisibleLine;
+    copy->_importsGraphics = _importsGraphics;
+    copy->_allowsUndo = _allowsUndo;
+    copy->_allowsMixedState = _allowsMixedState;
+    copy->_showsFirstResponder = _showsFirstResponder;
+    copy->_cellLineBreakMode = _cellLineBreakMode;
+    copy->_cellWraps = _cellWraps;
+    copy->_cellUsesSingleLineMode = _cellUsesSingleLineMode;
+    copy->_cellAllowsEditingTextAttributes = _cellAllowsEditingTextAttributes;
+    copy->_cellSelectable = _cellSelectable;
+    copy->_baseWritingDirection = _baseWritingDirection;
+    copy->_focusRingType = _focusRingType;
+    copy->_backgroundStyle = _backgroundStyle;
+    copy->_controlTint = _controlTint;
+    copy.representedObject = _representedObject;
     copy->_cellBordered = _cellBordered;
     copy.alignment=self.alignment;
     copy.tag = _tag;
@@ -294,6 +435,7 @@ enum { MineCellContinuous = 1u<<23, MineCellDisabled = 1u<<29, MineCellEditable 
     [_image release];
     [_cellFont release];
     [_formatter release];
+    [_representedObject release];
     [super dealloc];
 }
 @end
@@ -421,6 +563,16 @@ static char cellClassKey;
 - (NSCell *)cell {
     return _cell;
 }
+- (NSCell *)selectedCell { return self.cell; }
+- (NSInteger)selectedTag {
+    NSCell *cell = self.selectedCell;
+    return cell ? cell.tag : -1;
+}
+- (void)selectCell:(NSCell *)cell {
+    if (!cell || cell != self.cell || cell.state == NSControlStateValueOn) return;
+    cell.state = NSControlStateValueOn;
+    [self updateCell:cell];
+}
 - (void)setNeedsDisplay { [self setNeedsDisplay:YES]; }
 - (NSFont *)font { return _cell.font; }
 - (void)setFont:(NSFont *)font { _cell.font=font; }
@@ -511,8 +663,58 @@ static char cellClassKey;
 - (void)setFloatValue:(float)n {
     self.objectValue = @(n);
 }
+- (BOOL)refusesFirstResponder {
+    return _cell ? _cell.refusesFirstResponder : NO;
+}
+- (void)setRefusesFirstResponder:(BOOL)value {
+    _cell.refusesFirstResponder = value;
+}
+- (BOOL)truncatesLastVisibleLine {
+    return _cell ? _cell.truncatesLastVisibleLine : NO;
+}
+- (void)setTruncatesLastVisibleLine:(BOOL)value {
+    _cell.truncatesLastVisibleLine = value;
+    [self setNeedsDisplay:YES];
+}
+- (NSLineBreakMode)lineBreakMode {
+    return _cell ? _cell.lineBreakMode : NSLineBreakByClipping;
+}
+- (void)setLineBreakMode:(NSLineBreakMode)mode {
+    _cell.lineBreakMode = mode;
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)usesSingleLineMode {
+    return _cell ? _cell.usesSingleLineMode : NO;
+}
+- (void)setUsesSingleLineMode:(BOOL)flag {
+    _cell.usesSingleLineMode = flag;
+    [self invalidateIntrinsicContentSize];
+    [self setNeedsDisplay:YES];
+}
+- (NSAttributedString *)attributedStringValue {
+    return _cell.attributedStringValue;
+}
+- (void)setAttributedStringValue:(NSAttributedString *)str {
+    _cell.attributedStringValue = str;
+    [self setNeedsDisplay:YES];
+}
+- (NSInteger)baseWritingDirection {
+    return _cell ? _cell.baseWritingDirection : -1;
+}
+- (void)setBaseWritingDirection:(NSInteger)direction {
+    _cell.baseWritingDirection = direction;
+    [self invalidateIntrinsicContentSize];
+    [self setNeedsDisplay:YES];
+}
+- (NSInteger)focusRingType {
+    return _cell ? _cell.focusRingType : 0;
+}
+- (void)setFocusRingType:(NSInteger)type {
+    _cell.focusRingType = type;
+    [self setNeedsDisplay:YES];
+}
 - (BOOL)acceptsFirstResponder {
-    return self.enabled;
+    return self.enabled && !self.refusesFirstResponder;
 }
 - (BOOL)sendAction:(SEL)s to:(id)t {
     return [NSApplication.sharedApplication sendAction:s to:t from:self];
@@ -604,16 +806,24 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     frame.size.height=fmax(0,frame.size.height-m.insets.top-m.insets.bottom);
     return frame;
 }
+static BOOL buttonCellOverrides(NSButtonCell *cell, SEL selector) {
+    Class cls = object_getClass(cell);
+    return cls != NSButtonCell.class &&
+        class_getMethodImplementation(cls, selector) != class_getMethodImplementation(NSButtonCell.class, selector);
+}
 @implementation NSButtonCell {
 @public uint32_t _bcFlags;
 @private
-    BOOL _pointerInside, _buttonBordered, _buttonTransparent;
+    BOOL _pointerInside, _buttonBordered, _buttonTransparent, _imageHugsTitle;
     NSCellStyleMask _otherShowsStateBy, _otherHighlightsBy;
     NSBezelStyle _buttonBezel;
     NSImageScaling _buttonImageScaling;
     NSAttributedString *_attributedTitle, *_attributedAlternateTitle;
 }
 @dynamic font;
+// A button exposes its on/off/mixed state as its numeric object value.
+- (NSInteger)state { return self.integerValue; }
+- (void)setState:(NSInteger)state { self.integerValue = state; }
 - (BOOL)mineGetThemeMetrics:(MineButtonMetrics *)metrics { return NO; }
 @synthesize title = _title, alternateTitle = _alternateTitle, keyEquivalent = _key,
             keyEquivalentModifierMask = _flags, allowsMixedState = _allowsMixed;
@@ -630,8 +840,19 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
 }
 - (NSColor *)mineButtonTextColor {
     if(!self.enabled)return NSColor.disabledControlTextColor;
+    if([self.controlView isKindOfClass:NSButton.class]) {
+        NSColor *tint = [(NSButton *)self.controlView contentTintColor];
+        if(tint) return tint;
+    }
     return [self.controlView.window mineDefaultButtonHasKeyAppearance:self] ?
         NSColor.selectedControlTextColor : NSColor.controlTextColor;
+}
+- (void)setBackgroundColor:(NSColor *)color {
+    if (_backgroundColor == color) return;
+    NSColor *value = [color copy];
+    [_backgroundColor release];
+    _backgroundColor = value;
+    self.controlView.needsDisplay = YES;
 }
 
 - (NSCellStyleMask)showsStateBy {
@@ -732,7 +953,7 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
         _key = [@"" copy];
         _type = NSButtonTypeMomentaryPushIn;
         _buttonBordered=YES;self.bezeled=YES;_buttonBezel=NSRoundedBezelStyle;
-        _imagePosition=NSImageLeft;_imageDimsWhenDisabled=YES;
+        _imagePosition=NSNoImage;_imageDimsWhenDisabled=YES;
         _buttonImageScaling=NSImageScaleNone;
         self.showsStateBy=NSNoCellMask;
         self.highlightsBy=NSPushInCellMask|NSChangeGrayCellMask;
@@ -744,6 +965,18 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     if ((self = [self init]))
         self.title = s;
     return self;
+}
+- (instancetype)initImageCell:(id)image {
+    if ((self = [super initImageCell:image])) {
+        self.title = @"";
+        _imagePosition = NSImageOnly;
+    }
+    return self;
+}
+- (void)setImage:(id)image {
+    [super setImage:image];
+    if (image && _imagePosition == NSNoImage)
+        _imagePosition = NSImageOnly;
 }
 - (void)setNextState {
     NSInteger next = self.state == 0 ? 1 : (self.state == 1 && _allowsMixed ? -1 : 0);
@@ -761,6 +994,7 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
         case NSButtonTypeToggle:self.highlightsBy=NSPushInCellMask|NSContentsCellMask;self.showsStateBy=NSContentsCellMask;break;
         case NSButtonTypeSwitch:case NSButtonTypeRadio:
             self.highlightsBy=NSContentsCellMask;self.showsStateBy=NSContentsCellMask;
+            _imagePosition=NSImageLeft;
             _buttonBordered=NO;self.bezeled=NO;break;
         default:self.highlightsBy=NSPushInCellMask|NSChangeGrayCellMask;self.showsStateBy=0;break;
     }
@@ -769,6 +1003,59 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
 - (void)setBordered:(BOOL)value { _buttonBordered=value;self.controlView.needsDisplay=YES; }
 - (void)setTransparent:(BOOL)value { _buttonTransparent=value;self.controlView.needsDisplay=YES; }
 - (void)setBezelStyle:(NSBezelStyle)value { _buttonBezel=value;self.controlView.needsDisplay=YES; }
+- (BOOL)imageHugsTitle { return _imageHugsTitle; }
+- (void)setImageHugsTitle:(BOOL)flag { _imageHugsTitle = !!flag; self.controlView.needsDisplay = YES; }
+- (NSRect)imageRectForBounds:(NSRect)bounds {
+    NSRect frame = [self drawingRectForBounds:bounds];
+    NSImage *img = [self.image isKindOfClass:NSImage.class] ? (NSImage *)self.image : nil;
+    if (!img || _imagePosition == NSNoImage) return NSZeroRect;
+    NSSize size = img.size;
+    if (size.width <= 0 || size.height <= 0) return NSZeroRect;
+    if (_imagePosition == NSImageOnly || _imagePosition == NSImageOverlaps || !_title.length)
+        return NSMakeRect(NSMidX(frame) - size.width / 2, NSMidY(frame) - size.height / 2, size.width, size.height);
+    NSCellImagePosition pos = _imagePosition;
+    if (pos == NSImageLeading) pos = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft ? NSImageRight : NSImageLeft;
+    if (pos == NSImageTrailing) pos = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft ? NSImageLeft : NSImageRight;
+    NSSize ts = [self mineSizeOfTitle:_title rich:_attributedTitle];
+    if (pos == NSImageLeft || pos == NSImageRight) {
+        CGFloat left = NSMidX(frame) - (ts.width + size.width + 4) / 2;
+        return NSMakeRect(pos == NSImageLeft ? left : left + ts.width + 4, NSMidY(frame) - size.height / 2, size.width, size.height);
+    }
+    return NSMakeRect(NSMidX(frame) - size.width / 2, NSMidY(frame) - size.height / 2, size.width, size.height);
+}
+- (NSRect)titleRectForBounds:(NSRect)bounds {
+    NSRect frame = [self drawingRectForBounds:bounds];
+    if (_imagePosition == NSImageOnly) return NSZeroRect;
+    if (_type == NSButtonTypeSwitch || _type == NSButtonTypeRadio) {
+        MineButtonMetrics m = buttonMetrics(self);
+        CGFloat side = fmin(frame.size.height, m.marker);
+        CGFloat gap = side + 6.0;
+        BOOL rtl = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft;
+        return NSMakeRect(rtl ? NSMinX(frame) : NSMinX(frame) + gap, NSMinY(frame), fmax(0, NSWidth(frame) - gap), NSHeight(frame));
+    }
+    NSImage *img = [self.image isKindOfClass:NSImage.class] ? (NSImage *)self.image : nil;
+    if (!img || _imagePosition == NSNoImage || _imagePosition == NSImageOverlaps) return frame;
+    NSSize size = img.size;
+    NSCellImagePosition pos = _imagePosition;
+    if (pos == NSImageLeading) pos = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft ? NSImageRight : NSImageLeft;
+    if (pos == NSImageTrailing) pos = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft ? NSImageLeft : NSImageRight;
+    if (pos == NSImageLeft)
+        return NSMakeRect(NSMinX(frame) + size.width + 4, NSMinY(frame), fmax(0, NSWidth(frame) - size.width - 4), NSHeight(frame));
+    if (pos == NSImageRight)
+        return NSMakeRect(NSMinX(frame), NSMinY(frame), fmax(0, NSWidth(frame) - size.width - 4), NSHeight(frame));
+    return frame;
+}
+- (void)drawImage:(NSImage *)image withFrame:(NSRect)frame inView:(NSView *)controlView {
+    (void)controlView;
+    if (![image isKindOfClass:NSImage.class] || NSIsEmptyRect(frame)) return;
+    [image drawInRect:frame fromRect:NSZeroRect operation:NSCompositeSourceOver
+             fraction:!self.enabled && _imageDimsWhenDisabled ? .45 : 1];
+}
+- (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)frame inView:(NSView *)controlView {
+    if (!title.length || NSIsEmptyRect(frame)) return NSZeroRect;
+    [self mineDrawText:title.string rich:title inFrame:frame leading:NO flipped:controlView.isFlipped];
+    return frame;
+}
 - (NSSize)cellSizeForBounds:(NSRect)bounds {
     NSSize s=[self mineAlignmentSize];MineButtonMetrics m=buttonMetrics(self);
     return NSMakeSize(s.width+m.insets.left+m.insets.right,s.height+m.insets.top+m.insets.bottom);
@@ -807,6 +1094,7 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     NSCellStyleMask effects=(self.highlighted ? self.highlightsBy : 0)|(self.state ? self.showsStateBy : 0);
     BOOL alternate=(effects&NSContentsCellMask)!=0;
     if(effects&NSPushInCellMask){frame.origin.x+=1;frame.origin.y+=view.isFlipped ? 1 : -1;}
+    NSRect bounds = frame;
     NSString *text=alternate && _alternateTitle.length ? _alternateTitle : _title;
     NSAttributedString *rich=[self mineRichTitleForAlternate:alternate];
     NSImage *image=alternate && self.alternateImage ? self.alternateImage : self.image;
@@ -843,11 +1131,17 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
                 frame.origin.y=(above!=view.isFlipped) ? groupY : groupY+size.height+4;frame.size.height=ts.height;
             }
         }
-        [image drawInRect:imageRect fromRect:NSZeroRect operation:NSCompositeSourceOver
-                 fraction:!self.enabled && _imageDimsWhenDisabled ? .45 : 1];
-        if(!text.length || position==NSImageOnly)return;
+        if (buttonCellOverrides(self, @selector(imageRectForBounds:)))
+            imageRect = [self imageRectForBounds:bounds];
+        [self drawImage:image withFrame:imageRect inView:view];
     }
-    [self mineDrawText:text rich:rich inFrame:frame leading:NO flipped:view.isFlipped];
+    if (!text.length || position == NSImageOnly) return;
+    if (buttonCellOverrides(self, @selector(titleRectForBounds:)))
+        frame = [self titleRectForBounds:bounds];
+    if (rich || buttonCellOverrides(self, @selector(drawTitle:withFrame:inView:)))
+        [self drawTitle:rich ?: [self mineTitle:text attributes:nil] withFrame:frame inView:view];
+    else
+        [self mineDrawText:text rich:nil inFrame:frame leading:NO flipped:view.isFlipped];
 }
 - (void)mineDrawIndicatorWithFrame:(NSRect)frame inView:(NSView *)view {
     MineButtonMetrics metrics=buttonMetrics(self);
@@ -886,10 +1180,9 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     BOOL alternate=((self.highlighted && (self.highlightsBy&NSContentsCellMask)) || (selected && (self.showsStateBy&NSContentsCellMask)));
     [self mineDrawText:text rich:[self mineRichTitleForAlternate:alternate] inFrame:label leading:!rtl flipped:view.isFlipped];
 }
-- (void)drawWithFrame:(NSRect)frame inView:(NSView *)view {
-    if(_buttonTransparent)return;
+- (void)drawBezelWithFrame:(NSRect)frame inView:(NSView *)view {
     frame=buttonBody(frame,buttonMetrics(self),view.isFlipped);
-    if(_type==NSButtonTypeSwitch || _type==NSButtonTypeRadio) { [self mineDrawIndicatorWithFrame:frame inView:view];return; }
+    if (_type == NSButtonTypeSwitch || _type == NSButtonTypeRadio) return;
     NSCellStyleMask effects=(self.highlighted ? self.highlightsBy : 0)|(self.state ? self.showsStateBy : 0);
     BOOL down=(effects&(NSChangeGrayCellMask|NSChangeBackgroundCellMask))!=0;
     if(_buttonBordered && (!_showsBorderOnlyWhileMouseInside || _pointerInside || self.highlighted)) {
@@ -922,7 +1215,23 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
             [face setFill];[shape fill];[[NSColor.controlTextColor colorWithAlphaComponent:self.enabled ? .35 : .18] setStroke];shape.lineWidth=1;[shape stroke];
         }
     }
-    [self drawInteriorWithFrame:frame inView:view];
+}
+- (void)drawWithFrame:(NSRect)frame inView:(NSView *)view {
+    if (self.transparent) return;
+    if (_backgroundColor && !self.bordered) {
+        [_backgroundColor setFill];
+        NSRectFillUsingOperation(frame, NSCompositeSourceOver);
+    }
+    [self drawBezelWithFrame:frame inView:view];
+    if (buttonCellOverrides(self, @selector(drawInteriorWithFrame:inView:))) {
+        [self drawInteriorWithFrame:frame inView:view];
+        return;
+    }
+    NSRect body = buttonBody(frame, buttonMetrics(self), view.isFlipped);
+    if (_type == NSButtonTypeSwitch || _type == NSButtonTypeRadio)
+        [self mineDrawIndicatorWithFrame:body inView:view];
+    else
+        [self drawInteriorWithFrame:body inView:view];
 }
 - (id)copyWithZone:(NSZone *)zone {
     NSButtonCell *copy = [super copyWithZone:zone];
@@ -934,6 +1243,7 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     copy.alternateImage = _alternateImage;
     copy.keyEquivalent = _key;
     copy.keyEquivalentModifierMask = _flags;
+    copy.backgroundColor = _backgroundColor;
     copy.buttonType = _type;
     copy.bordered=_buttonBordered;copy.bezeled=self.bezeled;copy.bezelStyle=_buttonBezel;copy.transparent=_buttonTransparent;
     copy.imagePosition=_imagePosition;copy.imageDimsWhenDisabled=_imageDimsWhenDisabled;
@@ -949,6 +1259,7 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     [_attributedTitle release];
     [_attributedAlternateTitle release];
     [_alternateImage release];
+    [_backgroundColor release];
     [_key release];
     [super dealloc];
 }
@@ -956,7 +1267,16 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
 @implementation NSButton {
     BOOL _tracking;
     BOOL _trackingActivated;
+    NSPoint _lastTrackingPoint;
+    NSColor *_contentTintColor;
+    NSColor *_bezelColor;
+    BOOL _imageHugsTitle;
+    BOOL _hasDestructiveAction;
+    BOOL _showsBorderOnlyWhileMouseInside;
+    BOOL _springLoaded;
+    NSInteger _maxAcceleratorLevel;
 }
+- (BOOL)isFlipped { return YES; }
 + (void)initialize {
     if (self == [NSButton class]) {
         [self setCellClass:[NSButtonCell class]];
@@ -970,6 +1290,16 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     button.action = a;
     [button sizeToFit];
     return button;
+}
++ (instancetype)buttonWithTitle:(NSString *)title image:(NSImage *)image target:(id)target action:(SEL)action {
+    NSButton *button = [self buttonWithTitle:title target:target action:action];
+    button.image = image;
+    button.imagePosition = title.length ? NSImageLeading : NSImageOnly;
+    [button sizeToFit];
+    return button;
+}
++ (instancetype)buttonWithImage:(NSImage *)image target:(id)target action:(SEL)action {
+    return [self buttonWithTitle:@"" image:image target:target action:action];
 }
 + (instancetype)checkboxWithTitle:(NSString *)title target:(id)t action:(SEL)a {
     NSButton *button = [self buttonWithTitle:title target:t action:a];
@@ -1039,6 +1369,37 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
 - (NSButtonType)buttonType { return self.mineButtonCell.buttonType; }
 - (BOOL)isBordered { return self.mineButtonCell.isBordered; }
 - (void)setBordered:(BOOL)value { self.mineButtonCell.bordered=value; }
+- (NSColor *)contentTintColor { return _contentTintColor; }
+- (void)setContentTintColor:(NSColor *)color {
+    if (_contentTintColor != color) {
+        [_contentTintColor release];
+        _contentTintColor = [color copy];
+        [self setNeedsDisplay:YES];
+    }
+}
+- (NSColor *)bezelColor { return _bezelColor; }
+- (void)setBezelColor:(NSColor *)color {
+    if (_bezelColor != color) {
+        [_bezelColor release];
+        _bezelColor = [color copy];
+        [self setNeedsDisplay:YES];
+    }
+}
+- (BOOL)imageHugsTitle { return _imageHugsTitle; }
+- (void)setImageHugsTitle:(BOOL)flag { _imageHugsTitle = flag; [self setNeedsDisplay:YES]; }
+- (BOOL)hasDestructiveAction { return _hasDestructiveAction; }
+- (void)setHasDestructiveAction:(BOOL)flag { _hasDestructiveAction = flag; }
+- (BOOL)showsBorderOnlyWhileMouseInside { return _showsBorderOnlyWhileMouseInside; }
+- (void)setShowsBorderOnlyWhileMouseInside:(BOOL)flag { _showsBorderOnlyWhileMouseInside = flag; [self setNeedsDisplay:YES]; }
+- (BOOL)isSpringLoaded { return _springLoaded; }
+- (void)setSpringLoaded:(BOOL)flag { _springLoaded = flag; }
+- (NSInteger)maxAcceleratorLevel { return _maxAcceleratorLevel; }
+- (void)setMaxAcceleratorLevel:(NSInteger)level { _maxAcceleratorLevel = level; }
+- (void)dealloc {
+    [_contentTintColor release];
+    [_bezelColor release];
+    [super dealloc];
+}
 - (BOOL)isTransparent { return self.mineButtonCell.isTransparent; }
 - (void)setTransparent:(BOOL)value { self.mineButtonCell.transparent=value; }
 - (NSBezelStyle)bezelStyle { return self.mineButtonCell.bezelStyle; }
@@ -1095,6 +1456,9 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
 - (void)mouseDown:(NSEvent *)event {
     if([self mineHandleIgnoredMultiClick:event])return;
     if (self.enabled) {
+        // Deliver cell tracking hooks through the window's mouse capture.
+        _lastTrackingPoint = [self convertPoint:event.locationInWindow fromView:nil];
+        if (![self.cell startTrackingAt:_lastTrackingPoint inView:self]) return;
         _tracking = YES;
         _trackingActivated=NO;
         [self highlight:YES];
@@ -1104,10 +1468,25 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
 }
 - (void)mouseDragged:(NSEvent *)e {
     if([self mineHandleIgnoredMultiClick:e])return;
-    if (_tracking) {
-        [self highlight:[self mouse:[self convertPoint:e.locationInWindow fromView:nil] inRect:self.bounds]];
+    if (!_tracking) return;
+    [self retain];
+    @try {
+        NSPoint point = [self convertPoint:e.locationInWindow fromView:nil];
+        BOOL continues = [self.cell continueTracking:_lastTrackingPoint at:point inView:self];
+        if (!_tracking) return;
+        if (!continues) {
+            _tracking = _trackingActivated = NO;
+            [self mineEndTrackingActions];
+            [self highlight:NO];
+            [self.cell stopTracking:_lastTrackingPoint at:point inView:self mouseIsUp:NO];
+            return;
+        }
+        _lastTrackingPoint = point;
+        [self highlight:[self mouse:point inRect:self.bounds]];
         if (self.cell.highlighted && [self.cell mineSendsActionOnType:NSEventTypeLeftMouseDragged])
             [self mineSendTrackingClick];
+    } @finally {
+        [self release];
     }
 }
 - (void)mouseUp:(NSEvent *)e {
@@ -1117,14 +1496,26 @@ static NSRect buttonBody(NSRect frame,MineButtonMetrics m,BOOL flipped) {
     _tracking = NO;
     [self mineEndTrackingActions];
     [self highlight:NO];
-    if ([self mouse:[self convertPoint:e.locationInWindow fromView:nil] inRect:self.bounds]) {
-        if ([self.cell mineSendsActionOnType:NSEventTypeLeftMouseUp]) [self mineSendTrackingClick];
-        else if (!_trackingActivated && self.enabled) [self mineApplyClickState];
+    NSPoint point = [self convertPoint:e.locationInWindow fromView:nil];
+    [self retain];
+    @try {
+        [self.cell stopTracking:_lastTrackingPoint at:point inView:self mouseIsUp:YES];
+        if ([self mouse:point inRect:self.bounds]) {
+            if ([self.cell mineSendsActionOnType:NSEventTypeLeftMouseUp]) [self mineSendTrackingClick];
+            else if (!_trackingActivated && self.enabled) [self mineApplyClickState];
+        }
+    } @finally {
+        _trackingActivated=NO;
+        [self release];
     }
-    _trackingActivated=NO;
 }
 - (void)viewWillMoveToWindow:(NSWindow *)window {
-    if (!window) { _tracking=NO;_trackingActivated=NO;[self highlight:NO]; }
+    if (!window && _tracking) {
+        _tracking = _trackingActivated = NO;
+        [self mineEndTrackingActions];
+        [self highlight:NO];
+        [self.cell stopTracking:_lastTrackingPoint at:_lastTrackingPoint inView:self mouseIsUp:NO];
+    }
     [super viewWillMoveToWindow:window];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)e {

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CFNumber.h>
 #import <Security/SecStaticCode.h>
 #import <Security/SecTask.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -7,6 +8,7 @@
 #import "SecRequirementPrivate.h"
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <mine/codesign_cms_abi.h>
 #include <mine/loaded_signature.h>
 #include <stdio.h>
@@ -66,6 +68,41 @@ OSStatus SecCodeCopySelf(SecCSFlags flags,SecCodeRef *out) {
     *out=(SecCodeRef)code;
     return signingStatus(__func__, flags, errSecSuccess);
 }
+
+OSStatus SecCodeCopyGuestWithAttributes(SecCodeRef host, CFDictionaryRef attributes,
+                                        SecCSFlags flags, SecCodeRef *out) {
+    if (!out) return errSecParam;
+    if (flags) return errSecCSInvalidFlags;
+    if (host)
+        return [(id)host isKindOfClass:MineRunningCode.class] ? errSecCSNotAHost : errSecCSInvalidObjectRef;
+    if (!attributes) return errSecCSNoSuchCode;
+    if (![(id)attributes isKindOfClass:NSDictionary.class]) return errSecCSInvalidAttributeValues;
+    NSDictionary *selectors = (NSDictionary *)attributes;
+    if (!selectors.count) return errSecCSNoSuchCode;
+    CFNumberRef pid = (CFNumberRef)selectors[(id)kSecGuestAttributePid];
+    NSData *audit = selectors[(id)kSecGuestAttributeAudit];
+    if (selectors.count != (NSUInteger)(!!pid + !!audit)) return errSecCSUnsupportedGuestAttributes;
+    if (pid) {
+        int32_t value;
+        if (CFGetTypeID(pid) != CFNumberGetTypeID() ||
+            !CFNumberGetValue(pid, kCFNumberSInt32Type, &value) || value <= 0)
+            return errSecCSInvalidAttributeValues;
+        if (value != getpid()) return errSecCSNoSuchCode;
+    }
+    if (audit) {
+        audit_token_t self = {0};
+        if (![audit isKindOfClass:NSData.class] || audit.length != sizeof(self))
+            return errSecCSInvalidAttributeValues;
+        mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+        if (task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&self, &count) != KERN_SUCCESS ||
+            count != TASK_AUDIT_TOKEN_COUNT || memcmp(audit.bytes, &self, sizeof(self)) != 0)
+            return errSecCSNoSuchCode;
+    }
+    SecCodeRef guest = NULL;
+    OSStatus status = SecCodeCopySelf(0, &guest);
+    if (status == errSecSuccess) *out = guest;
+    return status;
+}
 static CodeBytes architecture(CodeBytes file) {
     if (file.n < 8) return (CodeBytes){0};
     const uint32_t magic = codeBig32(file.p);
@@ -117,6 +154,107 @@ static NSString *codeTeam(CodeBytes directory) {
         ? nameAt(directory, codeBig32(directory.p + 48)) : nil;
 }
 
+static NSString *hexRequirementHash(const uint8_t *hash) {
+    NSMutableString *hex = [NSMutableString stringWithString:@"cdhash H\""];
+    for (unsigned i = 0; i < 20; ++i) [hex appendFormat:@"%02x", (unsigned)hash[i]];
+    [hex appendString:@"\""];
+    return hex;
+}
+
+static CodeBytes readRequirementData(CodeBytes *expression) {
+    if (expression->n < 4) return (CodeBytes){0};
+    const uint32_t size = codeBig32(expression->p);
+    const uint64_t fieldSize = 4 + ((uint64_t)size + 3) / 4 * 4;
+    if (fieldSize > expression->n) return (CodeBytes){0};
+    CodeBytes data = { expression->p + 4, size };
+    expression->p += fieldSize;
+    expression->n -= fieldSize;
+    return data;
+}
+
+// Expression-kind requirements use network-byte-order prefix opcodes. The
+// textual parser is also used when the caller supplies a requirement directly.
+static NSString *requirementExpression(CodeBytes *expression, unsigned depth, OSStatus *status) {
+    if (depth > 32 || expression->n < 4) {
+        *status = errSecCSReqInvalid;
+        return nil;
+    }
+    const uint32_t op = codeBig32(expression->p);
+    expression->p += 4;
+    expression->n -= 4;
+    switch (op) {
+    case 0: return @"false";
+    case 1: return @"true";
+    case 2: {
+        const CodeBytes data = readRequirementData(expression);
+        NSString *identifier = data.p ? [[[NSString alloc] initWithBytes:data.p length:data.n
+                                                               encoding:NSUTF8StringEncoding] autorelease] : nil;
+        if (!identifier.length || memchr(data.p, 0, data.n)) break;
+        identifier = [identifier stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+        identifier = [identifier stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+        return [NSString stringWithFormat:@"identifier \"%@\"", identifier];
+    }
+    case 3: return @"anchor apple";
+    case 6: case 7: {
+        NSString *left = requirementExpression(expression, depth + 1, status);
+        NSString *right = left ? requirementExpression(expression, depth + 1, status) : nil;
+        return right ? [NSString stringWithFormat:@"(%@ %@ %@)", left, op == 6 ? @"and" : @"or", right] : nil;
+    }
+    case 8: {
+        const CodeBytes hash = readRequirementData(expression);
+        if (hash.n == 20) return hexRequirementHash(hash.p);
+        break;
+    }
+    case 9: {
+        NSString *subexpression = requirementExpression(expression, depth + 1, status);
+        return subexpression ? [NSString stringWithFormat:@"!(%@)", subexpression] : nil;
+    }
+    case 15: return @"anchor apple generic";
+    default: *status = errSecCSReqUnsupported; return nil;
+    }
+    *status = errSecCSReqInvalid;
+    return nil;
+}
+
+static OSStatus designatedRequirement(const CodeSignature *signature, const uint8_t *hash,
+                                      SecRequirementRef *result) {
+    const CodeBytes directory = signature->directory;
+    const CodeBytes requirements = signature->requirements;
+    if (requirements.n) {
+        CodeBytes slot;
+        OSStatus status = codeGetSlot(directory, 2, &slot);
+        if (!status) status = codeCheckSlot(slot, requirements, directory.p[37], codeDigest);
+        if (status) return status;
+        if (requirements.n < 12) return errSecCSReqInvalid;
+        uint32_t count = codeBig32(requirements.p + 8);
+        if (count > (requirements.n - 12) / 8) return errSecCSReqInvalid;
+        CodeBytes designated = {0};
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t *entry = requirements.p + 12 + 8ull * i;
+            if (codeBig32(entry) != 3) continue;
+            const uint32_t offset = codeBig32(entry + 4);
+            const CodeBytes header = codeBytesPart(requirements, offset, 12);
+            if (designated.p || !header.p || offset < 12 + 8ull * count ||
+                codeBig32(header.p) != 0xfade0c00) return errSecCSReqInvalid;
+            if (codeBig32(header.p + 8) != 1) return errSecCSReqUnsupported;
+            designated = codeBytesPart(requirements, offset, codeBig32(header.p + 4));
+            if (designated.n < 16) return errSecCSReqInvalid;
+        }
+        if (designated.p) {
+            CodeBytes expression = { designated.p + 12, designated.n - 12 };
+            NSString *text = requirementExpression(&expression, 0, &status);
+            if (!text) return status;
+            if (expression.n) return errSecCSReqInvalid;
+            return SecRequirementCreateWithString((CFStringRef)text, 0, result);
+        }
+    }
+    const uint32_t adhoc = 2;
+    if (signature->cms.n || !(codeBig32(directory.p + 12) & adhoc)) return errSecCSReqUnsupported;
+    return SecRequirementCreateWithString((CFStringRef)hexRequirementHash(hash), 0, result);
+}
+
+static const CFStringRef MineDesignatedRequirement = CFSTR("designated-requirement");
+
 static OSStatus copySignatureInformation(const CodeSignature *signature, SecCSFlags flags,
                                              NSMutableDictionary *info) {
     const CodeBytes directory = signature->directory;
@@ -130,6 +268,13 @@ static OSStatus copySignatureInformation(const CodeSignature *signature, SecCSFl
     info[(id)kSecCodeInfoFlags] = @(codeBig32(directory.p + 12));
     info[(id)kSecCodeInfoDigestAlgorithm] = @(algorithm);
     info[(id)kSecCodeInfoUnique] = [NSData dataWithBytes:hash length:20];
+    if (flags & kSecCSRequirementInformation) {
+        SecRequirementRef requirement = NULL;
+        OSStatus status = designatedRequirement(signature, hash, &requirement);
+        if (status) return status;
+        info[(id)MineDesignatedRequirement] = (id)requirement;
+        CFRelease(requirement);
+    }
     if (!(flags & kSecCSSigningInformation)) return errSecSuccess;
 
     NSString *team = codeTeam(directory);
@@ -280,7 +425,7 @@ OSStatus SecCodeCopySigningInformation(SecStaticCodeRef reference, SecCSFlags fl
     *out = NULL;
     if (![(id)reference isKindOfClass:MineStaticCode.class])
         return signingStatus(__func__, flags, errSecCSInvalidObjectRef);
-    if (flags & ~kSecCSSigningInformation) return signingStatus(__func__, flags, errSecCSNotSupported);
+    if (flags & ~(kSecCSSigningInformation | kSecCSRequirementInformation)) return signingStatus(__func__, flags, errSecCSNotSupported);
     MineStaticCode *code = (id)reference;
     NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:code->url
                                                                    forKey:(id)kSecCodeInfoMainExecutable];
@@ -290,6 +435,19 @@ OSStatus SecCodeCopySigningInformation(SecStaticCodeRef reference, SecCSFlags fl
     if (!result) *out = (CFDictionaryRef)[info copy];
     return signingStatus(__func__, flags, result);
 }
+OSStatus SecCodeCopyDesignatedRequirement(SecCodeRef code, SecCSFlags flags, SecRequirementRef *result) {
+    if (!result) return errSecParam;
+    *result = NULL;
+    if (flags) return errSecCSInvalidFlags;
+    CFDictionaryRef info = NULL;
+    OSStatus status = SecCodeCopySigningInformation((SecStaticCodeRef)code, kSecCSRequirementInformation, &info);
+    if (status) return status;
+    SecRequirementRef requirement = CFDictionaryGetValue(info, MineDesignatedRequirement);
+    if (requirement) *result = (SecRequirementRef)CFRetain(requirement);
+    CFRelease(info);
+    return *result ? errSecSuccess : errSecCSUnsigned;
+}
+
 OSStatus SecStaticCodeCheckValidity(SecStaticCodeRef reference, SecCSFlags flags,
                                     SecRequirementRef requirement) {
     MineStaticCode *code = (id)reference;
@@ -312,6 +470,13 @@ OSStatus SecCodeCheckValidity(SecCodeRef code, SecCSFlags flags, SecRequirementR
     if (flags & ~kSecCSNoNetworkAccess) return signingStatus(__func__, flags, errSecCSNotSupported);
     const OSStatus status = readLoadedCode((MineRunningCode *)code, flags, nil, YES, YES, requirement);
     return signingStatus(__func__, flags, status);
+}
+
+OSStatus SecCodeCheckValidityWithErrors(SecCodeRef code, SecCSFlags flags,
+                                       SecRequirementRef requirement, CFErrorRef *error) {
+    OSStatus result = SecCodeCheckValidity(code, flags, requirement);
+    if (error) *error = result ? CFErrorCreate(NULL, (CFStringRef)NSOSStatusErrorDomain, result, NULL) : NULL;
+    return result;
 }
 
 @interface MineSecurityTask : NSObject {
@@ -337,6 +502,23 @@ SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator) {
     return (SecTaskRef)task;
 }
 
+uint32_t SecTaskGetCodeSignStatus(SecTaskRef reference) {
+    MineSecurityTask *task = (id)reference;
+    if (![task isKindOfClass:MineSecurityTask.class] || task->status) return 0;
+    NSNumber *flags = [(NSDictionary *)task->signingInfo objectForKey:(id)kSecCodeInfoFlags];
+    if (!flags) return 0;
+
+    const uint32_t valid = 0x00000001, signedCode = 0x20000000;
+    const uint32_t signatureKind = 0x00000002 | 0x00020000; // Ad hoc and linker signed.
+    uint32_t status = signedCode | (flags.unsignedIntValue & signatureKind);
+    SecCodeRef code = NULL;
+    if (!SecCodeCopySelf(0, &code)) {
+        if (!SecCodeCheckValidity(code, kSecCSNoNetworkAccess, NULL)) status |= valid;
+        CFRelease(code);
+    }
+    return status;
+}
+
 CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef reference, CFStringRef entitlement, CFErrorRef *error) {
     if (error) *error=NULL;
     MineSecurityTask *task=(id)reference;
@@ -357,6 +539,9 @@ const CFStringRef kSecCodeSignerIdentity = CFSTR("signer");
 const CFStringRef kSecCodeSignerFlags = CFSTR("flags");
 const CFStringRef kSecCodeInfoPList = CFSTR("info-plist");
 const CFStringRef kSecGuestAttributePid = CFSTR("pid");
+const CFStringRef kSecGuestAttributeAudit = CFSTR("audit");
+const CFStringRef kSecGuestAttributeDynamicCode = CFSTR("dynamicCode");
+const CFStringRef kSecGuestAttributeDynamicCodeInfoPlist = CFSTR("dynamicCodeInfoPlist");
 const CFStringRef kSecCFErrorResourceMissing = CFSTR("SecCSResourceMissing");
 const CFStringRef kSecCFErrorResourceAltered = CFSTR("SecCSResourceAltered");
 const CFStringRef kSecCodeInfoCertificates = CFSTR("certificates");

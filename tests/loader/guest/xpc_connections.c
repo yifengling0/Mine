@@ -101,6 +101,42 @@ static int server(const char *name) {
     return 0;
 }
 
+static void bundledServer(void) {
+    xpc_main(^(xpc_connection_t peer) {
+        CHECK(xpc_connection_get_pid(peer) > 0);
+        __block int sequence = 0;
+        xpc_connection_set_event_handler(peer, ^(xpc_object_t message) {
+            if (message == XPC_ERROR_CONNECTION_INVALID) return;
+            echo(peer, message, &sequence);
+        });
+        xpc_connection_resume(peer);
+    });
+}
+
+static int bundledClient(const char *name) {
+    dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+    xpc_connection_t peer = xpc_connection_create(name, NULL);
+    CHECK(peer);
+    xpc_connection_set_event_handler(peer, ^(xpc_object_t object) {
+        CHECK(object == XPC_ERROR_CONNECTION_INVALID);
+        dispatch_semaphore_signal(stopped);
+    });
+    xpc_connection_resume(peer);
+    xpc_object_t request = xpc_dictionary_create_empty();
+    xpc_dictionary_set_string(request, "command", "ping");
+    xpc_object_t answer = xpc_connection_send_message_with_reply_sync(peer, request);
+    CHECK(xpc_get_type(answer) == XPC_TYPE_DICTIONARY);
+    pid_t pid = xpc_connection_get_pid(peer);
+    CHECK(pid > 0 && pid != getpid() && xpc_dictionary_get_int64(answer, "server-pid") == pid);
+    xpc_release(answer);
+    xpc_release(request);
+    xpc_connection_cancel(peer);
+    await(stopped);
+    xpc_release(peer);
+    dispatch_release(stopped);
+    return 0;
+}
+
 static int rejected(const char *name, bool listener) {
     dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
     xpc_connection_t connection = xpc_connection_create_mach_service(name, NULL,
@@ -262,7 +298,9 @@ static int crashClient(const char *name, bool cancelLocally) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 1 || !strcmp(argv[1], "bundle-server")) bundledServer();
     CHECK(argc >= 3);
+    if (!strcmp(argv[1], "bundle-client")) return bundledClient(argv[2]);
     if (!strcmp(argv[1], "server")) return server(argv[2]);
     if (!strcmp(argv[1], "absent")) return rejected(argv[2], false);
     if (!strcmp(argv[1], "duplicate")) return rejected(argv[2], true);

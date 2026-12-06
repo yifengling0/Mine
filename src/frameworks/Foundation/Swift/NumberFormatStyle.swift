@@ -285,7 +285,7 @@ public enum CurrencyFormatStyleConfiguration {
     }
 }
 
-private extension RangeExpression where Bound == Int {
+extension RangeExpression where Bound == Int {
     /// Clamps this range expression to `limits`. A nil upper bound means the
     /// range is unbounded above (matching ICU's "use the default maximum").
     func mineBounds(_ limits: Range<Int>) -> (Int?, Int?) {

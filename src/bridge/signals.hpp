@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <array>
+#include <cstddef>
 #include <csignal>
 #include <cstdint>
 #include <string>
@@ -33,6 +35,21 @@ struct GuestAltStack {
     int32_t reserved;
 };
 static_assert(sizeof(GuestAltStack) == 24);
+struct Arm64SignalContext {
+    struct { uint64_t fault; uint32_t syndrome, exception; } es;
+    struct {
+        std::array<uint64_t, 29> x;
+        uint64_t fp, lr, sp, pc;
+        uint32_t cpsr, pad;
+    } ss;
+    struct alignas(16) {
+        std::array<std::array<uint64_t, 2>, 32> v;
+        uint32_t fpsr, fpcr;
+    } ns;
+};
+static_assert(sizeof(Arm64SignalContext) == 816);
+static_assert(offsetof(Arm64SignalContext, ss) == 16 && offsetof(Arm64SignalContext, ns) == 288);
+int initialize_guest_signals();
 int native_signal_number(int);
 // A different process may use ptrace, SUD or native Linux: wire canonical signals.
 int canonical_signal_number(int);

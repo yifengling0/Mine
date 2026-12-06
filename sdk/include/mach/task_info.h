@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT -- x86_64 Mach task information is four-byte packed. */
 #pragma once
 #include "kern_return.h"
+#include "message.h"
 #include "time_value.h"
 #include <stddef.h>
 typedef integer_t task_flavor_t, *task_info_t;
-enum { TASK_THREAD_TIMES_INFO=3, TASK_BASIC_INFO_64=5, MACH_TASK_BASIC_INFO=20, TASK_VM_INFO=23 };
+enum { TASK_THREAD_TIMES_INFO=3, TASK_BASIC_INFO_64=5, TASK_AUDIT_TOKEN=15, MACH_TASK_BASIC_INFO=20, TASK_VM_INFO=23 };
 #pragma pack(push,4)
 typedef struct task_basic_info_64 {
     integer_t suspend_count;
@@ -40,6 +41,7 @@ typedef struct task_vm_info {
 #define TASK_BASIC_INFO_64_COUNT (sizeof(task_basic_info_64_data_t)/sizeof(natural_t))
 #define MACH_TASK_BASIC_INFO_COUNT (sizeof(mach_task_basic_info_data_t)/sizeof(natural_t))
 #define TASK_THREAD_TIMES_INFO_COUNT (sizeof(task_thread_times_info_data_t)/sizeof(natural_t))
+#define TASK_AUDIT_TOKEN_COUNT (sizeof(audit_token_t)/sizeof(natural_t))
 #define TASK_VM_INFO_REV0_COUNT (offsetof(task_vm_info_data_t,phys_footprint)/sizeof(natural_t))
 #define TASK_VM_INFO_REV1_COUNT (offsetof(task_vm_info_data_t,min_address)/sizeof(natural_t))
 #define TASK_VM_INFO_REV2_COUNT (offsetof(task_vm_info_data_t,ledger_phys_footprint_peak)/sizeof(natural_t))

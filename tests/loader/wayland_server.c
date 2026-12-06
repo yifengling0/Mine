@@ -108,10 +108,14 @@ static void input(void) {
     wl_pointer_send_motion(peer.pointer, 101, wl_fixed_from_int(84), wl_fixed_from_int(40));
     wl_pointer_send_button(peer.pointer, ++serial, 102, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
     wl_pointer_send_motion(peer.pointer, 103, wl_fixed_from_int(50), wl_fixed_from_int(7));
-    peer.moveSerial=++serial;
-    wl_pointer_send_button(peer.pointer, serial, 104, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+    wl_pointer_send_button(peer.pointer, ++serial, 104, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
     wl_pointer_send_button(peer.pointer, ++serial, 105, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
-    wl_keyboard_send_key(peer.keyboard, ++serial, 103, KEY_A, WL_KEYBOARD_KEY_STATE_PRESSED);
+    peer.moveSerial=++serial;
+    wl_pointer_send_button(peer.pointer, serial, 106, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+    wl_pointer_send_motion(peer.pointer, 107, wl_fixed_from_int(54), wl_fixed_from_int(7));
+    wl_pointer_send_button(peer.pointer, ++serial, 108, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+    wl_pointer_send_motion(peer.pointer, 109, wl_fixed_from_int(50), wl_fixed_from_int(7));
+    wl_keyboard_send_key(peer.keyboard, ++serial, 110, KEY_A, WL_KEYBOARD_KEY_STATE_PRESSED);
 }
 static void alphaCommit(struct wl_resource *surface) {
     VERIFY(surface==peer.surface);

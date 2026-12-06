@@ -40,11 +40,14 @@ enum {
 extern "C" {
 #endif
 CFTypeID CGImageGetTypeID(void);
+CFStringRef CGImageGetUTType(CGImageRef);
 CGImageRef CGImageCreate(size_t width, size_t height, size_t bitsPerComponent,
     size_t bitsPerPixel, size_t bytesPerRow, CGColorSpaceRef space, CGBitmapInfo bitmapInfo,
     CGDataProviderRef provider, const CGFloat *decode, bool shouldInterpolate,
     CGColorRenderingIntent intent);
 CGImageRef CGImageCreateWithJPEGDataProvider(CGDataProviderRef, const CGFloat *decode,
+    bool shouldInterpolate, CGColorRenderingIntent);
+CGImageRef CGImageCreateWithPNGDataProvider(CGDataProviderRef, const CGFloat *decode,
     bool shouldInterpolate, CGColorRenderingIntent);
 CGImageRef CGImageMaskCreate(size_t width, size_t height, size_t bitsPerComponent,
     size_t bitsPerPixel, size_t bytesPerRow, CGDataProviderRef provider,

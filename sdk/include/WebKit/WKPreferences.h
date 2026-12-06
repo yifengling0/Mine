@@ -6,4 +6,5 @@
 @property(nonatomic) double minimumFontSize;
 @property(nonatomic) BOOL javaScriptCanOpenWindowsAutomatically;
 @property(nonatomic) BOOL javaScriptEnabled;
+@property(nonatomic, getter=isElementFullscreenEnabled) BOOL elementFullscreenEnabled;
 @end

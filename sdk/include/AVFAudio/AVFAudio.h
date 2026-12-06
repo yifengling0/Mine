@@ -58,4 +58,22 @@ FOUNDATION_EXPORT NSString *const AVLinearPCMBitDepthKey, *const AVLinearPCMIsBi
 @property(nonatomic,readonly) int16_t *const *int16ChannelData;
 @property(nonatomic,readonly) int32_t *const *int32ChannelData;
 @end
+
+@class NSError, NSURL;
+@interface AVAudioFile : NSObject
+- (instancetype)initForReading:(NSURL *)url error:(NSError **)error;
+- (instancetype)initForReading:(NSURL *)url commonFormat:(AVAudioCommonFormat)format
+                   interleaved:(BOOL)interleaved error:(NSError **)error;
+- (instancetype)initForWriting:(NSURL *)url settings:(NSDictionary<NSString *, id> *)settings error:(NSError **)error;
+- (instancetype)initForWriting:(NSURL *)url settings:(NSDictionary<NSString *, id> *)settings
+                  commonFormat:(AVAudioCommonFormat)format interleaved:(BOOL)interleaved error:(NSError **)error;
+@property(nonatomic, readonly) NSURL *url;
+@property(nonatomic, readonly) AVAudioFormat *fileFormat;
+@property(nonatomic, readonly) AVAudioFormat *processingFormat;
+@property(nonatomic, readonly) AVAudioFramePosition length;
+@property(nonatomic) AVAudioFramePosition framePosition;
+- (BOOL)readIntoBuffer:(AVAudioPCMBuffer *)buffer error:(NSError **)error;
+- (BOOL)readIntoBuffer:(AVAudioPCMBuffer *)buffer frameCount:(AVAudioFrameCount)frames error:(NSError **)error;
+- (BOOL)writeFromBuffer:(AVAudioPCMBuffer *)buffer error:(NSError **)error;
+@end
 #endif

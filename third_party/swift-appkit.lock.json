@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "scope": "Mine Swift AppKit overlay for application entry, storyboard scenes, collection index paths, layout priorities, drawing, keyboard events, resource literals and view invalidation.",
+  "licenses": [
+    {
+      "path": "LICENSE",
+      "sha256": "fee81b7222f70b1f8955a88fc07b9ca84853e782e305f9799b3e9aa29df49e18"
+    }
+  ],
+  "shared_inputs": [],
+  "overlays": {
+    "AppKit": {
+      "source": {
+        "path": "src/frameworks/AppKit/Swift/AppKit.swift",
+        "sha256": "60e13f4eeaecebfbdc8a591056c91fe0da7386cc03973eeaf8c1346e8dc419df"
+      },
+      "additional_sources": [
+        {
+          "path": "src/frameworks/AppKit/Swift/ViewInvalidation.swift",
+          "sha256": "3f31d0d6865f9324fe6bca0a22e650539d93ca893b6c1faed0652fe3d225d8e4"
+        }
+      ]
+    }
+  }
+}

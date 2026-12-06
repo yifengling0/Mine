@@ -73,6 +73,13 @@ CFStringRef CFLocaleCreateCanonicalLanguageIdentifierFromString(CFAllocatorRef a
 CFTypeID CFDateGetTypeID(void) { return (CFTypeID)NSDate.class; }
 CFTypeID CFLocaleGetTypeID(void) { return (CFTypeID)NSLocale.class; }
 CFTypeID CFTimeZoneGetTypeID(void) { return (CFTypeID)NSTimeZone.class; }
+CFTimeZoneRef CFTimeZoneCopyDefault(void) { return (CFTimeZoneRef)[[NSTimeZone defaultTimeZone] retain]; }
+CFTimeInterval CFTimeZoneGetSecondsFromGMT(CFTimeZoneRef tz, CFAbsoluteTime at) {
+    if (!tz) return 0;
+    @autoreleasepool {
+        return [(NSTimeZone *)tz secondsFromGMTForDate:[NSDate dateWithTimeIntervalSinceReferenceDate:at]];
+    }
+}
 CFTypeID CFCalendarGetTypeID(void) { return (CFTypeID)NSCalendar.class; }
 CFAbsoluteTime CFAbsoluteTimeGetCurrent(void) { return NSDate.timeIntervalSinceReferenceDate; }
 CFDateRef CFDateCreate(CFAllocatorRef allocator,CFAbsoluteTime at) {
@@ -202,6 +209,7 @@ CFStringRef CFLocaleCopyDisplayNameForPropertyValue(CFLocaleRef locale,CFStringR
     @autoreleasepool {return (CFStringRef)[[(NSLocale *)locale displayNameForKey:(id)key value:(id)value] copy];}
 }
 CFTimeZoneRef CFTimeZoneCopySystem(void) { @autoreleasepool {return (CFTimeZoneRef)[NSTimeZone.systemTimeZone copy];} }
+void CFTimeZoneResetSystem(void) { [NSTimeZone resetSystemTimeZone]; }
 CFStringRef CFTimeZoneGetName(CFTimeZoneRef zone) { return (CFStringRef)[(NSTimeZone *)zone name]; }
 CFTimeZoneRef CFTimeZoneCreateWithName(CFAllocatorRef allocator, CFStringRef name, Boolean tryAbbrev) {
     if (!mineCFSystemAllocator(allocator) || ![(id)name isKindOfClass:NSString.class]) return NULL;

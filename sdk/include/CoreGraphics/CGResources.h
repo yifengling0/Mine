@@ -11,6 +11,7 @@ CFArrayRef CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryR
 CGSize CGDisplayScreenSize(CGDirectDisplayID display);
 uint32_t CGDisplayModeGetIOFlags(CGDisplayModeRef);
 size_t CGDisplayModeGetWidth(CGDisplayModeRef);
+bool CGDisplayModeIsUsableForDesktopGUI(CGDisplayModeRef);
 size_t CGDisplayModeGetHeight(CGDisplayModeRef);
 size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef);
 size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef);

@@ -2,6 +2,8 @@
 #pragma once
 #import <AppKit/NSView.h>
 #import <AppKit/NSAppKitConstants.h>
+#import <AppKit/NSToolbarItem.h>
+#import <AppKit/NSTouchBar.h>
 @class NSSharingService, NSImage;
 @protocol NSSharingServiceDelegate <NSObject>
 @optional
@@ -31,4 +33,22 @@
 - (instancetype)initWithItems:(NSArray *)items;
 @property(weak) id<NSSharingServicePickerDelegate> delegate;
 - (void)showRelativeToRect:(NSRect)rect ofView:(NSView *)view preferredEdge:(NSRectEdge)edge;
+@end
+
+@class NSSharingServicePickerToolbarItem, NSSharingServicePickerTouchBarItem;
+@protocol NSSharingServicePickerToolbarItemDelegate <NSSharingServicePickerDelegate>
+- (NSArray *)itemsForSharingServicePickerToolbarItem:(NSSharingServicePickerToolbarItem *)item;
+@end
+@interface NSSharingServicePickerToolbarItem : NSToolbarItem
+@property(weak) id<NSSharingServicePickerToolbarItemDelegate> delegate;
+@end
+
+@protocol NSSharingServicePickerTouchBarItemDelegate <NSSharingServicePickerDelegate>
+- (NSArray *)itemsForSharingServicePickerTouchBarItem:(NSSharingServicePickerTouchBarItem *)item;
+@end
+@interface NSSharingServicePickerTouchBarItem : NSTouchBarItem
+@property(weak) id<NSSharingServicePickerTouchBarItemDelegate> delegate;
+@property(getter=isEnabled) BOOL enabled;
+@property(copy) NSString *buttonTitle;
+@property(retain) NSImage *buttonImage;
 @end

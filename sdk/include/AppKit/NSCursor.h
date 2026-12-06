@@ -10,6 +10,7 @@
 + (NSCursor *)arrowCursor;
 + (NSCursor *)pointingHandCursor;
 + (NSCursor *)IBeamCursor;
++ (NSCursor *)IBeamCursorForVerticalLayout;
 + (NSCursor *)crosshairCursor;
 + (NSCursor *)openHandCursor;
 + (NSCursor *)closedHandCursor;
@@ -18,7 +19,15 @@
 + (NSCursor *)operationNotAllowedCursor;
 + (NSCursor *)resizeLeftRightCursor;
 + (NSCursor *)resizeUpDownCursor;
++ (NSCursor *)resizeLeftCursor;
++ (NSCursor *)resizeRightCursor;
++ (NSCursor *)resizeUpCursor;
++ (NSCursor *)resizeDownCursor;
++ (NSCursor *)contextualMenuCursor;
 + (NSCursor *)currentCursor;
++ (void)pop;
+- (void)push;
+- (void)pop;
 + (void)setHiddenUntilMouseMoves:(BOOL)hidden;
 - (void)set;
 @end

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <CoreAudio/CoreAudio.h>
+#include <AudioToolbox/AudioHardwareService.h>
 #include <CoreFoundation/CFString.h>
 #include <math.h>
 #include <mine/sound_abi.h>
@@ -54,6 +55,12 @@ static OSStatus describe(AudioObjectID id,const AudioObjectPropertyAddress *a,UI
         default:return kAudioHardwareUnknownPropertyError;
         }
     }
+    if(a->mSelector==kAudioHardwareServiceDeviceProperty_VirtualMainVolume) {
+        if (a->mScope != kAudioObjectPropertyScopeOutput || a->mElement)
+            return kAudioHardwareUnknownPropertyError;
+        *size = sizeof(float);
+        return 0;
+    }
     if(a->mSelector==kAudioDevicePropertyVolumeScalar) {
         if(a->mScope!=kAudioObjectPropertyScopeOutput || a->mElement>info->channels)return kAudioHardwareUnknownPropertyError;
         *size=4;return 0;
@@ -84,7 +91,9 @@ OSStatus AudioObjectIsPropertySettable(AudioObjectID id,const AudioObjectPropert
     if(!out)return kAudioHardwareIllegalOperationError;
     UInt32 size;mine_sound_device_info info={0};
     OSStatus e=id==kAudioObjectSystemObject ? system_property_status(a) : describe(id,a,&size,&info);
-    if(!e)*out=a->mSelector==kAudioDevicePropertyVolumeScalar || a->mSelector==kAudioHardwarePropertyRunLoop;return e;
+    if(!e)*out=a->mSelector==kAudioDevicePropertyVolumeScalar ||
+        a->mSelector==kAudioHardwareServiceDeviceProperty_VirtualMainVolume ||
+        a->mSelector==kAudioHardwarePropertyRunLoop;return e;
 }
 OSStatus AudioObjectGetPropertyDataSize(AudioObjectID id,const AudioObjectPropertyAddress *a,
                                       UInt32 qs,const void *q,UInt32 *size) {
@@ -126,6 +135,7 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID id,const AudioObjectPropertyAd
     case kAudioDevicePropertySafetyOffset:value=0;break;
     case kAudioDevicePropertyDataSource:value=info.data_source;break;
     case kAudioDevicePropertyNominalSampleRate:memcpy(data,&rate,8);*size=8;return 0;
+    case kAudioHardwareServiceDeviceProperty_VirtualMainVolume:
     case kAudioDevicePropertyVolumeScalar: {
         float volume;e=host_status(mine_sound_volume(id,a->mElement,&volume,0));if(e)return e;
         memcpy(data,&volume,sizeof(volume));*size=4;return 0;
@@ -165,9 +175,29 @@ OSStatus AudioObjectSetPropertyData(AudioObjectID id,const AudioObjectPropertyAd
         const void *runloop;memcpy(&runloop,data,sizeof(runloop));
         return runloop?kAudioHardwareIllegalOperationError:0;
     }
-    if(a->mSelector!=kAudioDevicePropertyVolumeScalar)return kAudioHardwareIllegalOperationError;
+    if(a->mSelector!=kAudioDevicePropertyVolumeScalar &&
+       a->mSelector!=kAudioHardwareServiceDeviceProperty_VirtualMainVolume)return kAudioHardwareIllegalOperationError;
     if(size!=4)return kAudioHardwareBadPropertySizeError;
     float volume;memcpy(&volume,data,sizeof(volume));
     if(!isfinite(volume) || volume<0 || volume>1)return kAudioHardwareIllegalOperationError;
     return host_status(mine_sound_volume(id,a->mElement,&volume,1));
+}
+
+OSStatus AudioHardwareGetPropertyInfo(AudioHardwarePropertyID selector, UInt32 *size, Boolean *writable) {
+    AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (!size) return AudioObjectIsPropertySettable(kAudioObjectSystemObject, &address,
+                                                   writable ? writable : &(Boolean){0});
+    OSStatus status = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, size);
+    if (!status && writable) status = AudioObjectIsPropertySettable(kAudioObjectSystemObject, &address, writable);
+    return status;
+}
+
+OSStatus AudioHardwareGetProperty(AudioHardwarePropertyID selector, UInt32 *size, void *data) {
+    AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, size, data);
+}
+
+OSStatus AudioHardwareSetProperty(AudioHardwarePropertyID selector, UInt32 size, const void *data) {
+    AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, size, data);
 }

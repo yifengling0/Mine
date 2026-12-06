@@ -52,6 +52,20 @@ static NSString *resourceTypeProperty(NSURL *url, mode_t mode, bool description)
     if (!identifier && S_ISREG(mode)) identifier=@"public.data";
     return description && identifier ? (describe ? [(NSString *)describe((CFStringRef)identifier) autorelease] : nil) : identifier;
 }
+static id resourceContentType(NSURL *url, mode_t mode) {
+    NSString *identifier = resourceTypeProperty(url, mode, false);
+    if (!identifier) return nil;
+    Class type = NSClassFromString(@"UTType");
+    if (!type) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers",
+                   RTLD_LOCAL | RTLD_LAZY);
+        });
+        type = NSClassFromString(@"UTType");
+    }
+    return [(id)type typeWithIdentifier:identifier];
+}
 static NSString *volumeUUID(const char *source) {
     if (strncmp(source,"/dev/",5)) return nil;
     struct stat actual{};
@@ -121,6 +135,7 @@ static int additionalFileResource(NSURL *url,NSString *key,const struct stat &st
     else if ([key isEqual:NSURLIsSystemImmutableKey]) *out=@((BOOL)!!(st.st_flags&0x20000));
     else if ([key isEqual:NSURLTypeIdentifierKey] || [key isEqual:NSURLLocalizedTypeDescriptionKey])
         *out=resourceTypeProperty(url,st.st_mode,[key isEqual:NSURLLocalizedTypeDescriptionKey]);
+    else if ([key isEqual:NSURLContentTypeKey]) *out=resourceContentType(url,st.st_mode);
     else if ([key isEqual:NSURLFileIdentifierKey]) *out = @(st.st_ino);
     else if ([key isEqual:NSURLFileResourceIdentifierKey]) {
         const uint64_t idPair[]={(uint32_t)st.st_dev,st.st_ino};

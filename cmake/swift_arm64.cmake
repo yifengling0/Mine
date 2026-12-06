@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Architecture-local products share only the verified upstream/compiler inputs.
 if(MINE_BUILD_SWIFT_RUNTIME AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND TARGET mine_arm64_runtime)
-  option(MINE_BUILD_SWIFT_ARM64_SDK "Build real ARM Swift CoreFoundation, errno, Darwin and selected Dispatch/Combine providers" ON)
-  set(MINE_SWIFT_ARM64_HOSTING_DEFAULT OFF)
-  if(MINE_BUILD_SWIFTUI AND MINE_BUILD_SWIFT_COMBINE)
-    set(MINE_SWIFT_ARM64_HOSTING_DEFAULT ON)
-  endif()
-  option(MINE_BUILD_SWIFT_ARM64_SWIFTUI "Build the tested source ARM SwiftUI AppKit hosting profile" ${MINE_SWIFT_ARM64_HOSTING_DEFAULT})
   if(MINE_BUILD_SWIFT_ARM64_SWIFTUI AND
       (NOT MINE_BUILD_SWIFTUI OR NOT MINE_BUILD_SWIFT_FOUNDATION OR NOT MINE_BUILD_SWIFT_ARM64_FOUNDATION OR
        NOT MINE_BUILD_SWIFT_ARM64_SDK OR NOT MINE_BUILD_SWIFT_COMBINE OR NOT MINE_BUILD_SWIFT_DISPATCH))
@@ -27,7 +21,7 @@ if(MINE_BUILD_SWIFT_RUNTIME AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND TARGET mine_a
     add_custom_command(OUTPUT "${MINE_SWIFT_ARM64_FOUNDATION_BOOTSTRAP}"
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_swift_foundation.py" bootstrap
         --build "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}" ${MINE_SWIFT_ARM64_ARGS} --arch arm64
-      DEPENDS "${MINE_ARM64_BUILD_MANIFEST}" ${MINE_ARM64_SWIFT_BOOTSTRAP}
+      DEPENDS mine_arm64_runtime "${MINE_ARM64_BUILD_MANIFEST}" ${MINE_ARM64_SWIFT_BOOTSTRAP}
         tools/build_swift_foundation.py tools/build_swift_runtime.py VERBATIM)
     set(MINE_SWIFT_ARM64_LINK_ARGS --link-runtime "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}/bootstrap-runtime")
     set(MINE_SWIFT_ARM64_LINK_DEPENDS "${MINE_SWIFT_ARM64_FOUNDATION_BOOTSTRAP}")
@@ -107,7 +101,8 @@ if(MINE_BUILD_SWIFT_RUNTIME AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND TARGET mine_a
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_swift_foundation.py" coregraphics
         --build "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}" ${MINE_SWIFT_ARM64_ARGS} --arch arm64
       DEPENDS "${MINE_SWIFT_ARM64_BUILD}/build-record.json" "${MINE_SWIFT_ARM64_CORE}"
-        "${MINE_SWIFT_ARM64_FOUNDATION_BOOTSTRAP}" tools/build_swift_foundation.py
+        "${MINE_SWIFT_ARM64_FOUNDATION_BOOTSTRAP}" "${MINE_ARM64_BUILD_MANIFEST}"
+        ${MINE_ARM64_SWIFT_BOOTSTRAP} tools/build_swift_foundation.py
         tools/build_swift_runtime.py third_party/swift-coregraphics.lock.json
         ${MINE_SWIFT_ARM64_COREGRAPHICS_SOURCES} sdk/include/module.modulemap VERBATIM)
     add_custom_target(mine_swift_arm64_coregraphics ALL DEPENDS
@@ -121,12 +116,17 @@ if(MINE_BUILD_SWIFT_RUNTIME AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND TARGET mine_a
     set(MINE_SWIFT_ARM64_FOUNDATION_COMBINE_ARGS)
     set(MINE_SWIFT_ARM64_FOUNDATION_COMBINE_DEPENDS)
     set(MINE_SWIFT_ARM64_FOUNDATION_COMBINE_TARGET)
-    if(MINE_BUILD_SWIFT_ARM64_SDK)
-      include(cmake/swift_arm64_sdk.cmake)
-    endif()
+    include(cmake/swift_arm64_sdk.cmake)
     set(MINE_SWIFT_ARM64_FOUNDATION "${MINE_ARM64_RUNTIME}/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation")
     set(MINE_SWIFT_ARM64_FOUNDATION_MODULE "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/Foundation.swiftmodule")
     set(MINE_SWIFT_ARM64_FOUNDATION_ALIAS "${MINE_ARM64_RUNTIME}/usr/lib/swift/libswiftFoundation.dylib")
+    set(arm_foundation_concurrency_args)
+    set(arm_foundation_concurrency_depends)
+    if(TARGET mine_swift_arm64_concurrency)
+      set(arm_foundation_concurrency_args --with-concurrency)
+      set(arm_foundation_concurrency_depends "${MINE_SWIFT_ARM64_CONCURRENCY}"
+        "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/_Concurrency.swiftmodule")
+    endif()
     # Foundation imports Combine only after the actual source provider exists.
     add_custom_command(OUTPUT "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}/final-record.json"
         "${MINE_SWIFT_ARM64_FOUNDATION}" "${MINE_SWIFT_ARM64_FOUNDATION_MODULE}"
@@ -134,28 +134,32 @@ if(MINE_BUILD_SWIFT_RUNTIME AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND TARGET mine_a
         "${MINE_SWIFT_ARM64_FOUNDATION_ALIAS}"
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/build_swift_foundation.py" final
         --build "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}" ${MINE_SWIFT_ARM64_ARGS} --arch arm64
-        ${MINE_SWIFT_ARM64_FOUNDATION_COMBINE_ARGS}
+        ${MINE_SWIFT_ARM64_FOUNDATION_COMBINE_ARGS} ${arm_foundation_concurrency_args}
       DEPENDS "${MINE_SWIFT_ARM64_BUILD}/build-record.json" "${MINE_SWIFT_ARM64_CORE}"
         "${MINE_SWIFT_ARM64_FOUNDATION_BOOTSTRAP}" tools/build_swift_foundation.py
         tools/build_swift_runtime.py "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}/coregraphics-record.json"
         "${MINE_SWIFT_ARM64_COREGRAPHICS}" "${MINE_SWIFT_ARM64_COREGRAPHICS_MODULE}"
         "${MINE_SWIFT_ARM64_OBJC_BUILD}/ObjectiveC-record.json" "${MINE_SWIFT_ARM64_OBJC}"
         "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/ObjectiveC.swiftmodule"
-        ${MINE_SWIFT_ARM64_FOUNDATION_COMBINE_DEPENDS}
+        "${MINE_SWIFT_ARM64_DARWIN_IMAGE}" "${MINE_SWIFT_ARM64_DARWIN_MODULE}"
+        "${MINE_ARM64_RUNTIME}/usr/lib/swift/libswift_StringProcessing.dylib"
+        "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/_StringProcessing.swiftmodule"
+        "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/_RegexParser.swiftmodule"
+        ${MINE_SWIFT_ARM64_FOUNDATION_COMBINE_DEPENDS} ${arm_foundation_concurrency_depends}
         third_party/swift-foundation.lock.json ${MINE_SWIFT_ARM64_FOUNDATION_SOURCES}
-        third_party/patches/swift-foundation-attributed-string.patch third_party/licenses/Swift-Collections.txt
-        tools/fetch_sources.py sdk/include/module.modulemap sdk/include/Foundation/NSAttributedString.h VERBATIM)
+        third_party/patches/swift-foundation-attributed-string.patch third_party/patches/swift-foundation-sort-order.patch
+        third_party/licenses/Swift-Collections.txt
+        tools/fetch_sources.py sdk/include/module.modulemap sdk/include/Foundation/NSAttributedString.h
+        sdk/include/Foundation/NSNotification.h sdk/include/Foundation/NSLocale.h VERBATIM)
     add_custom_target(mine_swift_arm64_foundation ALL DEPENDS
       "${MINE_SWIFT_ARM64_FOUNDATION_BUILD}/final-record.json"
       "${MINE_SWIFT_ARM64_FOUNDATION}" "${MINE_SWIFT_ARM64_FOUNDATION_MODULE}"
       "${MINE_SWIFT_ARM64_BUILD}/resource/macosx/_FoundationCollections.swiftmodule"
       "${MINE_SWIFT_ARM64_FOUNDATION_ALIAS}")
     add_dependencies(mine_swift_arm64_foundation mine_swift_arm64_coregraphics mine_swift_arm64_objectivec
-      ${MINE_SWIFT_ARM64_FOUNDATION_COMBINE_TARGET})
+      mine_swift_arm64_darwin ${MINE_SWIFT_ARM64_FOUNDATION_COMBINE_TARGET})
     include(cmake/swift_arm64_frameworks.cmake)
-    if(MINE_BUILD_SWIFT_ARM64_SWIFTUI)
-      include(cmake/swift_arm64_hosting.cmake)
-    endif()
+    include(cmake/swift_arm64_developer_tools_support.cmake)
     install(FILES "${MINE_SWIFT_ARM64_FOUNDATION_BOOTSTRAP}"
       DESTINATION share/mine/upstream/swift/arm64/foundation COMPONENT SwiftRuntime)
     foreach(phase IN ITEMS coregraphics final)
@@ -164,12 +168,18 @@ if(MINE_BUILD_SWIFT_RUNTIME AND MINE_BUILD_SWIFT_ARM64_RUNTIME AND TARGET mine_a
         DESTINATION share/mine/upstream/swift/arm64/foundation COMPONENT SwiftRuntime)
     endforeach()
     install(FILES third_party/swift-foundation.lock.json third_party/swift-coregraphics.lock.json
-      third_party/patches/swift-foundation-attributed-string.patch
+      third_party/patches/swift-foundation-attributed-string.patch third_party/patches/swift-foundation-sort-order.patch
       DESTINATION share/mine/upstream/swift/arm64/foundation COMPONENT SwiftRuntime)
     install(FILES "${CMAKE_BINARY_DIR}/arm64-objects/libArmHost.tbd"
       DESTINATION share/mine/sdk/lib/arm64 COMPONENT SwiftRuntime)
   endif()
   include(cmake/swift_arm64_overlays.cmake)
+  if(TARGET mine_swift_arm64_foundation)
+    add_dependencies(mine_swift_arm64_foundation mine_swift_arm64_stringprocessing)
+  endif()
+  if(MINE_BUILD_SWIFT_ARM64_SWIFTUI)
+    include(cmake/swift_arm64_hosting.cmake)
+  endif()
   install(DIRECTORY "${MINE_SWIFT_ARM64_BUILD}/resource/"
     DESTINATION share/mine/swift/arm64 COMPONENT SwiftRuntime)
   install(FILES "${MINE_SWIFT_ARM64_BUILD}/build-record.json" "${MINE_SWIFT_ARM64_BUILD}/commands.json"

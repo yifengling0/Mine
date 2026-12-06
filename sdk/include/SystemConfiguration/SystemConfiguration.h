@@ -5,6 +5,7 @@
 #include <CoreFoundation/CFDictionary.h>
 #include <CoreFoundation/CFRunLoop.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 #ifdef __OBJC__
 #import <dispatch/dispatch.h>
 #else
@@ -26,23 +27,33 @@ extern "C" {
 extern CFStringRef const kSCPropNetProxiesExceptionsList;
 extern CFStringRef const kSCPropNetProxiesExcludeSimpleHostnames;
 extern CFStringRef const kSCPropNetProxiesFTPEnable;
+extern CFStringRef const kSCPropNetProxiesFTPPassive;
 extern CFStringRef const kSCPropNetProxiesFTPPort;
 extern CFStringRef const kSCPropNetProxiesFTPProxy;
+extern CFStringRef const kSCPropNetProxiesFTPUser;
+extern CFStringRef const kSCPropNetProxiesGopherEnable, kSCPropNetProxiesGopherPort;
+extern CFStringRef const kSCPropNetProxiesGopherProxy, kSCPropNetProxiesGopherUser;
 extern CFStringRef const kSCPropNetProxiesHTTPEnable;
 extern CFStringRef const kSCPropNetProxiesHTTPPort;
 extern CFStringRef const kSCPropNetProxiesHTTPProxy;
+extern CFStringRef const kSCPropNetProxiesHTTPUser;
 extern CFStringRef const kSCPropNetProxiesHTTPSEnable;
 extern CFStringRef const kSCPropNetProxiesHTTPSPort;
 extern CFStringRef const kSCPropNetProxiesHTTPSProxy;
+extern CFStringRef const kSCPropNetProxiesHTTPSUser;
+extern CFStringRef const kSCPropNetProxiesRTSPEnable, kSCPropNetProxiesRTSPPort;
+extern CFStringRef const kSCPropNetProxiesRTSPProxy, kSCPropNetProxiesRTSPUser;
 extern CFStringRef const kSCPropNetProxiesProxyAutoConfigEnable;
+extern CFStringRef const kSCPropNetProxiesProxyAutoConfigJavaScript;
 extern CFStringRef const kSCPropNetProxiesProxyAutoConfigURLString;
 extern CFStringRef const kSCPropNetProxiesProxyAutoDiscoveryEnable;
 extern CFStringRef const kSCDynamicStoreDomainState;
-extern CFStringRef const kSCEntNetIPv4, kSCEntNetIPv6, kSCEntNetInterface;
+extern CFStringRef const kSCEntNetAirPort, kSCEntNetIPv4, kSCEntNetIPv6, kSCEntNetInterface;
 extern CFStringRef const kSCEntNetDNS, kSCPropNetDNSServerAddresses, kSCPropNetDNSSearchDomains, kSCPropNetDNSDomainName;
 extern CFStringRef const kSCPropNetProxiesSOCKSEnable;
 extern CFStringRef const kSCPropNetProxiesSOCKSPort;
 extern CFStringRef const kSCPropNetProxiesSOCKSProxy;
+extern CFStringRef const kSCPropNetProxiesSOCKSUser;
 CFDictionaryRef SCDynamicStoreCopyProxies(SCDynamicStoreRef);
 SCDynamicStoreRef SCDynamicStoreCreate(CFAllocatorRef,CFStringRef,SCDynamicStoreCallBack,SCDynamicStoreContext *);
 CFTypeRef SCDynamicStoreCopyValue(SCDynamicStoreRef,CFStringRef);
@@ -51,6 +62,7 @@ CFStringRef SCDynamicStoreKeyCreateProxies(CFAllocatorRef);
 Boolean SCDynamicStoreSetNotificationKeys(SCDynamicStoreRef,CFArrayRef,CFArrayRef);
 CFRunLoopSourceRef SCDynamicStoreCreateRunLoopSource(CFAllocatorRef,SCDynamicStoreRef,CFIndex);
 CFStringRef SCDynamicStoreCopyComputerName(SCDynamicStoreRef,CFStringEncoding *);
+CFStringRef SCDynamicStoreCopyConsoleUser(SCDynamicStoreRef, uid_t *, gid_t *);
 int SCError(void);
 const char *SCErrorString(int);
 

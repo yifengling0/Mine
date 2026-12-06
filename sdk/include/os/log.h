@@ -31,7 +31,9 @@ extern const struct os_log_s _os_log_default, _os_log_disabled;
 #define OS_LOG_DEFAULT MINE_OS_LOG_GLOBAL(_os_log_default)
 #define OS_LOG_DISABLED MINE_OS_LOG_GLOBAL(_os_log_disabled)
 os_log_t os_log_create(const char *subsystem, const char *category) MINE_OS_LOG_RETAINED;
+os_log_t _os_log_create(void *dso, const char *subsystem, const char *category) MINE_OS_LOG_RETAINED;
 bool os_log_type_enabled(os_log_t log, os_log_type_t type);
+void _os_log_internal(void *dso, os_log_t log, os_log_type_t type, const char *format, ...);
 void _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size);
 void _os_log_debug_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size);
 void _os_log_error_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size);

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#define MINE_ARM64_HOST_THREAD_SLOTS 1
 #include <System/pthread_machdep.h>
 #include <mach/mig.h>
 #include <errno.h>
@@ -21,6 +22,8 @@ extern int mine_host_arm64_thread_create_scheduled(pthread_t *, void *(*)(void *
                                                   int, const struct mine_thread_schedule *);
 extern int mine_host_arm64_thread_create_qos(pthread_t *, void *(*)(void *), void *, size_t, size_t,
                                             int, qos_class_t, int);
+extern int mine_host_arm64_thread_create_on_stack(pthread_t *, void *(*)(void *), void *,
+                                                 const struct mine_thread_stack *);
 extern int mine_host_arm64_thread_join(pthread_t, void **);
 extern int mine_host_arm64_thread_detach(pthread_t);
 extern _Noreturn void mine_host_arm64_thread_exit(void *);
@@ -29,6 +32,7 @@ extern pthread_t mine_host_arm64_main_thread(void);
 extern int mine_host_arm64_is_threaded(void);
 extern uintptr_t mine_host_arm64_thread_stack(pthread_t, int);
 extern mach_port_t mine_host_arm64_thread_port(pthread_t);
+extern pthread_t mine_host_arm64_thread_from_port(mach_port_t);
 extern void mine_host_arm64_clear_thread_key(unsigned);
 extern int mine_host_arm64_lock_wait(uint32_t *, uint32_t);
 extern int mine_host_arm64_lock_wake_all(uint32_t *);
@@ -47,6 +51,9 @@ mach_port_t pthread_mach_thread_np(pthread_t thread) {
         ? (mach_port_t)(uintptr_t)_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_MACH_THREAD_SELF)
         : mine_host_arm64_thread_port(thread);
 }
+pthread_t pthread_from_mach_thread_np(mach_port_t port) {
+    return mine_host_arm64_thread_from_port(port);
+}
 int pthread_threadid_np(pthread_t thread, unsigned long long *id) {
     return mine_host_arm64_thread_id(thread, id);
 }
@@ -60,6 +67,12 @@ void *pthread_get_stackaddr_np(pthread_t thread) { return (void *)mine_host_arm6
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*function)(void *), void *arg) {
     struct thread_options options = default_thread_options;
     if (attr && thread_options(attr, &options)) return EINVAL;
+    if (options.stack_base) {
+        const struct mine_thread_stack stack = {options.stack_base, options.stack_size,
+            options.detached, options.explicit_schedule, options.schedule, options.qos,
+            options.relative_priority};
+        return mine_host_arm64_thread_create_on_stack(thread, function, arg, &stack);
+    }
     if (options.explicit_schedule)
         return mine_host_arm64_thread_create_scheduled(thread, function, arg, options.stack_size,
             options.guard_size, options.detached == PTHREAD_CREATE_DETACHED, &options.schedule);

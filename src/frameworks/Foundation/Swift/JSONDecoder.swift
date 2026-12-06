@@ -158,6 +158,14 @@ open class JSONDecoder {
     /// The strategy to use for decoding keys. Defaults to `.useDefaultKeys`.
     open var keyDecodingStrategy: KeyDecodingStrategy = .useDefaultKeys
 
+    @available(macOS 12.0, iOS 15.0, tvOS 15.0, watchOS 8.0, *)
+    open var allowsJSON5: Bool {
+        get { permitsJSON5 }
+        set { permitsJSON5 = newValue }
+    }
+
+    private var permitsJSON5 = false
+
     /// Contextual user-provided information for use during decoding.
     open var userInfo: [CodingUserInfoKey: Any] = [:]
 
@@ -168,6 +176,8 @@ open class JSONDecoder {
         let nonConformingFloatDecodingStrategy: NonConformingFloatDecodingStrategy
         let keyDecodingStrategy: KeyDecodingStrategy
         let userInfo: [CodingUserInfoKey: Any]
+        let permitsJSON5: Bool
+        var usesPropertyListTypes = false
     }
 
     /// The options set on the top-level decoder.
@@ -176,7 +186,8 @@ open class JSONDecoder {
                         dataDecodingStrategy: dataDecodingStrategy,
                         nonConformingFloatDecodingStrategy: nonConformingFloatDecodingStrategy,
                         keyDecodingStrategy: keyDecodingStrategy,
-                        userInfo: userInfo)
+                        userInfo: userInfo,
+                        permitsJSON5: permitsJSON5)
     }
 
     // MARK: - Constructing a JSON Decoder
@@ -195,7 +206,7 @@ open class JSONDecoder {
     /// - throws: An error if any value throws an error during decoding.
     open func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {
-            var parser = JSONParser(bytes: try jsonUTF8Bytes(data))
+            var parser = JSONParser(bytes: try jsonUTF8Bytes(data), allowsJSON5: permitsJSON5)
             let json = try parser.parse()
             return try JSONDecoderImpl(userInfo: self.userInfo, from: json, codingPath: [], options: self.options).unwrap(as: T.self)
         } catch let error as JSONError {
@@ -203,6 +214,13 @@ open class JSONDecoder {
         } catch {
             throw error
         }
+    }
+
+    func decodePropertyListValue<T: Decodable>(_ type: T.Type, from value: JSONValue) throws -> T {
+        var options = self.options
+        options.usesPropertyListTypes = true
+        return try JSONDecoderImpl(userInfo: userInfo, from: value, codingPath: [], options: options)
+            .unwrap(as: type)
     }
 }
 
@@ -286,10 +304,10 @@ extension JSONDecoderImpl: Decoder {
         if type == Data.self {
             return try self.unwrapData() as! T
         }
-        if type == URL.self {
+        if type == URL.self && !options.usesPropertyListTypes {
             return try self.unwrapURL() as! T
         }
-        if type == Decimal.self {
+        if type == Decimal.self && !options.usesPropertyListTypes {
             return try self.unwrapDecimal() as! T
         }
         if T.self is _JSONStringDictionaryDecodableMarker.Type {
@@ -300,6 +318,13 @@ extension JSONDecoderImpl: Decoder {
     }
 
     private func unwrapDate() throws -> Date {
+        if options.usesPropertyListTypes {
+            guard case .date(let date) = json else {
+                throw DecodingError.typeMismatch(Date.self, .init(codingPath: codingPath,
+                    debugDescription: "Expected a property list date, found \(json.debugDataTypeDescription)."))
+            }
+            return date
+        }
         switch self.options.dateDecodingStrategy {
         case .deferredToDate:
             return try Date(from: self)
@@ -341,6 +366,13 @@ extension JSONDecoderImpl: Decoder {
     }
 
     private func unwrapData() throws -> Data {
+        if options.usesPropertyListTypes {
+            guard case .data(let data) = json else {
+                throw DecodingError.typeMismatch(Data.self, .init(codingPath: codingPath,
+                    debugDescription: "Expected property list data, found \(json.debugDataTypeDescription)."))
+            }
+            return data
+        }
         switch self.options.dataDecodingStrategy {
         case .deferredToData:
             return try Data(from: self)
@@ -416,7 +448,9 @@ extension JSONDecoderImpl: Decoder {
         as type: T.Type) throws -> T
     {
         if case .number(let number) = value {
-            guard let floatingPoint = T(number), floatingPoint.isFinite else {
+            let permitsSpecial = options.usesPropertyListTypes ||
+                (options.permitsJSON5 && ["Infinity", "-Infinity", "NaN"].contains(number))
+            guard let floatingPoint = T(number), floatingPoint.isFinite || permitsSpecial else {
                 var path = self.codingPath
                 if let additionalKey = additionalKey {
                     path.append(additionalKey)

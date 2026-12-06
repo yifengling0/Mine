@@ -53,6 +53,11 @@ kern_return_t mach_port_peek(task_t, mach_port_t, mach_msg_trailer_type_t, mach_
                             mach_msg_type_number_t *);
 kern_return_t mach_port_get_context(task_t, mach_port_t, mach_port_context_t *);
 kern_return_t mach_port_set_context(task_t, mach_port_t, mach_port_context_t);
+kern_return_t mach_port_get_attributes(task_t, mach_port_name_t, mach_port_flavor_t,
+                                       mach_port_info_t, mach_msg_type_number_t *);
+kern_return_t mach_port_set_attributes(task_t, mach_port_name_t, mach_port_flavor_t,
+                                       mach_port_info_t, mach_msg_type_number_t);
+kern_return_t mach_port_get_set_status(task_t, mach_port_name_t, mach_port_name_array_t *, mach_msg_type_number_t *);
 kern_return_t mach_port_insert_right(task_t, mach_port_t, mach_port_t, unsigned);
 kern_return_t mach_port_extract_right(task_t, mach_port_t, mach_msg_type_name_t, mach_port_t *, mach_msg_type_name_t *);
 kern_return_t mach_port_destroy(task_t, mach_port_t);
@@ -60,6 +65,10 @@ kern_return_t mach_port_mod_refs(task_t, mach_port_t, mach_port_right_t, mach_po
 kern_return_t mach_port_deallocate(task_t, mach_port_t);
 kern_return_t mach_port_get_refs(task_t, mach_port_t, mach_port_right_t, mach_port_urefs_t *);
 kern_return_t mach_port_type(task_t, mach_port_t, mach_port_type_t *);
+kern_return_t mach_port_kobject(task_t, mach_port_name_t, ipc_info_object_type_t *, mach_vm_address_t *);
+kern_return_t mach_port_kernel_object(task_t, mach_port_name_t, unsigned *, unsigned *);
+kern_return_t mach_port_names(task_t, mach_port_t **, mach_msg_type_number_t *,
+                              mach_port_type_t **, mach_msg_type_number_t *);
 kern_return_t mach_port_request_notification(task_t, mach_port_name_t, mach_msg_id_t,
                                               mach_port_mscount_t, mach_port_t,
                                               mach_msg_type_name_t, mach_port_t *);
@@ -75,6 +84,7 @@ kern_return_t vm_map(vm_map_t, vm_address_t *, vm_size_t, vm_address_t, int, mem
                      vm_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
 kern_return_t vm_allocate(task_t, vm_address_t *, vm_size_t, int);
 kern_return_t vm_deallocate(task_t, vm_address_t, vm_size_t);
+kern_return_t vm_read_overwrite(vm_map_t, vm_address_t, vm_size_t, vm_address_t, vm_size_t *);
 kern_return_t mach_vm_allocate(task_t, mach_vm_address_t *, mach_vm_size_t, int);
 kern_return_t mach_vm_deallocate(task_t, mach_vm_address_t, mach_vm_size_t);
 kern_return_t vm_purgable_control(task_t, vm_address_t, vm_purgable_t, int *);

@@ -4,7 +4,6 @@
   "configuration_template": "include/__config_site.in",
   "assertion_handler": "vendor/llvm/default_assertion_handler.in",
   "arm64_disabled_features": [
-    "_LIBCPP_HAS_FILESYSTEM",
     "_LIBCPP_HAS_TIME_ZONE_DATABASE"
   ],
   "site_config": {

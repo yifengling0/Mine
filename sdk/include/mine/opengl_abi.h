@@ -25,6 +25,7 @@ void mine_cgl_use_layer_context(CGLContextObj);
 /* 1: direct Wayland EGL, 0: bitmap fallback, negative: CGLError. Geometry is
  * in parent surface coordinates, scale gives the integer backing pixel ratio. */
 int mine_cgl_window(CGLContextObj,int64_t,int32_t,int32_t,int32_t,int32_t,int32_t,int);
+CGLError mine_cgl_display(CGLContextObj, CGLPixelFormatObj, uint32_t *display);
 int mine_cgl_direct(CGLContextObj);
 int mine_cgl_present_stats(CGLContextObj,uint64_t *,uint64_t *);
 int mine_cgl_copy_frame(CGLContextObj,uint32_t *,size_t,int32_t *,int32_t *,uint64_t *);

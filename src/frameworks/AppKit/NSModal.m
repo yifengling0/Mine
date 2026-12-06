@@ -83,6 +83,14 @@ static void mainThread(void) {
     s->previous = self.keyWindow;
     NSWindow *parent = s->previous;
     if (parent == w || !parent.visible) parent = self.mainWindow;
+    if (parent == w || !parent.visible) {
+        // A dialog may already have become key before its modal loop starts.
+        for (NSWindow *candidate in self.orderedWindows) {
+            if (candidate == w || !candidate.canBecomeMainWindow || candidate.sheetParent) continue;
+            parent = candidate;
+            break;
+        }
+    }
     while (parent.sheetParent || [parent mineTransientParent])
         parent = parent.sheetParent ?: [parent mineTransientParent];
     s->presentationParent = parent != w && parent.visible ? parent : nil;
@@ -391,6 +399,13 @@ static NSWindow *sheetDocumentWindow(NSWindow *window) {
     @try {
         r->sheet.styleMask|=NSWindowStyleMaskDocModalWindow;
         [r->sheet minePlaceSheetAbove:parent];
+        if (getenv("MINE_TRACE_GPU_UI")) {
+            NSRect frame = r->sheet.frame;
+            fprintf(stderr, "mine: layout sheet window=%ld parent=%ld content=%s frame=%.0f,%.0f %.0fx%.0f\n",
+                    (long)r->sheet.windowNumber, (long)parent.windowNumber,
+                    object_getClassName(r->sheet.contentView), frame.origin.x, frame.origin.y,
+                    frame.size.width, frame.size.height);
+        }
         if(NSApp.keyWindow && sheetDocumentWindow(NSApp.keyWindow)==sheetDocumentWindow(self))
             [r->sheet makeKeyAndOrderFront:nil];
         else [r->sheet orderFront:nil];

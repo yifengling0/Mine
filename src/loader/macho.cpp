@@ -356,6 +356,77 @@ MachO::MachO(const fs::path &file, uint32_t requested_cpu) : path(file) {
                            b.u8(p + 5), b.u16(p + 6), b.u64(p + 8)});
     }
 }
+std::optional<uint64_t> MachO::import_stub(std::string_view name) const {
+    const auto image = bytes();
+    for (const auto &command : commands) {
+        if (command.type != 0xb) continue; // LC_DYSYMTAB
+        const auto table = image.sub(command.offset, command.size);
+        const uint32_t entries = table.u32(60);
+        const auto indirect = image.sub(table.u32(56), uint64_t(entries) * 4);
+        for (const auto &segment : segments) {
+            if (!(segment.prot & 4)) continue;
+            for (const auto &section : segment.sections) {
+                if ((section.flags & 0xff) != 8) continue; // S_SYMBOL_STUBS
+                if (section.reserved2 < 4 || section.size % section.reserved2)
+                    malformed("invalid symbol stub width");
+                const uint64_t count = section.size / section.reserved2;
+                if (section.reserved1 > entries || count > entries - section.reserved1)
+                    malformed("symbol stubs exceed the indirect symbol table");
+                for (uint64_t index = 0; index < count; ++index) {
+                    const uint32_t symbol = indirect.u32((section.reserved1 + index) * 4);
+                    if (symbol & 0xc0000000) continue; // INDIRECT_SYMBOL_LOCAL or ABS
+                    if (symbol >= symbols.size()) malformed("symbol stub index out of bounds");
+                    if ((symbols[symbol].type & 0x0e) == 0 && symbols[symbol].name == name)
+                        return section.address + index * section.reserved2;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<MachOImport> MachO::chained_imports() const {
+    if (!chained.size) return {};
+    auto b = range_bytes(chained);
+    b.check(0, 28);
+    if (b.u32(0) != 0 || b.u32(24) != 0)
+        throw Error("chained_version", "unsupported chained-fixup version or compressed symbols");
+    auto imports = b.u32(8), symbols = b.u32(12), count = b.u32(16),
+         format = b.u32(20);
+    uint32_t stride = format == 1 ? 4 : format == 2 ? 8 : format == 3 ? 16 : 0;
+    if (!stride)
+        throw Error("chained_imports", "unsupported chained import format");
+    b.check(imports, uint64_t(count) * stride);
+    b.check(symbols, 0);
+    std::vector<MachOImport> table;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t p = imports + uint64_t(i) * stride;
+        auto bits = b.u32(p);
+        uint64_t nameoff;
+        int ordinal;
+        bool weak;
+        int64_t addend = 0;
+        if (format == 3) {
+            auto wide = b.u64(p);
+            ordinal = int(wide & 0xffff);
+            if (ordinal > 0xfff0)
+                ordinal -= 0x10000;
+            weak = (wide >> 16) & 1;
+            nameoff = wide >> 32;
+            addend = int64_t(b.u64(p + 8));
+        } else {
+            ordinal = int(bits & 255);
+            if (ordinal > 0xf0)
+                ordinal -= 0x100;
+            weak = (bits >> 8) & 1;
+            nameoff = bits >> 9;
+            if (format == 2)
+                addend = int32_t(b.u32(p + 4));
+        }
+        table.push_back({b.str(uint64_t(symbols) + nameoff, b.data.size()), ordinal, weak, addend});
+    }
+    return table;
+}
 std::string MachO::inspect() const {
     std::ostringstream o;
     o << "{\"path\":" << json(path.string()) << ",\"architecture\":" << json(architecture(cpu))
@@ -379,7 +450,7 @@ std::string MachO::inspect() const {
     }
     o << ",\"install_name\":" << json(install_name)
       << ",\"encrypted\":" << (encrypted ? "true" : "false") << ",\"fixups\":{\"dyld_info\":"
-      << ((rebase.size || bind.size || lazy_bind.size) ? "true" : "false")
+      << ((rebase.size || bind.size || weak_bind.size || lazy_bind.size) ? "true" : "false")
       << ",\"chained\":" << (chained.size ? "true" : "false")
       << ",\"export_trie\":" << (exports.size ? "true" : "false") << "},\"dependencies\":[";
     for (size_t i = 0; i < dependencies.size(); ++i) {
@@ -421,7 +492,25 @@ std::string MachO::inspect() const {
             o << "{\"name\":" << json(s.name) << ",\"ordinal\":" << (s.desc >> 8)
               << ",\"weak\":" << ((s.desc & 0x40) ? "true" : "false") << '}';
         }
-    o << "]}";
+    o << ']';
+    auto report_imports = [&](std::string_view kind, auto read) {
+        o << ",\"" << kind << "_imports\":[";
+        try {
+            bool first_import = true;
+            for (const auto &row : (this->*read)()) {
+                if (!first_import) o << ',';
+                first_import = false;
+                o << "{\"name\":" << json(row.name) << ",\"ordinal\":" << row.ordinal
+                  << ",\"weak\":" << (row.weak ? "true" : "false") << '}';
+            }
+            o << ']';
+        } catch (const Error &error) {
+            o << "],\"" << kind << "_import_error\":" << json(error.what());
+        }
+    };
+    report_imports("chained", &MachO::chained_imports);
+    report_imports("legacy", &MachO::legacy_imports);
+    o << "}";
     return o.str();
 }
 } // namespace mine

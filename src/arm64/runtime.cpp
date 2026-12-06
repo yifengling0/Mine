@@ -2,13 +2,16 @@
 #include "../../sdk/include/mine/gamepad.h"
 #include "../../sdk/include/mine/video_pixel_formats.h"
 #include "cpu.hpp"
+#include "../bridge/protocol_database.hpp"
 #include "../bridge/accounts.hpp"
 #include "../bridge/allocation.hpp"
 #include "../bridge/catalog_search.hpp"
 #include "../bridge/diagnostics.hpp"
 #include "../bridge/dispatch_backend.hpp"
+#include "../../sdk/include/mine/ioctl_abi.h"
 #include "../bridge/dispatch_proc.hpp"
 #include "../bridge/dispatch_resource.hpp"
+#include "../bridge/file_abi.hpp"
 #include "../bridge/filesystem.hpp"
 #include "../bridge/guest_target.hpp"
 #include "../bridge/ipc.hpp"
@@ -19,9 +22,11 @@
 #include "../bridge/namespace_path.hpp"
 #include "../frameworks/AppKit/LinearLayout.hpp"
 #include "../bridge/process.hpp"
+#include "../bridge/process_snapshot.hpp"
 #include "../bridge/streams.hpp"
 #include "../bridge/sockets.hpp"
 #include "../bridge/vm.hpp"
+#include "../bridge/wide_format.hpp"
 #include "../loader/common.hpp"
 #include "../loader/loader.hpp"
 #include "../launcher/supervisor.hpp"
@@ -142,6 +147,7 @@ uintptr_t workspace_symbol(const std::string &);
 uintptr_t filesystem_symbol(const std::string &);
 uintptr_t task_symbol(const std::string &);
 uintptr_t process_symbol(const std::string &);
+uintptr_t account_symbol(const std::string &);
 uintptr_t dnssd_symbol(const std::string &);
 uintptr_t distributed_symbol(const std::string &);
 uintptr_t network_state_symbol(const std::string &);
@@ -196,6 +202,39 @@ uintptr_t multibyte_symbol(const std::string &);
 uintptr_t spawn_symbol(const std::string &);
 } // namespace mine
 namespace mine::arm64 {
+struct JscFinalizerJob {
+    std::weak_ptr<JscFinalizers> queue;
+    uint64_t deallocate, bytes, context;
+    JscFinalizerJob *next = nullptr;
+};
+
+struct JscFinalizers {
+    std::mutex lock;
+    JscFinalizerJob *pending = nullptr;
+
+    ~JscFinalizers() {
+        while (pending) {
+            std::unique_ptr<JscFinalizerJob> job(pending);
+            pending = job->next;
+        }
+    }
+};
+
+void Cpu::drainJscFinalizers() {
+    auto &queue = *process_.jscFinalizers;
+    for (;;) {
+        std::unique_ptr<JscFinalizerJob> job;
+        {
+            std::lock_guard lock(queue.lock);
+            if (!queue.pending) return;
+            job.reset(queue.pending);
+            queue.pending = job->next;
+        }
+        const uint64_t arguments[] = {job->bytes, job->context};
+        call(job->deallocate, arguments);
+    }
+}
+
 static_assert(sizeof(mine_notification_event) == 1036 && offsetof(mine_notification_event, text) == 12);
 static_assert(sizeof(mine_notification_media) == 16);
 using namespace dispatch_bridge;
@@ -333,18 +372,20 @@ bool Cpu::finishMainThread(int &status) {
 }
 int Cpu::createThread(uint64_t output, uint64_t entry, uint64_t argument,
                       size_t stackSize, size_t guardSize, bool detached,
-                      const mine_thread_schedule *schedule, uint32_t qos, int relative) {
+                      const mine_thread_schedule *schedule, uint32_t qos, int relative, uint64_t stackBase) {
     constexpr size_t page = 16384;
     if (!output || !entry || (entry & 3) || stackSize < page ||
-        ((stackSize | guardSize) & (page - 1)) || guardSize > SIZE_MAX - stackSize)
+        ((stackSize | guardSize | stackBase) & (page - 1)) || guardSize > SIZE_MAX - stackSize ||
+        stackBase > UINT64_MAX - stackSize)
         return darwin_errno(EINVAL);
     if (process_.stopping.load(std::memory_order_relaxed) || (loaderDepth &&
         !process_.threaded.load(std::memory_order_relaxed)))
         return darwin_errno(EAGAIN);
     auto *out = writable(output, sizeof(uint64_t));
-    vm_address_t stack = 0;
+    vm_address_t stack = stackBase;
     const auto size = stackSize + guardSize;
-    if (allocate_translated_vm(current_task_port, &stack, size, VM_FLAGS_ANYWHERE))
+    if (stackBase) writable(stackBase, stackSize);
+    else if (allocate_translated_vm(current_task_port, &stack, size, VM_FLAGS_ANYWHERE))
         return darwin_errno(EAGAIN);
     if (guardSize && protect_guest_vm(current_task_port, stack, guardSize, 0, VM_PROT_NONE)) {
         deallocate_guest_vm(current_task_port, stack, size);
@@ -381,6 +422,7 @@ int Cpu::createThread(uint64_t output, uint64_t entry, uint64_t argument,
         process_.nextThreadPort += 2;
         cpu->stackBase_ = stack + guardSize;
         cpu->stackSize_ = stackSize;
+        cpu->ownsStack_ = !stackBase;
         cpu->setStack(stack + size);
         cpu->threadPointer();
         id = cpu->guestThread();
@@ -440,10 +482,12 @@ int Cpu::createThread(uint64_t output, uint64_t entry, uint64_t argument,
             const auto references = cpu.threadPortRefs_ ? cpu.threadPortRefs_ - 1 : 0;
             if (references) process.deadThreadPorts.emplace(cpu.threadPort_, references);
             ipc_external_send_event(cpu.threadPort_, references ? SendRightEvent::dead : SendRightEvent::deleted);
-            const auto base = cpu.stackBase_ - cpu.guardSize_;
-            const auto size = cpu.stackSize_ + cpu.guardSize_;
-            cpu.invalidateTranslations(base, size);
-            deallocate_guest_vm(current_task_port, base, size);
+            if (cpu.ownsStack_) {
+                const auto base = cpu.stackBase_ - cpu.guardSize_;
+                const auto size = cpu.stackSize_ + cpu.guardSize_;
+                cpu.invalidateTranslations(base, size);
+                deallocate_guest_vm(current_task_port, base, size);
+            }
             for (uint64_t address : cpu.tlsBlocks_) cpu.release(address);
             cpu.release(cpu.errno_);
             cpu.release(cpu.loaderErrorAddress_);
@@ -489,8 +533,10 @@ int Cpu::createThread(uint64_t output, uint64_t entry, uint64_t argument,
         }
         release(cpu.errno_);
     }
-    invalidateTranslations(stack, size);
-    deallocate_guest_vm(current_task_port, stack, size);
+    if (!stackBase) {
+        invalidateTranslations(stack, size);
+        deallocate_guest_vm(current_task_port, stack, size);
+    }
     return startError ? startError : darwin_errno(error);
 }
 int Cpu::joinThread(uint64_t id, uint64_t output, bool detach) {
@@ -560,20 +606,6 @@ void Cpu::captureSignal(int native, siginfo_t *source, void *) {
     errno = saved;
 }
 namespace {
-struct Arm64SignalContext {
-    struct { uint64_t fault; uint32_t syndrome, exception; } es;
-    struct {
-        std::array<uint64_t, 29> x;
-        uint64_t fp, lr, sp, pc;
-        uint32_t cpsr, pad;
-    } ss;
-    struct alignas(16) {
-        std::array<std::array<uint64_t, 2>, 32> v;
-        uint32_t fpsr, fpcr;
-    } ns;
-};
-static_assert(sizeof(Arm64SignalContext) == 816);
-static_assert(offsetof(Arm64SignalContext, ss) == 16 && offsetof(Arm64SignalContext, ns) == 288);
 struct Arm64SignalFrame {
     GuestSignalInfo info;
     struct {
@@ -736,11 +768,13 @@ uint64_t Cpu::allocate(size_t size, bool clear) {
             if (void *node = slab.freeLists[cls]) {
                 slab.freeLists[cls] = *reinterpret_cast<void **>(node);
                 if (clear) std::memset(node, 0, slotSize);
+                slab.accountAllocation(slotSize);
                 return reinterpret_cast<uintptr_t>(node);
             }
             if (auto *chunk = slab.active[cls]; chunk && chunk->bumped + slotSize <= chunk->size) {
                 uint64_t addr = chunk->base + chunk->bumped;
                 chunk->bumped += slotSize;
+                slab.accountAllocation(slotSize);
                 // Fresh mmap pages are already zero-initialized by the kernel.
                 return addr;
             }
@@ -772,6 +806,7 @@ uint64_t Cpu::allocate(size_t size, bool clear) {
                     return a.first < b;
                 });
             slab.byBase.emplace(pos, base, raw);
+            slab.accountAllocation(slotSize);
         }
         return base;
     }
@@ -790,6 +825,11 @@ uint64_t Cpu::trackAllocation(void *pointer, size_t size) {
     } catch (...) {
         allocations.erase(entry.first);
         throw;
+    }
+    {
+        auto &slab = process_.heapSlab;
+        std::lock_guard lock(slab.mutex);
+        slab.accountAllocation(size, true);
     }
     memory.release();
     return address;
@@ -836,6 +876,7 @@ void Cpu::release(uint64_t address) {
                 void *node = reinterpret_cast<void *>(address);
                 *reinterpret_cast<void **>(node) = slab.freeLists[cls];
                 slab.freeLists[cls] = node;
+                slab.accountFree(chunk->slotSize);
                 return;
             }
             throw Error("arm64_allocation", "free of misaligned ARM64 slab address", "program");
@@ -845,9 +886,23 @@ void Cpu::release(uint64_t address) {
         state_.x[0] = uint64_t(trySharedRetry);
         return;
     }
-    if (!process_.allocations.erase(address))
+    auto allocation = process_.allocations.find(address);
+    if (allocation == process_.allocations.end()) {
+        auto *pointer = reinterpret_cast<void *>(address);
+        if (const size_t size = guest_arm64_purgeable_size(pointer)) {
+            guest_arm64_purgeable_free(pointer);
+            invalidateTranslations(address, size);
+            return;
+        }
         throw Error("arm64_allocation", "free of an unallocated ARM64 address", "program");
+    }
     removeRegion(address);
+    {
+        auto &slab = process_.heapSlab;
+        std::lock_guard lock(slab.mutex);
+        slab.accountFree(allocation->second, true);
+    }
+    process_.allocations.erase(allocation);
     std::free(reinterpret_cast<void *>(address));
 }
 uint64_t Cpu::resize(uint64_t address, size_t size) {
@@ -864,8 +919,15 @@ uint64_t Cpu::resize(uint64_t address, size_t size) {
     if (!originalSize) {
         const auto &allocations = process_.allocations;
         auto original = allocations.find(address);
-        if (original == allocations.end())
+        if (original == allocations.end()) {
+            auto *pointer = reinterpret_cast<void *>(address);
+            if (const size_t priorSize = guest_arm64_purgeable_size(pointer)) {
+                auto *replacement = guest_arm64_purgeable_resize(pointer, size);
+                if (replacement) invalidateTranslations(address, priorSize);
+                return reinterpret_cast<uintptr_t>(replacement);
+            }
             throw Error("arm64_allocation", "realloc of an unallocated ARM64 address", "program");
+        }
         originalSize = original->second;
     }
     if (capacity <= originalSize && (originalSize <= Process::HeapSlab::maxSmall || capacity == originalSize))
@@ -977,6 +1039,14 @@ template<class Operation> auto withDarwinErrno(Cpu &cpu, Operation operation) {
         cpu.write(cpu.errorAddress(), &error, sizeof(error));
     return result;
 }
+// Scalar arguments already have Darwin's declared widths. Pointer arguments
+// are translated by the caller before reaching the shared process adapter.
+template<class... Args>
+int processCall(Cpu &cpu, const char *symbol, Args... args) {
+    const auto function = reinterpret_cast<int (*)(Args...)>(process_symbol(symbol));
+    return withDarwinErrno(cpu, [&] { return function(args...); });
+}
+
 mine_stdio_file *streamPointer(Cpu &cpu, uint64_t address) {
     return address ? static_cast<mine_stdio_file *>(cpu.writable(address, sizeof(mine_stdio_file)))
                    : nullptr;
@@ -1070,7 +1140,7 @@ int Cpu::closeConverter(uint64_t id) {
 }
 int Cpu::openFile(int directory, uint64_t address, int flags, unsigned mode) {
     int native = native_open_flags(flags);
-    if (native < 0 || (flags & 0x30)) { errno = EINVAL; return -1; }
+    if (native < 0) { errno = EINVAL; return -1; }
     std::string_view text;
     try {
         text = cString(address);
@@ -1082,7 +1152,10 @@ int Cpu::openFile(int directory, uint64_t address, int flags, unsigned mode) {
     int fd = directory == -2 ? AT_FDCWD : directory; // Darwin AT_FDCWD.
     NamespacePath path(text.data(), fd, !(native & O_NOFOLLOW) && !((native & O_CREAT) && (native & O_EXCL)));
     if (path.error()) { errno = path.error(); return -1; }
-    return ::openat(fd, path.get(), native, mode);
+    const int descriptor = ::openat(fd, path.get(), native, mode);
+    if (descriptor < 0 || !(flags & 0x30)) return descriptor;
+    auto takeLock = [&] { return native_open_lock(descriptor, flags); };
+    return loaderDepth || (flags & 4) ? takeLock() : withoutExecutionLock(takeLock);
 }
 int Cpu::createPipe(uint64_t output) {
     int descriptors[2];
@@ -1653,9 +1726,13 @@ template<class Operation> void withLoader(Cpu &cpu, State &state, uint64_t failu
         state.x[0] = operation();
     } catch (const Error &error) {
         if (cpu.exited() || error.code.starts_with("arm64_")) throw;
+        if (std::getenv("MINE_TRACE_DLOPEN"))
+            std::fprintf(stderr, "mine: ARM64 loader %s: %s\n", error.code.c_str(), error.what());
         cpu.loaderError(error.what());
         state.x[0] = failure;
     } catch (const std::exception &error) {
+        if (std::getenv("MINE_TRACE_DLOPEN"))
+            std::fprintf(stderr, "mine: ARM64 loader: %s\n", error.what());
         cpu.loaderError(error.what());
         state.x[0] = failure;
     }
@@ -1887,33 +1964,194 @@ void closeJscString(void *value) {
     release(string->native);
 }
 
+struct JscValues {
+    void *owner = nullptr;
+    std::unordered_map<const void *, uint64_t> tokens;
+    std::unordered_map<uint64_t, const void *> values;
+    std::unordered_map<const void *, size_t> pins;
+    std::unordered_map<const void *, uint64_t> nameCallbacks;
+    std::unordered_map<const void *, uint64_t> functionCallbacks;
+
+    ~JscValues() {
+        if (!owner) return;
+        static const auto unprotect = jscFunction<void (*)(void *, const void *)>("JSValueUnprotect");
+        static const auto release = jscFunction<void (*)(void *)>("JSGlobalContextRelease");
+        for (const auto &[value, count] : pins)
+            for (size_t i = 0; i < count; ++i) unprotect(owner, value);
+        for (const auto &[_, value] : values) unprotect(owner, value);
+        release(owner);
+    }
+};
 struct JscContext {
     void *native = nullptr;
     size_t references = 1;
-    std::unordered_map<const void *, uint64_t> tokens;
-    std::unordered_map<uint64_t, const void *> values;
+    uint64_t groupToken = 0;
+    std::shared_ptr<JscValues> handles;
 
     const void *lookup(uint64_t token) const {
-        auto found = values.find(token);
-        return found == values.end() ? nullptr : found->second;
+        auto found = handles->values.find(token);
+        return found == handles->values.end() ? nullptr : found->second;
     }
     uint64_t remember(const void *value, uint64_t &nextToken) {
         if (!value) return 0;
         static const auto protect = jscFunction<void (*)(void *, const void *)>("JSValueProtect");
+        static const auto retain = jscFunction<void *(*)(void *)>("JSGlobalContextRetain");
+        auto &tokens = handles->tokens;
         auto [found, inserted] = tokens.try_emplace(value, nextToken);
         if (!inserted) return found->second;
         try {
-            values.emplace(nextToken, value);
+            handles->values.emplace(nextToken, value);
         } catch (...) {
             tokens.erase(found);
             throw;
         }
         // The engine cannot discover opaque references on an ARM guest stack.
-        // Keep exposed values alive until the guest releases their context.
-        protect(native, value);
+        // A retained context in the group owns these roots for the group's lifetime.
+        if (!handles->owner) handles->owner = retain(native);
+        protect(handles->owner, value);
         return nextToken++;
     }
 };
+struct JscGroup {
+    void *native = nullptr;
+    size_t references = 1;
+    size_t contexts = 0;
+    std::shared_ptr<JscValues> handles = std::make_shared<JscValues>();
+};
+
+// The engine may release buffers on its own thread. Run guest code only on
+// the translated CPU when it returns from a JavaScriptCore call.
+void jscFinalizeBytes(void *, void *value) noexcept {
+    std::unique_ptr<JscFinalizerJob> job(static_cast<JscFinalizerJob *>(value));
+    if (auto queue = job->queue.lock()) {
+        std::lock_guard lock(queue->lock);
+        job->next = queue->pending;
+        queue->pending = job.release();
+    }
+}
+void closeJscGroup(void *pointer) {
+    std::unique_ptr<JscGroup> group(static_cast<JscGroup *>(pointer));
+    if (group->native) {
+        static const auto release = jscFunction<void (*)(void *)>("JSContextGroupRelease");
+        release(group->native);
+    }
+}
+
+using JscGetNames = void (*)(void *, const void *, void *);
+struct JscClassDefinition {
+    int version;
+    unsigned attributes;
+    const char *name;
+    void *parent, *staticValues, *staticFunctions;
+    void *initialize, *finalize, *hasProperty, *getProperty, *setProperty, *deleteProperty;
+    JscGetNames getPropertyNames;
+    void *callAsFunction, *callAsConstructor, *hasInstance, *convertToType;
+};
+static_assert(sizeof(JscClassDefinition) == 128);
+struct JscClass {
+    void *native = nullptr;
+    uint64_t getNames = 0;
+    size_t references = 1;
+};
+void closeJscClass(void *pointer) {
+    std::unique_ptr<JscClass> definition(static_cast<JscClass *>(pointer));
+    if (definition->native) {
+        static const auto release = jscFunction<void (*)(void *)>("JSClassRelease");
+        release(definition->native);
+    }
+}
+
+struct JscCallbackFrame;
+thread_local JscCallbackFrame *activeJscCallback;
+struct JscCallbackFrame {
+    Cpu &cpu;
+    JscContext &context;
+    uint64_t contextToken;
+    uint64_t &nextToken;
+    JscCallbackFrame *previous = std::exchange(activeJscCallback, this);
+    void *accumulator = nullptr;
+    uint64_t accumulatorToken = 0;
+    std::exception_ptr failure;
+
+    JscCallbackFrame(Cpu &cpu, JscContext &context, uint64_t token, uint64_t &next)
+        : cpu(cpu), context(context), contextToken(token), nextToken(next) {}
+    ~JscCallbackFrame() { activeJscCallback = previous; }
+    void check() { if (failure) std::rethrow_exception(failure); }
+};
+
+void jscCollectNames(void *context, const void *object, void *accumulator) noexcept {
+    auto *frame = activeJscCallback;
+    if (!frame || frame->failure || context != frame->context.native) return;
+    const auto &callbacks = frame->context.handles->nameCallbacks;
+    const auto callback = callbacks.find(object);
+    if (callback == callbacks.end() || frame->accumulator) return;
+    try {
+        frame->accumulator = accumulator;
+        frame->accumulatorToken = frame->nextToken++;
+        const uint64_t arguments[] = {
+            frame->contextToken, frame->context.remember(object, frame->nextToken), frame->accumulatorToken
+        };
+        frame->cpu.call(callback->second, arguments);
+    } catch (...) {
+        frame->failure = std::current_exception();
+    }
+    frame->accumulator = nullptr;
+    frame->accumulatorToken = 0;
+}
+
+using JscFunctionCallback = const void *(*)(void *, const void *, const void *, size_t,
+                                           const void *const *, const void **);
+const void *jscCallGuestFunction(void *context, const void *function, const void *receiver,
+                                size_t count, const void *const *values, const void **error) noexcept {
+    auto *frame = activeJscCallback;
+    if (!frame || frame->failure || context != frame->context.native) return nullptr;
+    const auto &callbacks = frame->context.handles->functionCallbacks;
+    const auto entry = callbacks.find(function);
+    if (entry == callbacks.end()) return nullptr;
+    const auto callback = entry->second;
+    try {
+        if (count >= PTRDIFF_MAX / sizeof(uint64_t)) throw std::bad_alloc();
+        std::vector<uint64_t> tokens(count + 1);
+        for (size_t i = 0; i < count; ++i)
+            tokens[i] = frame->context.remember(values[i], frame->nextToken);
+        const auto storage = frame->cpu.allocate(tokens.size() * sizeof(uint64_t));
+        if (!storage) throw std::bad_alloc();
+        struct GuestArguments {
+            Cpu &cpu;
+            uint64_t address;
+            ~GuestArguments() { cpu.release(address); }
+        } arguments{frame->cpu, storage};
+        frame->cpu.write(storage, tokens.data(), tokens.size() * sizeof(uint64_t));
+        const auto exception = storage + count * sizeof(uint64_t);
+        const uint64_t args[] = {
+            frame->contextToken, frame->context.remember(function, frame->nextToken),
+            frame->context.remember(receiver, frame->nextToken), count, count ? storage : 0, exception,
+        };
+        const auto result = frame->cpu.call(callback, args);
+        if (error) {
+            uint64_t token = 0;
+            frame->cpu.read(exception, &token, sizeof(token));
+            *error = frame->context.lookup(token);
+        }
+        return frame->context.lookup(result);
+    } catch (...) {
+        frame->failure = std::current_exception();
+        return nullptr;
+    }
+}
+
+struct JscNames {
+    void *native = nullptr;
+    std::unordered_map<size_t, uint64_t> ownedTokens;
+};
+void closeJscNames(void *pointer) {
+    std::unique_ptr<JscNames> names(static_cast<JscNames *>(pointer));
+    if (names->native) {
+        static const auto release = jscFunction<void (*)(void *)>("JSPropertyNameArrayRelease");
+        release(names->native);
+    }
+}
+
 // Convert a contiguous ARM argument array into native opaque value handles.
 class JscArguments {
     std::array<const void *, 8> small_;
@@ -1957,8 +2195,6 @@ void closeJscContext(void *value) {
     const std::unique_ptr<JscContext> context(static_cast<JscContext *>(value));
     if (!context->native) return;
     static const auto release = jscFunction<void (*)(void *)>("JSGlobalContextRelease");
-    static const auto unprotect = jscFunction<void (*)(void *, const void *)>("JSValueUnprotect");
-    for (const auto &[_, result] : context->values) unprotect(context->native, result);
     release(context->native);
 }
 
@@ -2098,6 +2334,37 @@ void Cpu::changeSignalAction(State &s, bool authenticated) {
 }
 
 Cpu::HostCall Cpu::hostCall(std::string_view name) {
+    static constexpr auto attachStream = [](Cpu &cpu, auto open) -> uint64_t {
+        const uint64_t address = cpu.allocate(sizeof(mine_stdio_file), true);
+        if (!address) { setError(cpu, ENOMEM); return 0; }
+        auto *stream = streamPointer(cpu, address);
+        try {
+            cpu.process_.openStreams.insert(address);
+        } catch (const std::bad_alloc &) {
+            cpu.release(address);
+            setError(cpu, ENOMEM);
+            return 0;
+        }
+        if (withDarwinErrno(cpu, [&] { return open(stream); })) {
+            cpu.process_.openStreams.erase(address);
+            cpu.release(address);
+            return 0;
+        }
+        return address;
+    };
+    static constexpr auto translatedRegion = [](Cpu &cpu, uintptr_t address, uintptr_t &start, uintptr_t &end) {
+        const bool found = next_translated_vm_region(address, start, end);
+        // Query only the guest extent of allocations in the shared host heap.
+        const auto &heap = cpu.process_.memory;
+        auto next = heap.upper_bound(address);
+        if (next != heap.begin() && std::prev(next)->second.end > address) --next;
+        if (next != heap.end() && (!found || next->first < start)) {
+            start = next->first;
+            end = next->second.end;
+            return true;
+        }
+        return found;
+    };
     static constexpr auto publishDNS = [](Cpu &cpu, State &s, uint32_t flags) {
         const auto *type = optionalString(cpu, s.x[0]);
         const auto *domain = optionalString(cpu, s.x[1]);
@@ -2175,6 +2442,48 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
     static constexpr auto jscContext = [](Cpu &cpu, uint64_t token) {
         const auto *entry = cpu.findAsset(token, closeJscContext);
         return entry ? static_cast<JscContext *>(entry->owner.get()) : nullptr;
+    };
+    static constexpr auto jscGroup = [](Cpu &cpu, uint64_t token) {
+        const auto *entry = cpu.findAsset(token, closeJscGroup);
+        return entry ? static_cast<JscGroup *>(entry->owner.get()) : nullptr;
+    };
+    static constexpr auto jscClass = [](Cpu &cpu, uint64_t token) {
+        const auto *entry = cpu.findAsset(token, closeJscClass);
+        return entry ? static_cast<JscClass *>(entry->owner.get()) : nullptr;
+    };
+    static constexpr auto jscGroupCreate = [](Cpu &cpu, size_t references) {
+        static const auto create = jscFunction<void *(*)()>("JSContextGroupCreate");
+        std::unique_ptr<JscGroup, decltype(&closeJscGroup)> group(new JscGroup, closeJscGroup);
+        group->native = create();
+        group->references = references;
+        return group->native ? cpu.storeAsset(group.release(), closeJscGroup) : 0;
+    };
+    static constexpr auto jscContextCreate = [](Cpu &cpu, uint64_t groupToken, const JscClass *definition) -> uint64_t {
+        static const auto create = jscFunction<void *(*)(void *, void *)>("JSGlobalContextCreateInGroup");
+        const bool implicit = !groupToken;
+        if (implicit) groupToken = jscGroupCreate(cpu, 0);
+        auto *group = jscGroup(cpu, groupToken);
+        if (!group) return 0;
+        try {
+            std::unique_ptr<JscContext, decltype(&closeJscContext)> context(new JscContext, closeJscContext);
+            context->groupToken = groupToken;
+            context->handles = group->handles;
+            context->native = create(group->native, definition ? definition->native : nullptr);
+            if (context->native) {
+                if (definition && definition->getNames) {
+                    static const auto global = jscFunction<const void *(*)(void *)>("JSContextGetGlobalObject");
+                    context->handles->nameCallbacks.emplace(global(context->native), definition->getNames);
+                }
+                uint64_t token = cpu.storeAsset(context.release(), closeJscContext);
+                ++group->contexts;
+                return token;
+            }
+        } catch (...) {
+            if (implicit) cpu.closeAsset(groupToken, closeJscGroup);
+            throw;
+        }
+        if (implicit) cpu.closeAsset(groupToken, closeJscGroup);
+        return 0;
     };
     static constexpr auto jscStringCreate = [](Cpu &cpu, auto create) -> uint64_t {
         std::unique_ptr<JscString, decltype(&closeJscString)> string(new JscString, closeJscString);
@@ -2444,15 +2753,22 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             s.x[0] = status;
         });
     };
-    static constexpr auto transferVectors = [](Cpu &cpu, State &s, bool reading) {
+    static constexpr auto transferVectors = [](Cpu &cpu, State &s, bool reading, bool positioned) {
         const int fd=int(s.x[0]), count=int(s.x[2]);
         marshal(cpu,s,-1,[&] {
             SocketVectors vectors;
             if (const int error = vectors.prepare(cpu, s.x[1], count, reading, EINVAL)) {
                 setError(cpu, error); s.x[0] = UINT64_MAX; return;
             }
-            auto perform = [&] { return reading ? ::readv(fd, vectors.entries, count) :
-                socket_aware_writev(fd, vectors.entries, count); };
+            auto perform = [&] {
+                if (positioned) {
+                    const auto offset = int64_t(s.x[3]);
+                    if (reading) return ::preadv(fd, vectors.entries, count, offset);
+                    return ::pwritev(fd, vectors.entries, count, offset);
+                }
+                return reading ? ::readv(fd, vectors.entries, count) :
+                    socket_aware_writev(fd, vectors.entries, count);
+            };
             ioResult(cpu,s,loaderDepth ? perform() : cpu.withoutExecutionLock(perform));
         });
     };
@@ -2609,6 +2925,32 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
         }},
         {"_mine_host_arm64_free", [](Cpu &cpu, State &s) { cpu.release(s.x[0]); }},
         {"_mine_host_arm64_malloc_good_size", [](Cpu &, State &s) { s.x[0] = guest_good_size(s.x[0]); }},
+        {"_mine_host_arm64_purgeable_allocate", [](Cpu &cpu, State &s) {
+            s.x[0] = reinterpret_cast<uintptr_t>(guest_arm64_purgeable_allocate(s.x[0], s.x[1]));
+            if (!s.x[0]) setError(cpu, ENOMEM);
+        }},
+        {"_mine_host_arm64_purgeable_size", [](Cpu &, State &s) {
+            s.x[0] = guest_arm64_purgeable_size(reinterpret_cast<const void *>(s.x[0]));
+        }},
+        {"_mine_host_arm64_purgeable_statistics", [](Cpu &cpu, State &s) {
+            if (s.x[0]) guest_arm64_purgeable_statistics(cpu.writable(s.x[0], 32));
+        }},
+        {"_mine_host_arm64_purgeable_pressure_relief", [](Cpu &, State &s) {
+            s.x[0] = guest_purgeable_pressure_relief(s.x[0]);
+        }},
+        {"_mine_host_arm64_heap_statistics", [](Cpu &cpu, State &s) {
+            struct Statistics {
+                uint32_t blocks, padding;
+                uint64_t live, peak, allocated;
+            };
+            auto *out = outputPointer<Statistics>(cpu, s.x[0]);
+            if (!out) return;
+            auto &slab = cpu.process_.heapSlab;
+            std::lock_guard lock(slab.mutex);
+            *out = {uint32_t(std::min<size_t>(slab.liveBlocks, UINT32_MAX)), 0,
+                    slab.liveBytes, slab.peakBytes,
+                    slab.directBytes + slab.chunks.size() * Cpu::Process::HeapSlab::chunkSize};
+        }},
         {"_mine_host_arm64_malloc_size", [](Cpu &cpu, State &s) {
             {
                 auto &slab = cpu.process_.heapSlab;
@@ -2621,7 +2963,8 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             if (cpu.sharedLease_) { s.x[0] = uint64_t(trySharedRetry); return; }
             const auto &allocations = cpu.process_.allocations;
             auto item = allocations.find(s.x[0]);
-            s.x[0] = item == allocations.end() ? 0 : item->second;
+            s.x[0] = item == allocations.end()
+                ? guest_arm64_purgeable_size(reinterpret_cast<const void *>(s.x[0])) : item->second;
         }},
         {"_mine_host_arm64_posix_memalign", [](Cpu &cpu, State &s) {
             if (!s.x[0]) { s.x[0] = darwin_errno(EINVAL); return; }
@@ -2663,6 +3006,9 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                                   : std::bit_cast<uint64_t>(::strtod(text, end));
                 });
             }
+        }},
+        {"_mine_host_arm64_thread_slots", [](Cpu &cpu, State &s) {
+            s.x[0] = cpu.threadPointer();
         }},
         {"_mine_host_arm64_thread_id", [](Cpu &cpu, State &s) {
             auto *thread = s.x[0] ? cpu.threadFor(s.x[0]) : &cpu;
@@ -2708,6 +3054,18 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 if (!validQos(qos, relative)) return 22;
                 return cpu.createThread(s.x[0], s.x[1], s.x[2], s.x[3], s.x[4], s.x[5],
                                          nullptr, qos, relative);
+            });
+        }},
+        {"_mine_host_arm64_thread_create_on_stack", [](Cpu &cpu, State &s) {
+            pthreadStatus(s, [&] {
+                mine_thread_stack stack{};
+                if (!s.x[3]) return 22;
+                cpu.read(s.x[3], &stack, sizeof(stack));
+                if (!stack.base || (stack.detached != 1 && stack.detached != 2) ||
+                    (stack.qos && !validQos(stack.qos, stack.relative_priority))) return 22;
+                return cpu.createThread(s.x[0], s.x[1], s.x[2], stack.size, 0, stack.detached == 2,
+                    stack.explicit_schedule ? &stack.schedule : nullptr, stack.qos, stack.relative_priority,
+                    reinterpret_cast<uintptr_t>(stack.base));
             });
         }},
         {"_mine_host_arm64_thread_join", [](Cpu &cpu, State &s) {
@@ -2765,7 +3123,7 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
         {"_mine_host_arm64_thread_kill", [](Cpu &cpu, State &s) {
             auto *thread = cpu.threadFor(s.x[0]);
             const int signal = int(s.x[1]), native = native_signal_number(signal);
-            const int error = !thread ? ESRCH : native < 0 ? (signal == 7 || signal == 29 ? ENOTSUP : EINVAL)
+            const int error = !thread ? ESRCH : native < 0 ? (signal == 7 ? ENOTSUP : EINVAL)
                 : ::pthread_kill(thread->nativeThread_, native);
             s.x[0] = darwin_errno(error);
         }},
@@ -2893,6 +3251,10 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             auto *thread = cpu.threadFor(s.x[0]);
             s.x[0] = thread ? thread->threadPort_ : 0;
         }},
+        {"_mine_host_arm64_thread_from_port", [](Cpu &cpu, State &s) {
+            auto *thread = cpu.threadForPort(mach_port_t(s.x[0]));
+            s.x[0] = thread && thread->threadPortRefs_ ? thread->guestThread() : 0;
+        }},
         {"_mine_host_arm64_clear_thread_key", [](Cpu &cpu, State &s) { cpu.clearThreadKey(s.x[0]); }},
         {"_mine_host_arm64_posix_map", [](Cpu &cpu, State &s) {
             const size_t length = s.x[1];
@@ -2941,6 +3303,15 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 auto *port=outputPointer<mach_port_t>(cpu,s.x[3]);
                 s.x[0]=service(s.x[0],s.x[1],name.data(),port,s.x[4]);
             });
+        }},
+        {"_mine_host_arm64_fileport_makeport", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, UINT32_MAX, [&] {
+                auto *out = outputPointer<mach_port_t>(cpu, s.x[1]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return ipc_fileport_makeport(int(s.x[0]), out); });
+            });
+        }},
+        {"_mine_host_arm64_fileport_makefd", [](Cpu &cpu, State &s) {
+            s.x[0] = withDarwinErrno(cpu, [&] { return ipc_fileport_makefd(mach_port_t(s.x[0])); });
         }},
         {"_mine_host_arm64_make_memory_entry", [](Cpu &cpu, State &s) {
             marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
@@ -3001,12 +3372,18 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             if (!result && size) cpu.invalidateTranslations(address, size);
             s.x[0] = result;
         }},
+        {"_mine_host_arm64_vm_purgable_control", [](Cpu &cpu, State &s) {
+            const auto command = vm_purgable_t(s.x[2]);
+            auto *state = s.x[3] && command != VM_PURGABLE_PURGE_ALL
+                ? outputPointer<int>(cpu, s.x[3]) : nullptr;
+            s.x[0] = control_guest_purgeable(task_t(s.x[0]), s.x[1], command, state);
+        }},
         {"_mine_host_arm64_vm_protect", [](Cpu &cpu, State &s) {
             if (task_t(s.x[0]) != current_task_port) { s.x[0] = KERN_INVALID_TASK; return; }
             uintptr_t address = s.x[1];
             size_t size = s.x[2];
             const auto protection = vm_prot_t(s.x[4]);
-            if ((protection & (Write | Execute)) == (Write | Execute)) {
+            if (size && (protection & (Write | Execute)) == (Write | Execute)) {
                 s.x[0] = KERN_PROTECTION_FAILURE;
                 return;
             }
@@ -3015,6 +3392,10 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 : KERN_INVALID_ARGUMENT;
             if (!result && size) cpu.invalidateTranslations(address, size);
             s.x[0] = result;
+        }},
+        {"_mine_host_arm64_icache_invalidate", [](Cpu &cpu, State &s) {
+            if (s.x[1] <= UINT64_MAX - s.x[0])
+                cpu.invalidateTranslations(s.x[0], s.x[1]);
         }},
         {"_mine_host_arm64_vm_remap", [](Cpu &cpu, State &s) {
             if (task_t(s.x[0]) != current_task_port || task_t(s.x[5]) != current_task_port) {
@@ -3103,6 +3484,41 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 s.x[0]=result;
             });
         }},
+        {"_mine_host_arm64_host_processor_info", [](Cpu &cpu, State &s) {
+            using Info = kern_return_t (*)(host_t, int, cpu_type_t, cpu_subtype_t, natural_t *,
+                                           integer_t *, mach_msg_type_number_t *);
+            static const auto info = reinterpret_cast<Info>(mach_statistics_symbol("_mine_host_host_processor_info"));
+            marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
+                auto *processors = outputPointer<natural_t>(cpu, s.x[2]);
+                auto *output = outputPointer<vm_address_t>(cpu, s.x[3]);
+                auto *count = outputPointer<mach_msg_type_number_t>(cpu, s.x[4]);
+                if (!processors || !output || !count) { s.x[0] = KERN_INVALID_ARGUMENT; return; }
+                *processors = 0;
+                *output = 0;
+                *count = 0;
+                natural_t cpus = 0;
+                mach_msg_type_number_t words = 0;
+                auto copyInfo = [&](integer_t *buffer) {
+                    return info(host_t(s.x[0]), int(s.x[1]), CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL,
+                                &cpus, buffer, &words);
+                };
+                auto result = copyInfo(nullptr);
+                if (result || !words) { s.x[0] = result; return; }
+                const vm_size_t bytes = size_t(words) * sizeof(integer_t);
+                vm_address_t address = 0;
+                result = allocate_translated_vm(current_task_port, &address, bytes, VM_FLAGS_ANYWHERE);
+                if (result) { s.x[0] = result; return; }
+                result = copyInfo(reinterpret_cast<integer_t *>(address));
+                if (result) {
+                    deallocate_guest_vm(current_task_port, address, (bytes + translatedPageMask) & ~translatedPageMask);
+                } else {
+                    *processors = cpus;
+                    *output = address;
+                    *count = words;
+                }
+                s.x[0] = result;
+            });
+        }},
         {"_mine_host_arm64_task_info", [](Cpu &cpu, State &s) {
             using Info = kern_return_t (*)(task_t, task_flavor_t, task_info_t, mach_msg_type_number_t *);
             static const auto info = reinterpret_cast<Info>(mach_statistics_symbol("_mine_host_task_info"));
@@ -3134,16 +3550,7 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 auto *count = outputPointer<mach_msg_type_number_t>(cpu, s.x[5]);
                 if (!address || !size || !depth || !s.x[4] || !count) { s.x[0] = KERN_INVALID_ARGUMENT; return; }
                 uintptr_t start = 0, end = 0;
-                bool found = next_translated_vm_region(*address, start, end);
-                // Heap allocations belong to the translated process too. Their host
-                // allocator mapping can contain other data, so clip it to the guest extent.
-                const auto &heap = cpu.process_.memory;
-                auto next = heap.upper_bound(*address);
-                if (next != heap.begin() && std::prev(next)->second.end > *address) --next;
-                if (next != heap.end() && (!found || next->first < start)) {
-                    start = next->first;
-                    end = next->second.end;
-                } else if (!found) { s.x[0] = KERN_INVALID_ADDRESS; return; }
+                if (!translatedRegion(cpu, *address, start, end)) { s.x[0] = KERN_INVALID_ADDRESS; return; }
                 mach_vm_address_t at = std::max<mach_vm_address_t>(start, *address);
                 mach_vm_size_t bytes = 0;
                 natural_t levels = *depth;
@@ -3162,6 +3569,49 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                     std::memcpy(field, &offset, sizeof(offset));
                     cpu.write(s.x[4], words.data(), length * sizeof(integer_t));
                     *address = lo; *size = hi - lo; *depth = levels; *count = length;
+                }
+                s.x[0] = result;
+            });
+        }},
+        {"_mine_host_arm64_vm_region", [](Cpu &cpu, State &s) {
+            using Region = kern_return_t (*)(task_t, mach_vm_address_t *, mach_vm_size_t *, vm_region_flavor_t,
+                                              vm_region_info_t, mach_msg_type_number_t *, mach_port_t *);
+            static const auto region = reinterpret_cast<Region>(vm_symbol("_mine_host_vm_region"));
+            if (s.x[0] != current_task_port) { s.x[0] = KERN_INVALID_TASK; return; }
+            marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
+                auto *address = outputPointer<mach_vm_address_t>(cpu, s.x[1]);
+                auto *size = outputPointer<mach_vm_size_t>(cpu, s.x[2]);
+                auto *count = outputPointer<mach_msg_type_number_t>(cpu, s.x[5]);
+                auto *object = outputPointer<mach_port_t>(cpu, s.x[6]);
+                if (!address || !size || !s.x[4] || !count || !object) { s.x[0] = KERN_INVALID_ARGUMENT; return; }
+                uintptr_t start = 0, end = 0;
+                if (!translatedRegion(cpu, *address, start, end)) { s.x[0] = KERN_INVALID_ADDRESS; return; }
+                mach_vm_address_t at = std::max<mach_vm_address_t>(start, *address);
+                mach_vm_size_t bytes = 0;
+                const auto flavor = vm_region_flavor_t(s.x[3]);
+                const bool basic = flavor == VM_REGION_BASIC_INFO_64 || flavor == VM_REGION_BASIC_INFO;
+                constexpr auto maxWords = std::max(VM_REGION_BASIC_INFO_COUNT_64, VM_REGION_EXTENDED_INFO_COUNT);
+                std::array<integer_t, maxWords> words{};
+                auto length = std::min<mach_msg_type_number_t>(*count, words.size());
+                mach_port_t name = MACH_PORT_NULL;
+                const auto result = region(current_task_port, &at, &bytes, flavor, words.data(), &length, &name);
+                if (!result) {
+                    const auto low = std::max<uint64_t>(at, start);
+                    const auto high = std::min<uint64_t>(at + bytes, end);
+                    if (high <= low) { s.x[0] = KERN_INVALID_ADDRESS; return; }
+                    if (basic) {
+                        constexpr size_t offsetField = offsetof(vm_region_basic_info_data_64_t, offset);
+                        auto *field = reinterpret_cast<char *>(words.data()) + offsetField;
+                        uint64_t offset = 0;
+                        std::memcpy(&offset, field, sizeof(offset));
+                        offset += low - at;
+                        std::memcpy(field, &offset, sizeof(offset));
+                    }
+                    cpu.write(s.x[4], words.data(), length * sizeof(integer_t));
+                    *address = low;
+                    *size = high - low;
+                    *count = length;
+                    *object = name;
                 }
                 s.x[0] = result;
             });
@@ -3251,8 +3701,61 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                                    mach_port_context_t(s.x[2]), outputPointer<mach_port_t>(cpu, s.x[3]));
             });
         }},
+        {"_mine_host_arm64_mach_port_get_context", [](Cpu &cpu, State &s) {
+            using GetContext = kern_return_t (*)(task_t, mach_port_t, mach_port_context_t *);
+            static const auto getContext = reinterpret_cast<GetContext>(ipc_symbol("_mine_host_mach_port_get_context"));
+            marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
+                s.x[0] = getContext(task_t(s.x[0]), mach_port_t(s.x[1]),
+                                    outputPointer<mach_port_context_t>(cpu, s.x[2]));
+            });
+        }},
+        {"_mine_host_arm64_mach_port_set_context", [](Cpu &, State &s) {
+            using SetContext = kern_return_t (*)(task_t, mach_port_t, mach_port_context_t);
+            static const auto setContext = reinterpret_cast<SetContext>(ipc_symbol("_mine_host_mach_port_set_context"));
+            s.x[0] = setContext(task_t(s.x[0]), mach_port_t(s.x[1]), mach_port_context_t(s.x[2]));
+        }},
+        {"_mine_host_arm64_mach_port_get_attributes", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
+                auto *count = outputPointer<mach_msg_type_number_t>(cpu, s.x[4]);
+                if (!count || !s.x[3]) { s.x[0] = KERN_INVALID_ARGUMENT; return; }
+                std::array<integer_t, MACH_PORT_INFO_EXT_COUNT> buffer{};
+                auto words = std::min<mach_msg_type_number_t>(*count, buffer.size());
+                s.x[0] = ipc_get_port_attributes(task_t(s.x[0]), mach_port_name_t(s.x[1]),
+                                                mach_port_flavor_t(s.x[2]), buffer.data(), &words);
+                if (!s.x[0]) {
+                    cpu.write(s.x[3], buffer.data(), words * sizeof(integer_t));
+                    *count = words;
+                }
+            });
+        }},
+        {"_mine_host_arm64_mach_port_set_attributes", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
+                if (s.x[4] != MACH_PORT_LIMITS_INFO_COUNT) { s.x[0] = KERN_INVALID_ARGUMENT; return; }
+                integer_t limit = 0;
+                if (s.x[3]) cpu.read(s.x[3], &limit, sizeof(limit));
+                s.x[0] = ipc_set_port_attributes(task_t(s.x[0]), mach_port_name_t(s.x[1]),
+                    mach_port_flavor_t(s.x[2]), s.x[3] ? &limit : nullptr, mach_msg_type_number_t(s.x[4]));
+            });
+        }},
+        {"_mine_host_arm64_mach_port_get_set_status", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, KERN_INVALID_ADDRESS, [&] {
+                s.x[0] = ipc_get_port_set_status(task_t(s.x[0]), mach_port_name_t(s.x[1]),
+                    outputPointer<mach_port_name_array_t>(cpu, s.x[2]),
+                    outputPointer<mach_msg_type_number_t>(cpu, s.x[3]), true);
+            });
+        }},
         {"_mine_host_arm64_mach_port_insert_right", [](Cpu &, State &s) {
             s.x[0] = ipc_insert_right(task_t(s.x[0]), mach_port_t(s.x[1]), mach_port_t(s.x[2]), unsigned(s.x[3]));
+        }},
+        {"_mine_host_arm64_mach_port_insert_member", [](Cpu &, State &s) {
+            using Insert = kern_return_t (*)(task_t, mach_port_t, mach_port_t);
+            static const auto insert = reinterpret_cast<Insert>(ipc_symbol("_mine_host_mach_port_insert_member"));
+            s.x[0] = insert(task_t(s.x[0]), mach_port_t(s.x[1]), mach_port_t(s.x[2]));
+        }},
+        {"_mine_host_arm64_mach_port_extract_member", [](Cpu &, State &s) {
+            using Extract = kern_return_t (*)(task_t, mach_port_t, mach_port_t);
+            static const auto extract = reinterpret_cast<Extract>(ipc_symbol("_mine_host_mach_port_extract_member"));
+            s.x[0] = extract(task_t(s.x[0]), mach_port_t(s.x[1]), mach_port_t(s.x[2]));
         }},
         {"_mine_host_arm64_mach_port_extract_right", [](Cpu &cpu, State &s) {
             s.x[0] = ipc_extract_right(task_t(s.x[0]), mach_port_t(s.x[1]), mach_msg_type_name_t(s.x[2]),
@@ -3311,6 +3814,24 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             const auto count = cpu.threadPortRefs(name, dead);
             if (!count) { s.x[0] = KERN_INVALID_NAME; return; }
             *out = right == (dead ? MACH_PORT_RIGHT_DEAD_NAME : MACH_PORT_RIGHT_SEND) ? count : 0;
+            s.x[0] = KERN_SUCCESS;
+        }},
+        {"_mine_host_arm64_mach_port_object_type", [](Cpu &cpu, State &s) {
+            const auto name = mach_port_t(s.x[1]);
+            if (task_t(s.x[0]) != current_task_port) { s.x[0] = KERN_INVALID_TASK; return; }
+            auto *out = outputPointer<ipc_info_object_type_t>(cpu, s.x[2]);
+            if (!out) { s.x[0] = KERN_INVALID_ARGUMENT; return; }
+            if (is_task_special_port(name)) {
+                using Type = kern_return_t (*)(task_t, mach_port_t, ipc_info_object_type_t *);
+                static const auto type = reinterpret_cast<Type>(thread_symbol("_mine_host_mach_port_object_type"));
+                s.x[0] = type(current_task_port, name, out);
+                return;
+            }
+            if (ipc_name(name)) { s.x[0] = ipc_port_object_type(name, out); return; }
+            bool dead = false;
+            if (!cpu.threadPortRefs(name, dead)) { s.x[0] = KERN_INVALID_NAME; return; }
+            if (dead) { s.x[0] = KERN_INVALID_RIGHT; return; }
+            *out = IPC_OTYPE_THREAD_CONTROL;
             s.x[0] = KERN_SUCCESS;
         }},
         {"_mine_host_arm64_mach_msg", [](Cpu &cpu, State &s) {
@@ -3550,10 +4071,12 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
         {"_mine_host_arm64_cond", [](Cpu &cpu, State &s) {
             const int operation = int(s.x[0]);
             auto *cond = s.x[1] ? cpu.writable(s.x[1], sizeof(uint64_t)) : nullptr;
-            auto *mutex = s.x[2] ? cpu.writable(s.x[2], sizeof(uint64_t)) : nullptr;
+            auto *mutex = operation == 7 ? reinterpret_cast<void *>(s.x[2]) :
+                          s.x[2] ? cpu.writable(s.x[2], sizeof(uint64_t)) : nullptr;
             const long seconds = s.x[3], nanoseconds = s.x[4];
             const auto *cancel = cpu.cancellationEnabled_ ? &cpu.cancellationRequested_ : nullptr;
-            auto perform = [&] { return host_arm_cond(operation, cond, mutex, seconds, nanoseconds, cancel); };
+            auto perform = [&] { return host_arm_cond(operation, cond, mutex, seconds, nanoseconds, cancel,
+                                                      reinterpret_cast<void *>(cpu.guestThread())); };
             const bool wait = operation == 2 || operation == 3 || operation == 6;
             s.x[0] = wait ? (loaderDepth ? darwin_errno(EDEADLK) : cpu.withoutExecutionLock(perform))
                           : perform();
@@ -3740,7 +4263,8 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             withLoader(cpu, s, 0, [&] {
                 const auto name = cpu.cString(s.x[1]);
                 return reinterpret_cast<uintptr_t>(active_loader->symbol(reinterpret_cast<void *>(s.x[0]),
-                                                                          name.data(), s.x[2] != 0));
+                                                                          name.data(), s.x[2] != 0,
+                                                                          s.x[30]));
             });
         }},
         {"_mine_host_arm64_dlclose", [](Cpu &cpu, State &s) {
@@ -3855,24 +4379,17 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             auto path = s.x[0] ? cpu.cString(s.x[0]).data() : nullptr;
             const auto mode = cpu.cString(s.x[1]).data();
             const int fd = s.x[2], operation = s.x[3];
-            const uint64_t address = cpu.allocate(sizeof(mine_stdio_file), true);
-            if (!address) { setError(cpu, ENOMEM); s.x[0] = 0; return; }
-            auto *stream = streamPointer(cpu, address);
-            try {
-                cpu.process_.openStreams.insert(address);
-            } catch (const std::bad_alloc &) {
-                cpu.release(address);
-                setError(cpu, ENOMEM);
-                s.x[0] = 0;
-                return;
+            s.x[0] = attachStream(cpu, [&](auto *stream) { return open_stream(path, mode, fd, operation, stream); });
+        }},
+        {"_mine_host_arm64_fmemopen", [](Cpu &cpu, State &s) {
+            const char *mode = s.x[2] ? cpu.cString(s.x[2]).data() : nullptr;
+            const size_t size = s.x[1];
+            void *buffer = nullptr;
+            if (mode && size && s.x[0]) {
+                buffer = *mode == 'r' && !std::strchr(mode, '+')
+                    ? const_cast<void *>(cpu.readable(s.x[0], size)) : cpu.writable(s.x[0], size);
             }
-            if (withDarwinErrno(cpu, [&] { return open_stream(path, mode, fd, operation, stream); })) {
-                cpu.process_.openStreams.erase(address);
-                cpu.release(address);
-                s.x[0] = 0;
-                return;
-            }
-            s.x[0] = address;
+            s.x[0] = attachStream(cpu, [&](auto *stream) { return open_memory_stream(buffer, size, mode, stream); });
         }},
         {"_mine_host_arm64_fclose", [](Cpu &cpu, State &s) {
             auto *stream = streamPointer(cpu, s.x[0]);
@@ -4613,7 +5130,9 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             if (!read) { s.x[0] = darwin_errno(ENOTSUP); return; }
             mine_file_security native{};
             auto query = [&] { return read(path, &native, bytes, capacity, unsigned(s.x[4])); };
-            const int error = loaderDepth ? query() : cpu.withoutExecutionLock(query);
+            const int error = withDarwinErrno(cpu, [&] {
+                return loaderDepth ? query() : cpu.withoutExecutionLock(query);
+            });
             if (!error) cpu.write(s.x[1], &native, sizeof(native));
             s.x[0] = error;
         }},
@@ -4628,7 +5147,9 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             if (!write) { s.x[0] = darwin_errno(ENOTSUP); return; }
             mine_file_security native = *value;
             auto apply = [&] { return write(path, &native, bytes, unsigned(s.x[3])); };
-            s.x[0] = loaderDepth ? apply() : cpu.withoutExecutionLock(apply);
+            s.x[0] = withDarwinErrno(cpu, [&] {
+                return loaderDepth ? apply() : cpu.withoutExecutionLock(apply);
+            });
         }},
         {"_mine_host_arm64_task_physical_memory", [](Cpu &, State &s) {
             using Memory = uint64_t (*)(void);
@@ -4657,6 +5178,30 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             const int32_t result = loaderDepth ? query() : cpu.withoutExecutionLock(query);
             if (result > 0 && status) cpu.write(s.x[1], &native, sizeof(native));
             s.x[0] = int64_t(result);
+        }},
+        {"_mine_host_arm64_wait4", [](Cpu &cpu, State &s) {
+            using Wait = int (*)(int, int *, int, DarwinRusage *);
+            static const auto wait = reinterpret_cast<Wait>(task_symbol("_mine_host_wait4"));
+            marshal(cpu, s, -1, [&] {
+                auto *status = outputPointer<int>(cpu, s.x[1]);
+                auto *usage = outputPointer<DarwinRusage>(cpu, s.x[3]);
+                auto perform = [&] {
+                    return withDarwinErrno(cpu, [&] { return wait(int(s.x[0]), status, int(s.x[2]), usage); });
+                };
+                s.x[0] = loaderDepth ? perform() : cpu.withoutExecutionLock(perform);
+            });
+        }},
+        {"_mine_host_arm64_waitid", [](Cpu &cpu, State &s) {
+            using Wait = int (*)(int, unsigned, void *, int);
+            static const auto wait = reinterpret_cast<Wait>(task_symbol("_mine_host_waitid"));
+            marshal(cpu, s, -1, [&] {
+                constexpr size_t siginfoSize = 104;
+                void *status = s.x[2] ? cpu.writable(s.x[2], siginfoSize) : nullptr;
+                auto perform = [&] {
+                    return withDarwinErrno(cpu, [&] { return wait(int(s.x[0]), unsigned(s.x[1]), status, int(s.x[3])); });
+                };
+                s.x[0] = loaderDepth ? perform() : cpu.withoutExecutionLock(perform);
+            });
         }},
         {"_mine_host_arm64_posix_spawn", [](Cpu &cpu, State &s) {
             launchSpawn.operator()<mine_spawn_attributes>(cpu, s);
@@ -4954,6 +5499,39 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             if (const auto close = reinterpret_cast<Close>(dnssd_symbol("_mine_host_dnssd_close")))
                 close(s.x[0]);
         }},
+        {"_mine_host_arm64_setpwent", [](Cpu &, State &) {
+            static const auto reset = reinterpret_cast<void (*)()>(account_symbol("_mine_host_setpwent"));
+            reset();
+        }},
+        {"_mine_host_arm64_endpwent", [](Cpu &, State &) {
+            static const auto close = reinterpret_cast<void (*)()>(account_symbol("_mine_host_endpwent"));
+            close();
+        }},
+        {"_mine_host_arm64_getpwent", [](Cpu &cpu, State &s) {
+            using Next = mine_passwd *(*)();
+            static const auto next = reinterpret_cast<Next>(account_symbol("_mine_host_getpwent"));
+            marshal(cpu, s, 0, [&] {
+                const auto *entry = withDarwinErrno(cpu, [&] { return next(); });
+                s.x[0] = 0;
+                if (!entry) return;
+                auto result = *entry;
+                const std::array fields{&result.name, &result.password, &result.login_class,
+                                        &result.gecos, &result.directory, &result.shell};
+                size_t bytes = sizeof(result);
+                for (const auto field : fields) bytes += std::strlen(*field) + 1;
+                const auto guest = cpu.allocate(bytes, false);
+                if (!guest) { setError(cpu, ENOMEM); return; }
+                auto offset = guest + sizeof(result);
+                for (auto field : fields) {
+                    const size_t length = std::strlen(*field) + 1;
+                    cpu.write(offset, *field, length);
+                    *field = reinterpret_cast<char *>(offset);
+                    offset += length;
+                }
+                cpu.write(guest, &result, sizeof(result));
+                s.x[0] = guest;
+            });
+        }},
         {"_mine_host_arm64_getpasswd_r", [](Cpu &cpu, State &s) {
             const auto *name = optionalString(cpu, s.x[1]);
             auto *entry = outputPointer<mine_passwd>(cpu, s.x[2]);
@@ -4970,6 +5548,30 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             auto *found = outputPointer<group *>(cpu, s.x[5]);
             auto lookup = [&] { return guest_getgroup_r(uint32_t(s.x[0]), name, entry, buffer, s.x[4], found); };
             s.x[0] = loaderDepth ? lookup() : cpu.withoutExecutionLock(lookup);
+        }},
+        {"_mine_host_arm64_getgrent_r", [](Cpu &cpu, State &s) {
+            auto *entry = outputPointer<group>(cpu, s.x[0]);
+            auto *buffer = s.x[1] && s.x[2] ? static_cast<char *>(cpu.writable(s.x[1], s.x[2])) : nullptr;
+            auto *found = outputPointer<group *>(cpu, s.x[3]);
+            auto next = [&] { return guest_getgrent_r(entry, buffer, s.x[2], found); };
+            s.x[0] = loaderDepth ? next() : cpu.withoutExecutionLock(next);
+        }},
+        {"_mine_host_arm64_lookup_protocol", [](Cpu &cpu, State &s) {
+            using Lookup = protoent *(*)(const char *, int);
+            static const auto lookup = reinterpret_cast<Lookup>(network_interfaces_symbol("_mine_host_lookup_protocol"));
+            const char *name = optionalString(cpu, s.x[0]);
+            auto *entry = outputPointer<protoent>(cpu, s.x[2]);
+            auto *buffer = s.x[3] && s.x[4] ? static_cast<char *>(cpu.writable(s.x[3], s.x[4])) : nullptr;
+            auto fetch = [&] { return copy_protocol(lookup(name, int(s.x[1])), entry, buffer, s.x[4]); };
+            s.x[0] = loaderDepth ? fetch() : cpu.withoutExecutionLock(fetch);
+        }},
+        {"_mine_host_arm64_setgrent", [](Cpu &cpu, State &) {
+            if (loaderDepth) guest_setgrent();
+            else cpu.withoutExecutionLock(guest_setgrent);
+        }},
+        {"_mine_host_arm64_endgrent", [](Cpu &cpu, State &) {
+            if (loaderDepth) guest_endgrent();
+            else cpu.withoutExecutionLock(guest_endgrent);
         }},
         // DOM addresses are opaque handles. Guest buffers and error records
         // are checked here; libxml2 nodes remain in the shared native backend.
@@ -5081,6 +5683,47 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 s.x[0] = locale ? ::strftime(out, s.x[1], format, &value) : 0;
             });
         }},
+        {"_mine_host_arm64_strptime", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, 0, [&] {
+                if (!s.x[0] || !s.x[1] || !s.x[2]) {
+                    setError(cpu, EINVAL);
+                    s.x[0] = 0;
+                    return;
+                }
+                const auto *input = cpu.cString(s.x[0]).data();
+                const auto *format = cpu.cString(s.x[1]).data();
+                auto *output = outputPointer<tm>(cpu, s.x[2]);
+                tm value = *output;
+                const auto guestZone = value.tm_zone;
+                value.tm_zone = nullptr;
+                LocaleScope locale(reinterpret_cast<void *>(s.x[3]));
+                const char *end = locale ? ::strptime(input, format, &value) : nullptr;
+                if (end) {
+                    value.tm_zone = value.tm_zone
+                        ? reinterpret_cast<const char *>(cpu.internImageString(value.tm_zone)) : guestZone;
+                    *output = value;
+                }
+                s.x[0] = end ? s.x[0] + (end - input) : 0;
+            });
+        }},
+        {"_mine_host_arm64_wcsftime", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, 0, [&] {
+                const size_t count = s.x[1];
+                if (count > PTRDIFF_MAX / sizeof(wchar_t)) {
+                    setError(cpu, EOVERFLOW);
+                    s.x[0] = 0;
+                    return;
+                }
+                auto *output = count ? static_cast<wchar_t *>(cpu.writable(s.x[0], count * sizeof(wchar_t))) : nullptr;
+                const auto *format = wideString(cpu, s.x[2]).data();
+                const auto *input = inputPointer<tm>(cpu, s.x[3]);
+                if (!input) { setError(cpu, EFAULT); s.x[0] = 0; return; }
+                tm value = *input;
+                value.tm_zone = value.tm_zone ? cpu.cString(uintptr_t(value.tm_zone)).data() : nullptr;
+                LocaleScope locale(reinterpret_cast<void *>(s.x[4]));
+                s.x[0] = count && locale ? ::wcsftime(output, count, format, &value) : 0;
+            });
+        }},
         {"_mine_host_arm64_calendar", [](Cpu &cpu, State &s) {
             struct Calendar {
                 int32_t second, minute, hour, day, month, year, weekday, yearday, daylight;
@@ -5185,6 +5828,14 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             auto *path = optionalString(cpu, s.x[0]);
             s.x[0] = withDarwinErrno(cpu, [&] { return guest_access(path, int(s.x[1])); });
         }},
+        {"_mine_host_arm64_faccessat", [](Cpu &cpu, State &s) {
+            using Access = int (*)(int, const char *, int, int);
+            static const auto access = reinterpret_cast<Access>(filesystem_symbol("_mine_host_faccessat"));
+            marshal(cpu, s, -1, [&] {
+                const auto *path = optionalString(cpu, s.x[1]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return access(s.x[0], path, s.x[2], s.x[3]); });
+            });
+        }},
         {"_mine_host_arm64_unlinkat", [](Cpu &cpu, State &s) {
             auto *path = optionalString(cpu, s.x[1]);
             s.x[0] = withDarwinErrno(cpu, [&] { return guest_unlinkat(int(s.x[0]), path, int(s.x[2])); });
@@ -5193,9 +5844,56 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             auto *path = optionalString(cpu, s.x[0]);
             s.x[0] = withDarwinErrno(cpu, [&] { return guest_chdir(path); });
         }},
+        {"_mine_host_arm64_fchdir", [](Cpu &cpu, State &s) {
+            using ChangeDirectory = int (*)(int);
+            static const auto chdir = reinterpret_cast<ChangeDirectory>(filesystem_symbol("_mine_host_fchdir"));
+            s.x[0] = withDarwinErrno(cpu, [&] { return chdir(s.x[0]); });
+        }},
+        {"_mine_host_arm64_pthread_chdir_np", [](Cpu &cpu, State &s) {
+            const auto *path = optionalString(cpu, s.x[0]);
+            s.x[0] = withDarwinErrno(cpu, [&] { return guest_pthread_chdir(path); });
+        }},
+        {"_mine_host_arm64_pthread_fchdir_np", [](Cpu &cpu, State &s) {
+            s.x[0] = withDarwinErrno(cpu, [&] { return guest_pthread_fchdir(int(s.x[0])); });
+        }},
         {"_mine_host_arm64_chown", [](Cpu &cpu, State &s) {
             auto *path = optionalString(cpu, s.x[0]);
             s.x[0] = withDarwinErrno(cpu, [&] { return guest_chown(path, s.x[1], s.x[2]); });
+        }},
+        {"_mine_host_arm64_fchownat", [](Cpu &cpu, State &s) {
+            using ChangeOwner = int (*)(int, const char *, uid_t, gid_t, int);
+            static const auto chown = reinterpret_cast<ChangeOwner>(filesystem_symbol("_mine_host_fchownat"));
+            marshal(cpu, s, -1, [&] {
+                const auto *path = optionalString(cpu, s.x[1]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return chown(s.x[0], path, s.x[2], s.x[3], s.x[4]); });
+            });
+        }},
+        {"_mine_host_arm64_linkat", [](Cpu &cpu, State &s) {
+            using Link = int (*)(int, const char *, int, const char *, int);
+            static const auto link = reinterpret_cast<Link>(filesystem_symbol("_mine_host_linkat"));
+            marshal(cpu, s, -1, [&] {
+                const auto *source = optionalString(cpu, s.x[1]);
+                const auto *dest = optionalString(cpu, s.x[3]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return link(s.x[0], source, s.x[2], dest, s.x[4]); });
+            });
+        }},
+        {"_mine_host_arm64_symlinkat", [](Cpu &cpu, State &s) {
+            using Symlink = int (*)(const char *, int, const char *);
+            static const auto symlink = reinterpret_cast<Symlink>(filesystem_symbol("_mine_host_symlinkat"));
+            marshal(cpu, s, -1, [&] {
+                const auto *target = optionalString(cpu, s.x[0]);
+                const auto *path = optionalString(cpu, s.x[2]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return symlink(target, s.x[1], path); });
+            });
+        }},
+        {"_mine_host_arm64_readlinkat", [](Cpu &cpu, State &s) {
+            using Readlink = ssize_t (*)(int, const char *, char *, size_t);
+            static const auto readlink = reinterpret_cast<Readlink>(filesystem_symbol("_mine_host_readlinkat"));
+            marshal(cpu, s, -1, [&] {
+                const auto *path = optionalString(cpu, s.x[1]);
+                auto *output = s.x[2] ? static_cast<char *>(cpu.writable(s.x[2], s.x[3])) : nullptr;
+                s.x[0] = withDarwinErrno(cpu, [&] { return readlink(s.x[0], path, output, s.x[3]); });
+            });
         }},
         {"_mine_host_arm64_mkdirat", [](Cpu &cpu, State &s) {
             auto *path = optionalString(cpu, s.x[1]);
@@ -5247,14 +5945,14 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 // table through it. The shared adapter writes mine_statfs, which
                 // sdk/include/sys/mount.h already declares layout-identical.
                 using Info = int (*)(mine_statfs *, int);
-                const auto info = reinterpret_cast<Info>(filesystem_symbol("_mine_host_getmntinfo"));
+                static const auto info = reinterpret_cast<Info>(filesystem_symbol("_mine_host_getmntinfo"));
                 const int capacity = int(s.x[1]);
                 if (!info) { s.x[0] = uint64_t(-1); setError(cpu, ENOTSUP); return; }
-                auto *values = capacity > 0
+                auto *values = s.x[0]
                     ? static_cast<mine_statfs *>(cpu.writable(s.x[0],
                                                               size_t(capacity) * sizeof(mine_statfs)))
                     : nullptr;
-                s.x[0] = uint64_t(int64_t(info(values, capacity)));
+                s.x[0] = withDarwinErrno(cpu, [&] { return info(values, capacity); });
             });
         }},
         {"_mine_host_arm64_flock", [](Cpu &cpu, State &s) {
@@ -5303,7 +6001,24 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
             s.x[0] = withDarwinErrno(cpu, [&] { return s.x[1] ? (guest_mkdtemp(path) ? 0 : -1) : guest_mkstemp(path); });
         }},
         {"_mine_host_arm64_fcopyfile", [](Cpu &cpu, State &s) {
-            s.x[0] = withDarwinErrno(cpu, [&] { return guest_fcopyfile(int(s.x[0]), int(s.x[1]), s.x[2]); });
+            auto *copied = outputPointer<int64_t>(cpu, s.x[3]);
+            s.x[0] = withDarwinErrno(cpu, [&] { return guest_fcopyfile(int(s.x[0]), int(s.x[1]), s.x[2], copied); });
+        }},
+        {"_mine_host_arm64_copyfile", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const char *source = optionalString(cpu, s.x[0]);
+                const char *destination = optionalString(cpu, s.x[1]);
+                auto *copied = outputPointer<int64_t>(cpu, s.x[3]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return guest_copyfile(source, destination, unsigned(s.x[2]), copied); });
+            });
+        }},
+        {"_mine_host_arm64_truncate", [](Cpu &cpu, State &s) {
+            const char *path = optionalString(cpu, s.x[0]);
+            s.x[0] = withDarwinErrno(cpu, [&] { return guest_truncate(path, int64_t(s.x[1])); });
+        }},
+        {"_mine_host_arm64_mkfifoat", [](Cpu &cpu, State &s) {
+            const char *path = optionalString(cpu, s.x[1]);
+            s.x[0] = withDarwinErrno(cpu, [&] { return guest_mkfifoat(int(s.x[0]), path, unsigned(s.x[2])); });
         }},
         {"_mine_host_arm64_file_upload_snapshot", [](Cpu &cpu, State &s) {
             marshal(cpu, s, -1, [&] {
@@ -5327,30 +6042,19 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 });
             });
         }},
-        {"_mine_host_arm64_getxattr", [](Cpu &cpu, State &s) {
+        {"_mine_host_arm64_xattr", [](Cpu &cpu, State &s) {
             marshal(cpu, s, -1, [&] {
-                const char *path = optionalString(cpu, s.x[0]);
-                const char *name = optionalString(cpu, s.x[1]);
-                void *data = s.x[2] && s.x[3] ? cpu.writable(s.x[2], s.x[3]) : nullptr;
+                int operation = int(s.x[0]);
+                const char *path = optionalString(cpu, s.x[1]);
+                const char *name = optionalString(cpu, s.x[3]);
+                void *data = nullptr;
+                if (s.x[4] && s.x[5])
+                    data = operation == 1 ? const_cast<void *>(cpu.readable(s.x[4], s.x[5]))
+                                          : cpu.writable(s.x[4], s.x[5]);
                 s.x[0] = withDarwinErrno(cpu, [&] {
-                    return guest_xattr(0, path, -1, name, data, s.x[3], uint32_t(s.x[4]), int(s.x[5]));
+                    return guest_xattr(operation, path, int(s.x[2]), name, data,
+                                       s.x[5], uint32_t(s.x[6]), int(s.x[7]));
                 });
-            });
-        }},
-        {"_mine_host_arm64_removexattr", [](Cpu &cpu, State &s) {
-            marshal(cpu, s, -1, [&] {
-                const char *path = optionalString(cpu, s.x[0]);
-                const char *name = optionalString(cpu, s.x[1]);
-                s.x[0] = withDarwinErrno(cpu, [&] {
-                    return guest_xattr(2, path, -1, name, nullptr, 0, 0, int(s.x[2]));
-                });
-            });
-        }},
-        {"_mine_host_arm64_fsetxattr", [](Cpu &cpu, State &s) {
-            auto *name = optionalString(cpu, s.x[1]);
-            auto *data = s.x[3] && s.x[2] ? const_cast<void *>(cpu.readable(s.x[2], s.x[3])) : nullptr;
-            s.x[0] = withDarwinErrno(cpu, [&] {
-                return guest_xattr(1, nullptr, int(s.x[0]), name, data, s.x[3], s.x[4], int(s.x[5]));
             });
         }},
         {"_mine_host_arm64_file_set_birth_time", [](Cpu &cpu, State &s) {
@@ -5660,12 +6364,19 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
         }},
         {"_mine_host_arm64_dispatch_ioctl", [](Cpu &cpu, State &s) {
             const auto request = s.x[1];
-            if (request != 0x5411 && request != 0x541b) {
+            if (request == MINE_DARWIN_TIOCSWINSZ) {
+                auto *size = const_cast<winsize *>(inputPointer<winsize>(cpu, s.x[2]));
+                s.x[0] = withDarwinErrno(cpu, [&] { return host_dispatch_ioctl(int(s.x[0]), request, size); });
+                return;
+            }
+            const bool input = request == MINE_DARWIN_FIONBIO;
+            if (!input && request != MINE_DARWIN_FIONREAD && request != 0x5411 && request != 0x541b) {
                 setError(cpu, ENOTTY);
                 s.x[0] = UINT64_MAX;
                 return;
             }
-            auto *value = outputPointer<int>(cpu, s.x[2]);
+            auto *value = input ? const_cast<int *>(inputPointer<int>(cpu, s.x[2])) :
+                outputPointer<int>(cpu, s.x[2]);
             s.x[0] = withDarwinErrno(cpu, [&] { return host_dispatch_ioctl(int(s.x[0]), request, value); });
         }},
         {"_mine_host_arm64_dispatch_clock", [](Cpu &cpu, State &s) {
@@ -5710,8 +6421,61 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 s.x[0]=int64_t(ready);
             });
         }},
-        {"_mine_host_arm64_readv", [](Cpu &cpu,State &s) { transferVectors(cpu,s,true); }},
-        {"_mine_host_arm64_writev", [](Cpu &cpu,State &s) { transferVectors(cpu,s,false); }},
+        {"_mine_host_arm64_preadv", [](Cpu &cpu,State &s) { transferVectors(cpu,s,true,true); }},
+        {"_mine_host_arm64_pwritev", [](Cpu &cpu,State &s) { transferVectors(cpu,s,false,true); }},
+        {"_mine_host_arm64_mknodat", [](Cpu &cpu, State &s) {
+            using MkNode = int (*)(int, const char *, mode_t, dev_t);
+            static const auto create = reinterpret_cast<MkNode>(filesystem_symbol("_mine_host_mknodat"));
+            marshal(cpu, s, -1, [&] {
+                const char *path = optionalString(cpu, s.x[1]);
+                s.x[0] = withDarwinErrno(cpu, [&] {
+                    return create(int(s.x[0]), path, mode_t(uint16_t(s.x[2])), dev_t(uint32_t(s.x[3])));
+                });
+            });
+        }},
+        {"_mine_host_arm64_chroot", [](Cpu &cpu, State &s) {
+            using ChangeRoot = int (*)(const char *);
+            static const auto change = reinterpret_cast<ChangeRoot>(filesystem_symbol("_mine_host_chroot"));
+            marshal(cpu, s, -1, [&] {
+                const char *path = optionalString(cpu, s.x[0]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return change(path); });
+            });
+        }},
+        {"_mine_host_arm64_sync", [](Cpu &cpu, State &) {
+            if (loaderDepth) ::sync();
+            else cpu.withoutExecutionLock([] { ::sync(); return 0; });
+        }},
+        {"_mine_host_arm64_madvise", [](Cpu &cpu, State &s) {
+            using Advise = int (*)(void *, size_t, int);
+            static const auto advise = reinterpret_cast<Advise>(vm_symbol("_mine_host_madvise"));
+            marshal(cpu, s, -1, [&] {
+                const size_t size = s.x[1];
+                void *range = size ? const_cast<void *>(cpu.readable(s.x[0], size))
+                                   : reinterpret_cast<void *>(s.x[0]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return advise(range, size, int(s.x[2])); });
+            });
+        }},
+        {"_mine_host_arm64_mincore", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const size_t size = s.x[1];
+                auto *output = static_cast<char *>(cpu.writable(s.x[2], size / 16384));
+                s.x[0] = withDarwinErrno(cpu, [&] {
+                    return guest_memory_residency(s.x[0], size, output, 16384);
+                });
+            });
+        }},
+        {"_mine_host_arm64_mlock", [](Cpu &cpu, State &s) {
+            using Lock = int (*)(const void *, size_t, int);
+            static const auto lock = reinterpret_cast<Lock>(vm_symbol("_mine_host_mlock"));
+            marshal(cpu, s, -1, [&] {
+                const size_t size = s.x[1];
+                const void *range = size ? cpu.readable(s.x[0], size)
+                                         : reinterpret_cast<const void *>(s.x[0]);
+                s.x[0] = withDarwinErrno(cpu, [&] { return lock(range, size, int(s.x[2])); });
+            });
+        }},
+        {"_mine_host_arm64_readv", [](Cpu &cpu,State &s) { transferVectors(cpu,s,true,false); }},
+        {"_mine_host_arm64_writev", [](Cpu &cpu,State &s) { transferVectors(cpu,s,false,false); }},
         {"_mine_host_arm64_if_nametoindex", [](Cpu &cpu,State &s) {
             marshal(cpu,s,0,[&] {
                 if (!s.x[0]) { setError(cpu,EFAULT); s.x[0]=0; return; }
@@ -5720,6 +6484,36 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 const auto *name=cpu.cString(s.x[0]).data();
                 s.x[0]=withDarwinErrno(cpu,[&] { return index(name); });
             });
+        }},
+        {"_mine_host_arm64_if_indextoname", [](Cpu &cpu, State &s) {
+            using Name = char *(*)(unsigned, char *);
+            static const auto name = reinterpret_cast<Name>(network_interfaces_symbol("_mine_host_if_indextoname"));
+            marshal(cpu, s, 0, [&] {
+                constexpr size_t darwinInterfaceNameSize = 16;
+                auto *output = s.x[1] ? static_cast<char *>(cpu.writable(s.x[1], darwinInterfaceNameSize)) : nullptr;
+                s.x[0] = reinterpret_cast<uintptr_t>(withDarwinErrno(cpu, [&] { return name(unsigned(s.x[0]), output); }));
+            });
+        }},
+        {"_mine_host_arm64_inet_addr", [](Cpu &cpu, State &s) {
+            using Address = uint32_t (*)(const char *);
+            static const auto address = reinterpret_cast<Address>(network_interfaces_symbol("_mine_host_inet_addr"));
+            s.x[0] = s.x[0] ? address(cpu.cString(s.x[0]).data()) : UINT32_MAX;
+        }},
+        {"_mine_host_arm64_inet_aton", [](Cpu &cpu, State &s) {
+            using Parse = int (*)(const char *, void *);
+            static const auto parse = reinterpret_cast<Parse>(network_interfaces_symbol("_mine_host_inet_aton"));
+            const char *text = optionalString(cpu, s.x[0]);
+            uint32_t address;
+            const int valid = parse(text, &address);
+            if (valid && s.x[1]) std::memcpy(cpu.writable(s.x[1], sizeof(address)), &address, sizeof(address));
+            s.x[0] = valid;
+        }},
+        {"_mine_host_arm64_fnmatch", [](Cpu &cpu, State &s) {
+            using Match = int (*)(const char *, const char *, int);
+            static const auto match = reinterpret_cast<Match>(locale_symbol("_mine_host_fnmatch"));
+            const char *pattern = optionalString(cpu, s.x[0]);
+            const char *input = optionalString(cpu, s.x[1]);
+            s.x[0] = withDarwinErrno(cpu, [&] { return match(pattern, input, int(s.x[2])); });
         }},
         {"_mine_host_arm64_socket",[](Cpu &cpu,State &s){socketCall(cpu,s,[&]{return guest_socket(int(s.x[0]),int(s.x[1]),int(s.x[2]));});}},
         {"_mine_host_arm64_socketpair",[](Cpu &cpu,State &s){socketCall(cpu,s,[&]{
@@ -5850,6 +6644,20 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
         }},
         {"_mine_host_arm64_iconv_close", [](Cpu &cpu, State &s) { s.x[0] = uint32_t(cpu.closeConverter(s.x[0])); }},
         {"_mine_host_arm64_close", [](Cpu &cpu, State &s) { ioResult(cpu, s, socket_aware_close(int(s.x[0]))); }},
+        {"_mine_host_arm64_guarded_close_np", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, UINT32_MAX, [&] {
+                const auto *guard = s.x[1] ? static_cast<const uint64_t *>(cpu.readable(s.x[1], sizeof(uint64_t))) : nullptr;
+                ioResult(cpu, s, guarded_close(int(s.x[0]), guard));
+            });
+        }},
+        {"_mine_host_arm64_change_fdguard_np", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, UINT32_MAX, [&] {
+                const auto *oldGuard = s.x[1] ? static_cast<const uint64_t *>(cpu.readable(s.x[1], sizeof(uint64_t))) : nullptr;
+                const auto *newGuard = s.x[3] ? static_cast<const uint64_t *>(cpu.readable(s.x[3], sizeof(uint64_t))) : nullptr;
+                auto *flags = outputPointer<int>(cpu, s.x[5]);
+                ioResult(cpu, s, change_fdguard(int(s.x[0]), oldGuard, unsigned(s.x[2]), newGuard, unsigned(s.x[4]), flags));
+            });
+        }},
         {"_mine_host_arm64_exit", [](Cpu &cpu, State &s) { cpu.exit(int(s.x[0]), s.x[1] != 0); }},
         {"_mine_host_arm64_abort", [](Cpu &cpu, State &) { cpu.exit(134); }},
         {"_mine_host_arm64_abort_reason", [](Cpu &cpu, State &s) {
@@ -5884,6 +6692,142 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                     ? const_cast<Limits *>(inputPointer<Limits>(cpu, s.x[2]))
                     : outputPointer<Limits>(cpu, s.x[2]);
                 s.x[0] = limit(operation, int(s.x[1]), address);
+            });
+        }},
+        {"_mine_host_arm64_getpgrp", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_getpgrp");
+        }},
+        {"_mine_host_arm64_setsid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setsid");
+        }},
+        {"_mine_host_arm64_getpgid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_getpgid", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_getsid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_getsid", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_getpriority", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_getpriority", int(s.x[0]), unsigned(s.x[1]));
+        }},
+        {"_mine_host_arm64_nice", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_nice", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_grantpt", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_grantpt", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_posix_openpt", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_posix_openpt", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_unlockpt", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_unlockpt", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_tcgetpgrp", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_tcgetpgrp", int(s.x[0]));
+        }},
+        {"_mine_host_arm64_tcsetpgrp", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_tcsetpgrp", int(s.x[0]), int(s.x[1]));
+        }},
+        {"_mine_host_arm64_setpgid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setpgid", int(s.x[0]), int(s.x[1]));
+        }},
+        {"_mine_host_arm64_seteuid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_seteuid", unsigned(s.x[0]));
+        }},
+        {"_mine_host_arm64_setegid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setegid", unsigned(s.x[0]));
+        }},
+        {"_mine_host_arm64_setreuid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setreuid", unsigned(s.x[0]), unsigned(s.x[1]));
+        }},
+        {"_mine_host_arm64_setregid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setregid", unsigned(s.x[0]), unsigned(s.x[1]));
+        }},
+        {"_mine_host_arm64_setgid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setgid", unsigned(s.x[0]));
+        }},
+        {"_mine_host_arm64_setuid", [](Cpu &cpu, State &s) {
+            s.x[0] = processCall(cpu, "_mine_host_setuid", unsigned(s.x[0]));
+        }},
+        {"_mine_host_arm64_ttyname_r", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, darwin_errno(EFAULT), [&] {
+                const size_t size = s.x[2];
+                auto *out = s.x[1] && size ? static_cast<char *>(cpu.writable(s.x[1], size)) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_ttyname_r", int(s.x[0]), out, size);
+            });
+        }},
+        {"_mine_host_arm64_ptsname_r", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, darwin_errno(EFAULT), [&] {
+                const size_t size = s.x[2];
+                auto *out = s.x[1] && size ? static_cast<char *>(cpu.writable(s.x[1], size)) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_ptsname_r", int(s.x[0]), out, size);
+            });
+        }},
+        {"_mine_host_arm64_getlogin", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const size_t size = s.x[1];
+                auto *out = s.x[0] && size ? static_cast<char *>(cpu.writable(s.x[0], size)) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_getlogin", out, size);
+            });
+        }},
+        {"_mine_host_arm64_getgroups", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const int count = int(s.x[0]);
+                auto *groups = count > 0 && s.x[1]
+                    ? static_cast<gid_t *>(cpu.writable(s.x[1], size_t(count) * sizeof(gid_t))) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_getgroups", count, groups);
+            });
+        }},
+        {"_mine_host_arm64_setgroups", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const int count = int(s.x[0]);
+                const auto *groups = count > 0 && s.x[1]
+                    ? static_cast<const gid_t *>(cpu.readable(s.x[1], size_t(count) * sizeof(gid_t))) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_setgroups", count, groups);
+            });
+        }},
+        {"_mine_host_arm64_initgroups", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                s.x[0] = processCall(cpu, "_mine_host_initgroups", optionalString(cpu, s.x[0]), gid_t(s.x[1]));
+            });
+        }},
+        {"_mine_host_arm64_getgrouplist", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                auto *count = outputPointer<int>(cpu, s.x[3]);
+                const int capacity = count ? *count : 0;
+                auto *groups = capacity > 0 && s.x[2]
+                    ? static_cast<int *>(cpu.writable(s.x[2], size_t(capacity) * sizeof(int))) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_getgrouplist", optionalString(cpu, s.x[0]),
+                                     int(s.x[1]), groups, count);
+            });
+        }},
+        {"_mine_host_arm64_getitimer", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                void *out = s.x[1] ? cpu.writable(s.x[1], 2 * sizeof(DarwinTimeval)) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_getitimer", int(s.x[0]), out);
+            });
+        }},
+        {"_mine_host_arm64_setitimer", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const void *value = s.x[1] ? cpu.readable(s.x[1], 2 * sizeof(DarwinTimeval)) : nullptr;
+                void *old = s.x[2] ? cpu.writable(s.x[2], 2 * sizeof(DarwinTimeval)) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_setitimer", int(s.x[0]), value, old);
+            });
+        }},
+        {"_mine_host_arm64_getloadavg", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                const int count = int(s.x[1]);
+                double *out = count > 0 && count <= 3 && s.x[0]
+                    ? static_cast<double *>(cpu.writable(s.x[0], count * sizeof(double))) : nullptr;
+                s.x[0] = processCall(cpu, "_mine_host_getloadavg", out, count);
+            });
+        }},
+        {"_mine_host_arm64_alarm", [](Cpu &, State &s) { s.x[0] = ::alarm(unsigned(s.x[0])); }},
+        {"_mine_host_arm64_gethostuuid", [](Cpu &cpu, State &s) {
+            using GetUUID = int (*)(unsigned char *);
+            static const auto getUUID = reinterpret_cast<GetUUID>(process_symbol("_mine_host_gethostuuid"));
+            marshal(cpu, s, -1, [&] {
+                auto *out = s.x[0] ? static_cast<unsigned char *>(cpu.writable(s.x[0], 16)) : nullptr;
+                s.x[0] = withDarwinErrno(cpu, [&] { return getUUID(out); });
             });
         }},
         {"_mine_host_arm64_getpid", [](Cpu &, State &s) { s.x[0] = ::getpid(); }},
@@ -5930,6 +6874,38 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 }
                 auto *out = s.x[1] ? cpu.writable(s.x[1], capacity) : nullptr;
                 s.x[0] = withDarwinErrno(cpu, [&] { return get(int(s.x[0]), out, capacity); });
+            });
+        }},
+        {"_mine_host_arm64_proc_pidfdinfo", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, 0, [&] {
+                const int pid = int(s.x[0]), fd = int(s.x[1]), flavor = int(s.x[2]), capacity = int(s.x[4]);
+                const auto output = s.x[3];
+                std::array<std::byte, sizeof(vnode_fdinfowithpath)> record;
+                const auto query = [&] {
+                    return snapshot_proc_pidfdinfo(pid, fd, flavor, output ? record.data() : nullptr, capacity);
+                };
+                const int bytes = withDarwinErrno(cpu, [&] {
+                    return loaderDepth ? query() : cpu.withoutExecutionLock(query);
+                });
+                if (bytes > 0) cpu.write(output, record.data(), bytes);
+                s.x[0] = bytes;
+            });
+        }},
+        {"_mine_host_arm64_proc_regionfilename", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, 0, [&] {
+                const auto pid = int(s.x[0]);
+                const auto address = s.x[1], output = s.x[2];
+                const auto capacity = uint32_t(s.x[3]);
+                std::array<char, PATH_MAX> path;
+                const auto query = [&] {
+                    return snapshot_proc_regionfilename(pid, address, output ? path.data() : nullptr,
+                                                        std::min<uint32_t>(capacity, path.size()));
+                };
+                const int bytes = withDarwinErrno(cpu, [&] {
+                    return loaderDepth ? query() : cpu.withoutExecutionLock(query);
+                });
+                if (bytes > 0) cpu.write(output, path.data(), size_t(bytes) + 1);
+                s.x[0] = bytes;
             });
         }},
         {"_mine_host_arm64_proc_listpids", [](Cpu &cpu, State &s) {
@@ -6994,6 +7970,19 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 return window(context, int64_t(s.x[1]), int32_t(s.x[2]), int32_t(s.x[3]),
                               int32_t(s.x[4]), int32_t(s.x[5]), int32_t(s.x[6]), int(s.x[7]));
             }))) : uint64_t(-1);
+        }},
+        {"_mine_host_arm64_cgl_display", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, kCGLBadValue, [&] {
+                using Display = CGLError (*)(CGLContextObj, CGLPixelFormatObj, uint32_t *);
+                static const auto display = reinterpret_cast<Display>(opengl_symbol("_mine_host_cgl_display"));
+                auto context = reinterpret_cast<CGLContextObj>(cpu.resolveHostHandle(s.x[0]));
+                auto format = reinterpret_cast<CGLPixelFormatObj>(cpu.resolveHostHandle(s.x[1]));
+                auto *out = outputPointer<uint32_t>(cpu, s.x[2]);
+                uint32_t id = 0;
+                auto result = cpu.withoutExecutionLock([&] { return display(context, format, out ? &id : nullptr); });
+                if (!result && out) *out = id;
+                s.x[0] = result;
+            });
         }},
         {"_mine_host_arm64_cgl_direct", [](Cpu &cpu, State &s) {
             using Direct = int (*)(CGLContextObj);
@@ -11291,6 +12280,15 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                 s.x[0]=result;
             });
         }},
+        {"_mine_host_arm64_terminal_control", [](Cpu &cpu, State &s) {
+            using Control = int (*)(int, int, int);
+            static const auto control =
+                reinterpret_cast<Control>(terminal_symbol("_mine_host_terminal_control"));
+            const int fd = int(s.x[0]);
+            const int operation = int(s.x[1]);
+            const int argument = int(s.x[2]);
+            s.x[0] = cpu.withoutExecutionLock([&] { return control(fd, operation, argument); });
+        }},
         {"_mine_host_arm64_gamepads", [](Cpu &cpu,State &s) {
             marshal(cpu,s,-EFAULT,[&] {
                 static auto call=reinterpret_cast<int(*)(mine_gamepad_info *,unsigned)>(gamepad_symbol("_mine_host_gamepads"));
@@ -11529,6 +12527,14 @@ Cpu::HostCall Cpu::hostCall(std::string_view name) {
                     cpu.writable(s.x[0], size_t(capacity) * sizeof(struct mine_power_source)))
                                         : nullptr;
                 s.x[0] = uint64_t(int64_t(sources(values, capacity)));
+            });
+        }},
+        {"_mine_host_arm64_power_external_adapter", [](Cpu &cpu, State &s) {
+            marshal(cpu, s, -1, [&] {
+                using Query = int (*)(struct mine_power_adapter *);
+                const auto query = reinterpret_cast<Query>(power_symbol("_mine_host_power_external_adapter"));
+                auto *adapter = outputPointer<struct mine_power_adapter>(cpu, s.x[0]);
+                s.x[0] = uint64_t(int64_t(query ? query(adapter) : -1));
             });
         }},
         {"_mine_host_arm64_power_watch_open", [](Cpu &, State &s) {

@@ -18,7 +18,9 @@ if(TARGET mine_swift_foundation AND TARGET mine_swift_coremedia AND TARGET mine_
       "${CMAKE_BINARY_DIR}/runtime/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation"
       tools/build_swift_avfoundation.py third_party/swift-avfoundation.lock.json
       src/frameworks/AVFoundation/Swift/AsyncProperty.swift src/frameworks/AVFoundation/AVAsset.m
-      sdk/include/AVFoundation/AVAsset.h sdk/include/module.modulemap VERBATIM)
+      src/frameworks/AVFoundation/AssetReader.m src/frameworks/AVFoundation/MineMovieBox.h
+      sdk/include/AVFoundation/AVAsset.h sdk/include/AVFoundation/AVAssetTrack.h
+      sdk/include/module.modulemap VERBATIM)
   add_custom_target(mine_swift_avfoundation ALL DEPENDS "${MINE_SWIFT_AVFOUNDATION_BUILD}/build-record.json"
     "${MINE_SWIFT_AVFOUNDATION_RUNTIME}" "${MINE_SWIFT_AVFOUNDATION_MODULE}")
   add_dependencies(mine_swift_avfoundation mine_swift_foundation mine_swift_coremedia mine_swift_concurrency)

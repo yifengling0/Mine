@@ -88,6 +88,11 @@ TISInputSourceRef TISCopyCurrentKeyboardLayoutInputSource(void){return copySourc
 TISInputSourceRef TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void){return copySource(MINE_KEYBOARD_ASCII);}
 TISInputSourceRef TISCopyInputMethodKeyboardLayoutOverride(void){return NULL;}
 uint8_t LMGetKbdType(void){return MINE_KEYBOARD_UNKNOWN_TYPE;}
+uint8_t LMGetKbdLast(void) {
+    // Host input is exposed as a single logical keyboard with no physical
+    // model identifier. Use the same default as the keyboard layout path.
+    return LMGetKbdType();
+}
 CFTypeRef TISGetInputSourceProperty(TISInputSourceRef value,CFStringRef property){
  if(![(id)value isKindOfClass:MineTISSource.class]||!property)return NULL;MineTISSource *source=(id)value;
  if([(id)property isEqual:(id)kTISPropertyInputSourceType])return kTISTypeKeyboardLayout;

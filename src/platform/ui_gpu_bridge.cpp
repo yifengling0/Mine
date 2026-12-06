@@ -2,6 +2,7 @@
 // Each UI renderer owns a separate EGL context. A host call restores the
 // application's previous EGL/CGL context before returning to guest code.
 #include "ui_gpu.hpp"
+#ifndef __OHOS__
 #include "web_frame.hpp"
 #include "window_gl.hpp"
 #include "screen_window.hpp"
@@ -14,6 +15,12 @@
 #include <drm_fourcc.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#else
+#include "native_drawable.h"
+#include <hilog/log.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl32.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <list>
@@ -31,19 +38,46 @@
 #include <unordered_map>
 #include <map>
 namespace mine {
+#ifdef __OHOS__
+uintptr_t window_symbol(const std::string &);
+uint32_t wayland_native_drawable_surface(int64_t window);
+bool wayland_native_drawable_commit(int64_t window);
+#endif
 namespace {
+#ifdef __OHOS__
+constexpr EGLenum uiClientApi = EGL_OPENGL_ES_API;
+constexpr EGLint uiRenderableType = EGL_OPENGL_ES3_BIT;
+constexpr EGLint uiContextAttributes[] = {
+    EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE
+};
+#else
+constexpr EGLenum uiClientApi = EGL_OPENGL_API;
+constexpr EGLint uiRenderableType = EGL_OPENGL_BIT;
+constexpr EGLint uiContextAttributes[] = {
+    EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+    EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE
+};
+#endif
 struct Backend {
     EGLDisplay display=EGL_NO_DISPLAY;
     explicit Backend(bool window) {
+#ifdef __OHOS__
+        (void)window;
+        const auto candidate = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        if (candidate != EGL_NO_DISPLAY && eglInitialize(candidate, nullptr, nullptr))
+            display = candidate;
+#else
         void *native=window?wayland_gl_display():nullptr;
         if(window && !native)return;
         display=egl_devices::initialize(window?EGL_PLATFORM_WAYLAND_KHR:EGL_PLATFORM_SURFACELESS_MESA,native).value;
+#endif
     }
 };
 Backend &backend(bool window) {
     if(window){static Backend value(true);return value;}
     static Backend value(false);return value;
 }
+#ifndef __OHOS__
 struct ExternalImageApi {
     using BindImage=void(*)(GLenum,void*);
     PFNEGLCREATEIMAGEKHRPROC createImage=nullptr;
@@ -129,35 +163,48 @@ struct ImportedImage {
 };
 constexpr size_t maxImportedImages=16;
 constexpr uint64_t maxImportedBytes=64u*1024u*1024u;
+#endif
 UIWindowDamage unite(UIWindowDamage a, UIWindowDamage b) {
     if (a.empty()) return b;
     if (b.empty()) return a;
     return {std::min(a.left,b.left),std::min(a.top,b.top),std::max(a.right,b.right),std::max(a.bottom,b.bottom)};
 }
+#ifndef __OHOS__
 std::array<EGLint, 4> eglRectangle(UIWindowDamage damage, uint32_t height) {
     return {damage.left,int(height)-damage.bottom,damage.right-damage.left,damage.bottom-damage.top};
 }
 uint64_t pixels(UIWindowDamage damage) {
     return uint64_t(damage.right-damage.left)*uint64_t(damage.bottom-damage.top);
 }
+#endif
 struct UIContext {
     EGLDisplay display=EGL_NO_DISPLAY;
     EGLContext context=EGL_NO_CONTEXT;
     EGLSurface surface=EGL_NO_SURFACE;
     uint64_t renderer=0;
+#ifdef __OHOS__
+    int64_t window = 0;
+    uint32_t scale = 1;
+    std::vector<uint32_t> bitmap;
+    bool lastPresentShared = false;
+#else
     std::shared_ptr<WaylandUIWindow> window;
+#endif
     std::thread::id owner=std::this_thread::get_id();
     uint32_t width=0,height=0;
+    UIWindowDamage pendingDamage;
+#ifndef __OHOS__
     bool directResolve=false;
     bool queryBufferAge=false;
     PFNEGLSETDAMAGEREGIONKHRPROC setDamageRegion=nullptr;
     PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC swapWithDamage=nullptr;
-    UIWindowDamage pendingDamage;
     std::array<UIWindowDamage,4> damageHistory{};
     unsigned damageFrames=0;
+#endif
     bool batching=false,batchFailed=false;
     uint64_t recorded=0,replayed=0,flushes=0;
     std::vector<std::function<int()>> pending;
+#ifndef __OHOS__
     bool identityQueried=false;
     std::string physicalDevice;
     std::map<uint64_t,int> producerDevices;
@@ -165,6 +212,7 @@ struct UIContext {
     std::optional<ExternalImageApi> externalImageApi;
     std::list<std::unique_ptr<ImportedImage>> importedImages;
     uint64_t importedBytes=0,importCreates=0,importHits=0,importEvictions=0;
+#endif
     std::mutex retirementMutex;
     std::vector<uint64_t> retiredRasters;
     void drainRetiredRasters() {
@@ -172,11 +220,14 @@ struct UIContext {
         { std::lock_guard guard(retirementMutex);retired.swap(retiredRasters); }
         for(uint64_t raster:retired)mine_ui_gpu_raster_release(renderer,raster);
     }
+    UIWindowDamage fullDamage() const { return {0,0,int(width),int(height)}; }
+#ifdef __OHOS__
+    void invalidateDamage() { pendingDamage = fullDamage(); }
+#else
     bool cacheImports=[] {
         const char *value=std::getenv("MINE_GPU_UI_IMPORT_CACHE");
         return !value||std::strcmp(value,"0");
     }();
-    UIWindowDamage fullDamage() const { return {0,0,int(width),int(height)}; }
     void invalidateDamage() {
         damageFrames=0;
         pendingDamage=fullDamage();
@@ -235,10 +286,13 @@ struct UIContext {
         auto found=entries->second.find(modifier);
         return found!=entries->second.end()?found->second:0;
     }
+#endif
     ~UIContext() {
         // EGLImages need no current GL context. Normal destroy() first removes
         // their registered textures while this renderer's context is current.
+#ifndef __OHOS__
         importedImages.clear();
+#endif
         if(surface!=EGL_NO_SURFACE)eglDestroySurface(display,surface);
         if(context!=EGL_NO_CONTEXT)eglDestroyContext(display,context);
     }
@@ -255,11 +309,11 @@ struct Current {
     explicit Current(UIContext &value,bool unbindOnExit=false):ui(value),forceUnbind(unbindOnExit) {
         if(ui.owner!=std::this_thread::get_id())return;
         if(priorContext==ui.context && priorDisplay==ui.display &&
-           priorDraw==ui.surface && priorRead==ui.surface && priorAPI==EGL_OPENGL_API) {
+           priorDraw==ui.surface && priorRead==ui.surface && priorAPI==uiClientApi) {
             active=true;
             alreadyCurrent=true;
         } else {
-            active=eglBindAPI(EGL_OPENGL_API) &&
+            active=eglBindAPI(uiClientApi) &&
                 eglMakeCurrent(ui.display,ui.surface,ui.surface,ui.context);
         }
         if(active && ui.pending.empty())ui.drainRetiredRasters();
@@ -273,14 +327,14 @@ struct Current {
         // Recorded draws use one EGL binding during replay. Control then
         // returns to the guest, which can issue its own EGL/GL calls.
         if(priorContext!=EGL_NO_CONTEXT && priorContext!=ui.context) {
-            if(priorAPI!=EGL_OPENGL_API) {
+            if(priorAPI!=uiClientApi) {
                 eglMakeCurrent(ui.display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
                 eglBindAPI(priorAPI);
             }
             eglMakeCurrent(priorDisplay,priorDraw,priorRead,priorContext);
         } else {
             eglMakeCurrent(ui.display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
-            if(priorAPI!=EGL_OPENGL_API)eglBindAPI(priorAPI);
+            if(priorAPI!=uiClientApi)eglBindAPI(priorAPI);
         }
     }
 };
@@ -302,7 +356,14 @@ int flushPending(UIContext &ui) {
         UIReplayScope scope(ui.renderer, UIReplayScope::ErrorChecks::AtReplayEnd);
         if(!scope.active()) {ui.pending.clear();ui.batchFailed=true;return -1;}
         for(const auto &draw:ui.pending) {
-            if(draw()) {ui.pending.clear();ui.batchFailed=true;return -1;}
+            if(draw()) {
+#ifdef __OHOS__
+                if(std::getenv("MINE_TRACE_GPU_UI"))
+                    OH_LOG_Print(LOG_APP, LOG_WARN, 0x1200, "MineGPU", "Batch failed after %{public}llu draws (%{public}s)",
+                                 (unsigned long long)ui.replayed, draw.target_type().name());
+#endif
+                ui.pending.clear();ui.batchFailed=true;return -1;
+            }
             ++ui.replayed;
         }
         if(scope.checkDrawErrors()) {ui.pending.clear();ui.batchFailed=true;return -1;}
@@ -325,6 +386,8 @@ int batchEnd(uint64_t h) {
         else {
             Current current(*ui,true);
             if(current.active)result=flushPending(*ui);
+            else if (std::getenv("MINE_TRACE_GPU_UI"))
+                std::fprintf(stderr, "mine: GPU UI batch context activation failed (EGL 0x%04x)\n", eglGetError());
         }
     }
     if(eglGetCurrentContext()==ui->context)
@@ -415,7 +478,14 @@ int host_gradient(uint64_t h,const mine_ui_gpu_state *s,const struct mine_ui_gpu
         requirePayload(s&&bounds&&gradient&&(!count||stops));
         std::vector<mine_ui_gpu_gradient_stop> saved;if(count)saved.assign(stops,stops+count);
         return [h,state=*s,area=*bounds,parameters=*gradient,colors=std::move(saved)] {
-            return mine_ui_gpu_gradient(h,&state,&area,&parameters,colors.data(),colors.size());
+            int result=mine_ui_gpu_gradient(h,&state,&area,&parameters,colors.data(),colors.size());
+#ifdef __OHOS__
+            if (result && std::getenv("MINE_TRACE_GPU_UI") && !colors.empty())
+                OH_LOG_Print(LOG_APP,LOG_WARN,0x1200,"MineGPU",
+                    "Gradient rejected kind=%{public}u options=%{public}u blend=%{public}u stops=%{public}zu alpha=%{public}g..%{public}g extent=%{public}gx%{public}g",
+                    parameters.radial,parameters.reserved,state.blend,colors.size(),colors.front().alpha,colors.back().alpha,area.width,area.height);
+#endif
+            return result;
         };
     });
 }
@@ -436,12 +506,18 @@ uint64_t create(uint32_t width,uint32_t height,uint32_t samples,int64_t window=0
     auto ui=std::make_shared<UIContext>();ui->display=backend(window!=0).display;
     if(ui->display==EGL_NO_DISPLAY)return 0;
     EGLenum priorAPI=eglQueryAPI();
-    if(!eglBindAPI(EGL_OPENGL_API))return 0;
-    const EGLint attributes[]={EGL_SURFACE_TYPE,window?EGL_WINDOW_BIT:EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE,EGL_OPENGL_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+    if(!eglBindAPI(uiClientApi))return 0;
+#ifdef __OHOS__
+    const bool windowSurface = false;
+#else
+    const bool windowSurface = window != 0;
+#endif
+    const EGLint attributes[]={EGL_SURFACE_TYPE,windowSurface?EGL_WINDOW_BIT:EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE,uiRenderableType,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
     EGLConfig config=nullptr;EGLint count=0;
     if(!eglChooseConfig(ui->display,attributes,&config,1,&count) || !count){eglBindAPI(priorAPI);return 0;}
-    if(window) {
+#ifndef __OHOS__
+    if(windowSurface) {
         auto hasValue=[&](EGLint attribute,EGLint expected) {
             EGLint actual=0;
             return eglGetConfigAttrib(ui->display,config,attribute,&actual)&&actual==expected;
@@ -450,20 +526,27 @@ uint64_t create(uint32_t width,uint32_t height,uint32_t samples,int64_t window=0
             hasValue(EGL_GREEN_SIZE,8)&&hasValue(EGL_BLUE_SIZE,8)&&hasValue(EGL_ALPHA_SIZE,8)&&
             hasValue(EGL_SAMPLE_BUFFERS,0);
     }
-    const EGLint core[]={EGL_CONTEXT_MAJOR_VERSION,3,EGL_CONTEXT_MINOR_VERSION,3,
-        EGL_CONTEXT_OPENGL_PROFILE_MASK,EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,EGL_NONE};
-    ui->context=eglCreateContext(ui->display,config,EGL_NO_CONTEXT,core);
+#endif
+    ui->context=eglCreateContext(ui->display,config,EGL_NO_CONTEXT,uiContextAttributes);
     eglBindAPI(priorAPI);
     if(ui->context==EGL_NO_CONTEXT)return 0;
-    if(window) {
+#ifndef __OHOS__
+    if(windowSurface) {
         ui->window=wayland_ui_create(window,width,height,scale);if(!ui->window)return 0;
         ui->surface=eglCreatePlatformWindowSurface(ui->display,config,ui->window->window,nullptr);
-    } else {
+    } else
+#endif
+    {
         const EGLint pbuffer[]={EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE};
         ui->surface=eglCreatePbufferSurface(ui->display,config,pbuffer);
     }
     if(ui->surface==EGL_NO_SURFACE)return 0;
     ui->width=width*scale;ui->height=height*scale;
+#ifdef __OHOS__
+    ui->window = window;
+    ui->scale = scale;
+    ui->invalidateDamage();
+#else
     if(ui->window) {
         ui->invalidateDamage();
         const char *extensions=eglQueryString(ui->display,EGL_EXTENSIONS);
@@ -475,8 +558,10 @@ uint64_t create(uint32_t width,uint32_t height,uint32_t samples,int64_t window=0
         else if(egl_devices::extension(extensions,"EGL_EXT_swap_buffers_with_damage"))
             ui->swapWithDamage=reinterpret_cast<PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC>(eglGetProcAddress("eglSwapBuffersWithDamageEXT"));
     }
+#endif
     {
         Current current(*ui);if(!current.active)return 0;
+#ifndef __OHOS__
         if (ui->window) {
             // Let the Wayland EGL driver pace queued buffers against the
             // compositor. Keep this opt-in because swap can block the guest
@@ -493,6 +578,7 @@ uint64_t create(uint32_t width,uint32_t height,uint32_t samples,int64_t window=0
             if (paced && std::getenv("MINE_TRACE_GPU_UI"))
                 std::fprintf(stderr,"mine: GPU UI swap interval=%d\n",interval);
         }
+#endif
         ui->renderer=mine_ui_gpu_create(ui->width,ui->height,samples);
         if(ui->renderer && std::getenv("MINE_TRACE_GPU_UI")) {
             auto string=reinterpret_cast<PFNGLGETSTRINGPROC>(eglGetProcAddress("glGetString"));
@@ -501,30 +587,48 @@ uint64_t create(uint32_t width,uint32_t height,uint32_t samples,int64_t window=0
         }
     }
     if(!ui->renderer)return 0;
-    decode_note_egl_display(ui->display,window!=0);
+#ifndef __OHOS__
+    decode_note_egl_display(ui->display,windowSurface);
+#endif
     std::lock_guard guard(contextsMutex);contexts[ui->renderer]=ui;return ui->renderer;
 }
 uint64_t createOffscreen(uint32_t w,uint32_t h,uint32_t samples) { return create(w,h,samples); }
 uint64_t createWindow(int64_t window,uint32_t w,uint32_t h,uint32_t scale,uint32_t samples) { return create(w,h,samples,window,scale); }
 static int releaseRenderer(uint64_t handle,int64_t closingWindow) {
     auto ui=lookup(handle);
+#ifdef __OHOS__
+    if (!ui || (closingWindow && ui->window != closingWindow)) return -1;
+#else
     if(!ui || (closingWindow && (!ui->window || ui->window->parent!=closingWindow)))return -1;
+#endif
     {
         Current current(*ui,true);if(!current.active)return -1;
         flushPending(*ui); // failed frames still release their original resources
         ui->pending.clear();ui->batching=false;ui->batchFailed=false;
+#ifdef __OHOS__
+        if (ui_gpu_destroy_renderer(handle, ui->display, EGL_NO_SURFACE)) return -1;
+#else
         ui->clearImports();
         if(closingWindow && current.priorContext==ui->context)return -1;
         if(ui_gpu_destroy_renderer(handle,ui->display,closingWindow ? ui->surface : EGL_NO_SURFACE))return -1;
         if(closingWindow)ui->surface=EGL_NO_SURFACE;
+#endif
     }
+#ifndef __OHOS__
     web_frame_renderer_destroyed(handle);
+#endif
     { std::lock_guard guard(contextsMutex);contexts.erase(handle); }
     if(closingWindow) {
+#ifdef __OHOS__
+        using CloseWindow = void (*)(int64_t);
+        const auto close = reinterpret_cast<CloseWindow>(window_symbol("_mine_host_window_close"));
+        close(closingWindow);
+#else
         // Current has unbound the surface. Destroy the native Wayland objects
         // and flush their requests before the unbound EGLContext is destroyed.
         wayland_close_window(closingWindow);
         ui->window.reset();
+#endif
     }
     return 0;
 }
@@ -533,7 +637,13 @@ int closeWindow(uint64_t handle,int64_t number) { return number ? releaseRendere
 int resizeWindow(uint64_t h,uint32_t width,uint32_t height,uint32_t scale) {
     auto ui=lookup(h);if(!ui || !ui->window)return -1;
     Current current(*ui);if(!current.active || flushPending(*ui))return -1;
+#ifdef __OHOS__
+    if (!width || !height || scale < 1 || scale > 8 || width > 16384 / scale || height > 16384 / scale)
+        return -1;
+    ui->scale = scale;
+#else
     if(!wayland_ui_update(ui->window,width,height,scale))return -1;
+#endif
     if(mine_ui_gpu_resize(h,width*scale,height*scale))return -1;
     if(ui->width!=width*scale || ui->height!=height*scale) {
         ui->width=width*scale;ui->height=height*scale;
@@ -543,6 +653,56 @@ int resizeWindow(uint64_t h,uint32_t width,uint32_t height,uint32_t scale) {
 }
 int presentWindow(uint64_t h) {
     auto ui=lookup(h);if(!ui || !ui->window)return -1;
+#ifdef __OHOS__
+    Current current(*ui);
+    if (!current.active || flushPending(*ui)) return -1;
+    const uint32_t surface = wayland_native_drawable_surface(ui->window);
+    if (surface && ohos::HasDrawable(surface, ui->width, ui->height)) {
+        uint32_t texture = 0, width = 0, height = 0;
+        if (!mine_ui_gpu_texture(h, &texture, &width, &height) &&
+            ohos::PresentDrawable(surface, texture, width, height) &&
+            wayland_native_drawable_commit(ui->window)) {
+            if (!ui->lastPresentShared && std::getenv("MINE_TRACE_GPU_UI"))
+                std::fprintf(stderr, "mine: GLES NativeImage window=%lld size=%ux%u readbacks=0\n",
+                             static_cast<long long>(ui->window), width, height);
+            ui->lastPresentShared = true;
+            ui->pendingDamage = {};
+            return 0;
+        }
+    }
+    if (ui->lastPresentShared) {
+        ui->lastPresentShared = false;
+        ui->invalidateDamage();
+    }
+    const size_t count = size_t(ui->width) * ui->height;
+    try {
+        if (ui->bitmap.size() != count) {
+            ui->bitmap.resize(count);
+            ui->invalidateDamage();
+        }
+    } catch (const std::bad_alloc &) {
+        return -1;
+    }
+    if (!ui->pendingDamage.empty() &&
+        ui_gpu_readback_region(h, ui->bitmap.data(), ui->bitmap.size(), ui->pendingDamage))
+        return -1;
+    using Present = int (*)(int64_t, int32_t, int32_t, int32_t, const uint32_t *);
+    const auto present = reinterpret_cast<Present>(window_symbol("_mine_host_window_present_scaled"));
+    const int result = present(ui->window, ui->width / ui->scale, ui->height / ui->scale,
+                               ui->scale, ui->bitmap.data());
+    if (!result) {
+        ui->pendingDamage = {};
+        if (std::getenv("MINE_TRACE_GPU_UI")) {
+            mine_ui_gpu_stats stats {};
+            if (!mine_ui_gpu_get_stats(h, &stats) && stats.readbacks == 1) {
+                std::fprintf(stderr, "mine: GLES UI first frame window=%lld size=%ux%u draw_calls=%llu\n",
+                             static_cast<long long>(ui->window), ui->width, ui->height,
+                             static_cast<unsigned long long>(stats.draw_calls));
+            }
+        }
+    }
+    return result;
+#else
     std::lock_guard guard(ui->window->mutex);if(!ui->window->alive)return -1;
     Current current(*ui,true);if(!current.active || flushPending(*ui))return -1;
     const auto full=ui->fullDamage();
@@ -612,6 +772,7 @@ int presentWindow(uint64_t h) {
             (unsigned long long)stats.glyphs,(unsigned long long)stats.readbacks,(unsigned long long)stats.upload_bytes);
     }
     return 0;
+#endif
 }
 #define WRAP(ret,name,params,args,failure) static ret host_##name params { auto ui=lookup(h);if(!ui)return failure;Current current(*ui);if(!current.active || flushPending(*ui))return failure;return mine_ui_gpu_##name args; }
 WRAP(int,resize,(uint64_t h,uint32_t w,uint32_t height),(h,w,height),-1)
@@ -671,6 +832,15 @@ WRAP(int,readback,(uint64_t h,uint32_t *pixels,uint32_t count),(h,pixels,count),
 #undef WRAP
 static int host_font_draw(uint64_t h,uint64_t font,const mine_glyph *glyphs,uint32_t count,
                           const mine_text_target *target,uint64_t mask) {
+#if defined(__OHOS__) && !defined(MINE_OHOS_GPU_FONTS)
+    (void)h;
+    (void)font;
+    (void)glyphs;
+    (void)count;
+    (void)target;
+    (void)mask;
+    return -1;
+#else
     auto ui=lookup(h);
     if(!ui || !target || target->mask || (count && !glyphs))return -1;
     if(ui->batching && ui->batchFailed)return -1;
@@ -694,6 +864,7 @@ static int host_font_draw(uint64_t h,uint64_t font,const mine_glyph *glyphs,uint
                 }
             },ui.get());
     return font_draw_gpu(h,font,glyphs,count,target,mask);
+#endif
 }
 }
 uintptr_t ui_gpu_bridge_symbol(const std::string &name) {
@@ -712,6 +883,7 @@ uintptr_t ui_gpu_bridge_symbol(const std::string &name) {
 #undef ENTRY
     return 0;
 }
+#ifndef __OHOS__
 void ui_gpu_remember_peer(uint64_t handle,const std::shared_ptr<mine_gfx_peer_wake>& wake) {
     if (auto ui=lookup(handle); ui && ui->window) wayland_ui_remember_peer(ui->window,wake);
 }
@@ -881,5 +1053,6 @@ int ui_gpu_draw_dmabuf(uint64_t handle,const mine_ui_gpu_state*state,mine_gfx_dm
     return 0;
 }
 bool ui_gpu_has_window(uint64_t handle){auto ui=lookup(handle);return ui&&bool(ui->window);}
+#endif
 
 }

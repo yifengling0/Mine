@@ -40,6 +40,10 @@ public struct ButtonRole: Equatable, Hashable, Sendable {
     private let kind: UInt8
     public static var cancel: Self { Self(kind: 0) }
     public static var destructive: Self { Self(kind: 1) }
+    @available(macOS 26.0, *)
+    public static let confirm = Self(kind: 2)
+    @available(macOS 26.0, *)
+    public static let close = Self(kind: 3)
 }
 
 public struct ButtonRepeatBehavior: Hashable, Sendable {
@@ -146,6 +150,7 @@ extension LabelStyle where Self == IconOnlyLabelStyle { public static var iconOn
 
 private struct PrimitiveButton<Label: View>: PrimitiveView {
     let action: () -> Void
+    let role: ButtonRole?
     let label: Label
     let padding: CGSize
     let bezel: Bool
@@ -154,8 +159,12 @@ private struct PrimitiveButton<Label: View>: PrimitiveView {
         let value = view.value.value
         let child = Label._makeView(view: view[\.label], inputs: .init(context: inputs.context,
                                         path: inputs.path + "/primitive-label")).node
+        let environment = inputs.context.environment
+        let scale = environment.controlSize.scale
+        let inset = CGSize(width: value.padding.width * scale, height: value.padding.height * scale)
         let layout = ButtonPresentation(path: inputs.path, action: value.action,
-            inset: value.padding, bezel: value.bezel, border: inputs.context.environment._buttonBorderShape, repeats: inputs.context.environment.buttonRepeatBehavior == .enabled)
+            inset: inset, bezel: value.bezel, border: environment._buttonBorderShape,
+            repeats: environment.buttonRepeatBehavior == .enabled, role: value.role)
         let node = LayoutNode(.button(layout), children: [child])
         node.enabled = inputs.context.environment.isEnabled
         if value.prominent { node.controlTint = inputs.context.environment.tintColor ?? .accentColor }
@@ -170,26 +179,39 @@ private struct PrimitiveButton<Label: View>: PrimitiveView {
 public struct PlainButtonStyle: PrimitiveButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
-        PrimitiveButton(action: configuration.action, label: configuration.label, padding: .zero, bezel: false)
+        PrimitiveButton(action: configuration.action, role: configuration.role,
+                        label: configuration.label, padding: .zero, bezel: false)
     }
 }
 public struct BorderlessButtonStyle: PrimitiveButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
-        PrimitiveButton(action: configuration.action, label: configuration.label,
+        PrimitiveButton(action: configuration.action, role: configuration.role, label: configuration.label,
                         padding: CGSize(width: 3, height: 2), bezel: false)
+    }
+}
+
+public struct LinkButtonStyle: PrimitiveButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        PrimitiveButton(action: configuration.action, role: configuration.role,
+                        label: configuration.label.foregroundStyle(Color.accentColor),
+                        padding: .zero, bezel: false)
     }
 }
 public struct BorderedButtonStyle: PrimitiveButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
-        PrimitiveButton(action: configuration.action, label: configuration.label, padding: CGSize(width: 10, height: 6), bezel: true)
+        PrimitiveButton(action: configuration.action, role: configuration.role,
+                        label: configuration.label, padding: CGSize(width: 10, height: 6), bezel: true)
     }
 }
 public struct BorderedProminentButtonStyle: PrimitiveButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
-        PrimitiveButton(action: configuration.action, label: configuration.label, padding: CGSize(width: 10, height: 6),
+        PrimitiveButton(action: configuration.action, role: configuration.role,
+                        label: configuration.label, padding: CGSize(width: 10, height: 6),
                         bezel: true, prominent: true)
     }
 }
@@ -199,12 +221,13 @@ extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle { publ
 public struct DefaultButtonStyle: PrimitiveButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View {
-        PrimitiveButton(action: configuration.action, label: configuration.label,
+        PrimitiveButton(action: configuration.action, role: configuration.role, label: configuration.label,
                         padding: CGSize(width: 10, height: 6), bezel: true)
     }
 }
 extension PrimitiveButtonStyle where Self == PlainButtonStyle { public static var plain: Self { Self() } }
 extension PrimitiveButtonStyle where Self == BorderlessButtonStyle { public static var borderless: Self { Self() } }
+extension PrimitiveButtonStyle where Self == LinkButtonStyle { public static var link: Self { Self() } }
 extension PrimitiveButtonStyle where Self == DefaultButtonStyle { public static var automatic: Self { Self() } }
 
 struct DefaultToggle<Label: View>: PrimitiveView {
@@ -220,6 +243,7 @@ struct DefaultToggle<Label: View>: PrimitiveView {
         node.enabled = inputs.context.environment.isEnabled
         node.drawsSwitch = value.drawsSwitch
         node.controlTint = inputs.context.environment.tintColor
+        node.controlScale = inputs.context.environment.controlSize.scale
         node.focusTarget = FocusTarget(path: inputs.path, enabled: node.enabled, activate: { value.isOn.wrappedValue.toggle() })
         return .init(node)
     }
@@ -288,4 +312,5 @@ package struct ButtonPresentation {
     let bezel: Bool
     let border: ButtonBorderShape
     let repeats: Bool
+    var role: ButtonRole? = nil
 }

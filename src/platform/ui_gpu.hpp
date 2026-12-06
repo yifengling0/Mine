@@ -49,6 +49,10 @@ struct UIWindowDamage {
 };
 int ui_gpu_present_window(uint64_t handle, uint32_t width, uint32_t height, bool &directResolve,
                           const UIWindowDamage &repair);
+#ifdef __OHOS__
+int ui_gpu_readback_region(uint64_t handle, uint32_t *pixels, size_t capacity,
+                           const UIWindowDamage &damage);
+#endif
 uintptr_t ui_gpu_symbol(const std::string &name);
 uintptr_t ui_gpu_bridge_symbol(const std::string &name);
 struct UIDisplayModifiers {

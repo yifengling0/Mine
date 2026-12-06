@@ -123,9 +123,10 @@ int main(void) {
         [background addSubview:view];
         NSPoint point=NSMakePoint(-2,3);CHECK(NSEqualPoints([view convertPointFromBacking:[view convertPointToBacking:point]],point));
         CHECK(NSEqualRects([view convertRectFromBacking:[view convertRectToBacking:view.bounds]],view.bounds));
+        value=1;[view.openGLContext setValues:&value forParameter:NSOpenGLCPSwapInterval];
+        value=2;CHECK(CGLSetParameter(view.openGLContext.CGLContextObj,kCGLCPSwapInterval,&value)==kCGLBadValue);
+        [view.openGLContext getValues:&value forParameter:NSOpenGLCPSwapInterval];CHECK(value==1);
         value=0;[view.openGLContext setValues:&value forParameter:NSOpenGLCPSwapInterval];
-        value=1;CHECK(CGLSetParameter(view.openGLContext.CGLContextObj,kCGLCPSwapInterval,&value)==kCGLBadValue);
-        [view.openGLContext getValues:&value forParameter:NSOpenGLCPSwapInterval];CHECK(!value);
         GLWindowDelegate *delegate=[GLWindowDelegate new];delegate.view=view;window.delegate=delegate;
         CHECK([window makeFirstResponder:view]);[window makeKeyAndOrderFront:nil];[NSApp run];
         CHECK(delegate.closed);[view releaseGLObjects];window.delegate=nil;[delegate release];[window release];

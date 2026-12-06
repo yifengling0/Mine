@@ -1,0 +1,32 @@
+{
+  "repository": "https://github.com/miniupnp/libnatpmp",
+  "revision": "134fc89e2781e154e40042641f4d8bcbe42579f1",
+  "license": "BSD-3-Clause",
+  "sources": [
+    {
+      "path": "natpmp.c",
+      "upstream_sha256": "c58d53e1c308f5bfe8f560b4d28fe7ce2fb4ba0d0f04ea36893b8dd019460e02",
+      "sha256": "1b46b5a215c5fad825102846d13501a5dba593388f0b11891f379e593de709a0"
+    },
+    {
+      "path": "natpmp.h",
+      "upstream_sha256": "dc343c138993abed38a4043c367f37e5f1d857b14aceff873ce79f8c090556d8",
+      "sha256": "dc343c138993abed38a4043c367f37e5f1d857b14aceff873ce79f8c090556d8"
+    },
+    {
+      "path": "natpmp_declspec.h",
+      "upstream_sha256": "2482a28976e3886a031d1358d044ab4f0fb89cae4ff741864ff797e199af17b2",
+      "sha256": "5af9c14e79c68e7a0ad4d43b4357c14ed7787a174354cf7e69918437c88d911d"
+    },
+    {
+      "path": "getgateway.h",
+      "upstream_sha256": "8de78c3172fd21562889b77b0cddb03d7f9768d507264553b8836cb1cb288e71",
+      "sha256": "8de78c3172fd21562889b77b0cddb03d7f9768d507264553b8836cb1cb288e71"
+    },
+    {
+      "path": "LICENSE",
+      "upstream_sha256": "7184f1e2114b518440962e7de67f0b9d5faa3789ba1f1a7ff33159bd26834b06",
+      "sha256": "7184f1e2114b518440962e7de67f0b9d5faa3789ba1f1a7ff33159bd26834b06"
+    }
+  ]
+}

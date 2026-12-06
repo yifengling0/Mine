@@ -8,6 +8,9 @@
 @public void *info;const void *bytes;size_t length;CGDataProviderReleaseDataCallback releaseData;
     CFDataRef backingData;
     CGDataProviderSequentialCallbacks sequential;
+    CGDataProviderReleaseBytePointerCallback releaseBytePointer;
+    CGDataProviderReleaseInfoCallback releaseDirectInfo;
+    void *copiedDirectBytes;
 }
 @end
 

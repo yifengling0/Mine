@@ -59,6 +59,9 @@ static int32_t regionKeyword(const char *locale, char *value, int32_t size, UErr
 static int32_t calendarKeyword(const char *locale, char *value, int32_t size, UErrorCode *error) {
     return uloc_getKeywordValue(locale, "calendar", value, size, error);
 }
+static int32_t languageTag(const char *locale, char *value, int32_t size, UErrorCode *error) {
+    return uloc_toLanguageTag(locale, value, size, false, error);
+}
 static NSCharacterSet *exemplars(const char *locale) {
     UErrorCode error = U_ZERO_ERROR;
     ULocaleData *data = ulocdata_open(locale, &error);
@@ -175,6 +178,46 @@ static NSCharacterSet *exemplars(const char *locale) {
 }
 + (NSString *)canonicalLocaleIdentifierFromString:(NSString *)s {
     return s.length ? field(s, uloc_canonicalize) : s;
+}
++ (NSString *)canonicalLanguageIdentifierFromString:(NSString *)s {
+    return s.length ? field([self canonicalLocaleIdentifierFromString:s] ?: s, languageTag) : s;
+}
++ (NSString *)mineLanguageIdentifier:(NSString *)identifier maximize:(BOOL)maximize {
+    if (!identifier.length) return identifier;
+    NSString *expanded = field(identifier, maximize ? uloc_addLikelySubtags : uloc_minimizeSubtags);
+    return field(expanded ?: identifier, languageTag) ?: identifier;
+}
++ (NSString *)localeIdentifierFromComponents:(NSDictionary<NSString *, NSString *> *)components {
+    if (![components isKindOfClass:NSDictionary.class])
+        mineRaise(NSInvalidArgumentException, @"Locale identifier requires a dictionary of components");
+    NSArray *baseKeys = @[NSLocaleLanguageCode, NSLocaleScriptCode, NSLocaleCountryCode, NSLocaleVariantCode];
+    NSMutableString *identifier = [NSMutableString string];
+    NSString *language = components[NSLocaleLanguageCode], *script = components[NSLocaleScriptCode];
+    NSString *country = components[NSLocaleCountryCode], *variant = components[NSLocaleVariantCode];
+    for (NSString *key in baseKeys) {
+        if (!components[key] || [components[key] isKindOfClass:NSString.class]) continue;
+        mineRaise(NSInvalidArgumentException, @"Locale components must be strings");
+    }
+    if (language.length) [identifier appendString:language];
+    if (script.length) [identifier appendFormat:@"_%@", script];
+    if (country.length || variant.length) [identifier appendFormat:@"_%@", country ?: @""];
+    if (variant.length) [identifier appendFormat:@"_%@", variant];
+
+    NSMutableArray *keywords = [NSMutableArray array];
+    NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@"@;="];
+    for (id key in components) {
+        if (![key isKindOfClass:NSString.class] || [baseKeys containsObject:key] ||
+            [key hasPrefix:@"kCFLocale"]) continue;
+        NSString *value = components[key];
+        if (![value isKindOfClass:NSString.class] || !value.length ||
+            [key rangeOfCharacterFromSet:separators].location != NSNotFound ||
+            [value rangeOfCharacterFromSet:separators].location != NSNotFound)
+            continue;
+        [keywords addObject:[NSString stringWithFormat:@"%@=%@", key, value]];
+    }
+    if (keywords.count)
+        [identifier appendFormat:@"@%@", [[keywords sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@";"]];
+    return [self canonicalLocaleIdentifierFromString:identifier] ?: [[identifier copy] autorelease];
 }
 + (NSDictionary *)componentsFromLocaleIdentifier:(NSString *)identifier {
     if (![identifier isKindOfClass:NSString.class])
@@ -319,25 +362,40 @@ static NSCharacterSet *exemplars(const char *locale) {
     return U_SUCCESS(error) ? [NSString stringWithCharacters:buf length:n] : nil;
 }
 - (NSString *)displayNameForKey:(NSString *)key value:(id)value {
-    if (![value isKindOfClass:[NSString class]])
+    if (![value isKindOfClass:[NSString class]]) return nil;
+    NSString *identifier = value;
+    int32_t (*display)(const char *, const char *, UChar *, int32_t, UErrorCode *);
+    if ([key isEqual:NSLocaleCountryCode]) {
+        identifier = [@"und_" stringByAppendingString:value];
+        display = uloc_getDisplayCountry;
+    } else if ([key isEqual:NSLocaleScriptCode]) {
+        if ([value length] != 4) return nil;
+        identifier = [@"und_" stringByAppendingString:value];
+        display = uloc_getDisplayScript;
+    } else if ([key isEqual:NSLocaleVariantCode]) {
+        identifier = [@"und__" stringByAppendingString:value];
+        display = uloc_getDisplayVariant;
+    } else if ([key isEqual:NSLocaleLanguageCode]) {
+        display = uloc_getDisplayLanguage;
+    } else if ([key isEqual:NSLocaleIdentifier]) {
+        display = uloc_getDisplayName;
+    } else {
         return nil;
-    NSString *idstr = value;
-    if ([key isEqual:NSLocaleCountryCode])
-        idstr = [@"und_" stringByAppendingString:value];
+    }
+    const char *locale = _localeIdentifier.UTF8String;
+    const char *input = identifier.UTF8String;
     UErrorCode error = U_ZERO_ERROR;
-    UChar buf[512];
-    int n;
-    if ([key isEqual:NSLocaleCountryCode])
-        n = uloc_getDisplayCountry(idstr.UTF8String, _localeIdentifier.UTF8String, buf, 512,
-                                   &error);
-    else if ([key isEqual:NSLocaleLanguageCode])
-        n = uloc_getDisplayLanguage(idstr.UTF8String, _localeIdentifier.UTF8String, buf, 512,
-                                    &error);
-    else if ([key isEqual:NSLocaleIdentifier])
-        n = uloc_getDisplayName(idstr.UTF8String, _localeIdentifier.UTF8String, buf, 512, &error);
-    else
-        return nil;
-    return U_SUCCESS(error) ? [NSString stringWithCharacters:buf length:n] : nil;
+    UChar buffer[128];
+    int32_t length = display(input, locale, buffer, sizeof(buffer) / sizeof(*buffer), &error);
+    if (error == U_BUFFER_OVERFLOW_ERROR && length > 0 && length < INT32_MAX) {
+        UChar *storage = mineAlloc((NSUInteger)length + 1, sizeof(*storage));
+        error = U_ZERO_ERROR;
+        length = display(input, locale, storage, length + 1, &error);
+        NSString *name = U_SUCCESS(error) ? [NSString stringWithCharacters:storage length:length] : nil;
+        free(storage);
+        return name;
+    }
+    return U_SUCCESS(error) ? [NSString stringWithCharacters:buffer length:length] : nil;
 }
 - (id)copyWithZone:(NSZone *)zone {
     return [self retain];

@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT -- own public ABI data definitions, verified by locked AXSwift and native WebKit test facts. */
 #import <AppKit/NSAppKitConstants.h>
+#import <AppKit/NSAccessibility.h>
+#import <AppKit/NSApplication.h>
 NSString *const NSAccessibilityAnnouncementRequestedNotification = @"AXAnnouncementRequested";
 NSString *const NSAccessibilityApplicationRole = @"AXApplication";
 NSString *const NSAccessibilityButtonRole = @"AXButton";
+NSString *const NSAccessibilityFullScreenButtonSubrole = @"AXFullScreenButton";
 NSString *const NSAccessibilityCheckBoxRole = @"AXCheckBox";
 NSString *const NSAccessibilityColorWellRole = @"AXColorWell";
 NSString *const NSAccessibilityColumnRole = @"AXColumn";
@@ -31,6 +34,9 @@ NSString *const NSAccessibilityRowCountChangedNotification = @"AXRowCountChanged
 NSString *const NSAccessibilityRowExpandedNotification = @"AXRowExpanded";
 NSString *const NSAccessibilityRowRole = @"AXRow";
 NSString *const NSAccessibilityScrollBarRole = @"AXScrollBar";
+NSString *const NSAccessibilityHorizontalScrollBarAttribute = @"AXHorizontalScrollBar";
+NSString *const NSAccessibilityVerticalScrollBarAttribute = @"AXVerticalScrollBar";
+NSString *const NSAccessibilityToolbarButtonAttribute = @"AXToolbarButton";
 NSString *const NSAccessibilitySecureTextFieldSubrole = @"AXSecureTextField";
 NSString *const NSAccessibilitySelectedChildrenChangedNotification = @"AXSelectedChildrenChanged";
 NSString *const NSAccessibilitySelectedChildrenMovedNotification = @"AXSelectedChildrenMoved";
@@ -59,6 +65,7 @@ NSString *const NSAccessibilitySearchFieldSubrole = @"AXSearchField";
 NSString *const NSAccessibilitySplitGroupRole = @"AXSplitGroup";
 NSString *const NSAccessibilityTextAreaRole = @"AXTextArea";
 NSString *const NSAccessibilityWindowRole = @"AXWindow";
+NSString *const NSAccessibilitySheetRole = @"AXSheet";
 NSString *const NSAccessibilityRaiseAction = @"AXRaise";
 NSString *const NSAccessibilityChildrenAttribute = @"AXChildren";
 NSString *const NSAccessibilityFocusedAttribute = @"AXFocused";
@@ -123,14 +130,15 @@ NSString *const NSAccessibilityVisibleColumnsAttribute = @"AXVisibleColumns";
 NSString *const NSAccessibilityVisibleRowsAttribute = @"AXVisibleRows";
 NSString *const NSAccessibilityWindowAttribute = @"AXWindow";
 
-/* Public notify entry used by embedded UI engines; forwards to the existing
- * NSAccessibility posting implementation in NSAccessibilityElement.m. */
-void NSAccessibilityPostNotification(id element, NSString *notification);
-void NSAccessibilityPostNotification(id element, NSString *notification) {
+void NSAccessibilityPostNotificationWithUserInfo(id element, NSString *notification, NSDictionary *userInfo) {
     if (!element || ![notification isKindOfClass:NSString.class]) return;
-    if ([element respondsToSelector:@selector(accessibilityNotifiesParentOnValueChanged)] == NO &&
-        ![element respondsToSelector:@selector(accessibilityAttributeValue:)]) return;
-    [[NSNotificationCenter defaultCenter] postNotificationName:notification object:element];
+    if (element != NSApp && ![element respondsToSelector:@selector(accessibilityNotifiesParentOnValueChanged)] &&
+        ![element respondsToSelector:@selector(accessibilityAttributeValue:)] &&
+        ![element respondsToSelector:@selector(isAccessibilityElement)]) return;
+    [[NSNotificationCenter defaultCenter] postNotificationName:notification object:element userInfo:userInfo];
+}
+void NSAccessibilityPostNotification(id element, NSString *notification) {
+    NSAccessibilityPostNotificationWithUserInfo(element, notification, nil);
 }
 NSString *const NSAccessibilityCentimetersUnitValue = @"AXCentimeters";
 NSString *const NSAccessibilityConfirmAction = @"AXConfirm";

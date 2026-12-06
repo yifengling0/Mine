@@ -12,6 +12,7 @@ CGImageDestinationRef CGImageDestinationCreateWithURL(CFURLRef,CFStringRef,size_
 CFArrayRef CGImageDestinationCopyTypeIdentifiers(void);
 extern const CFStringRef kCGImageDestinationLossyCompressionQuality;
 extern const CFStringRef kCGImageDestinationBackgroundColor;
+extern const CFStringRef kCGImageDestinationEmbedThumbnail, kCGImageDestinationImageMaxPixelSize;
 void CGImageDestinationSetProperties(CGImageDestinationRef,CFDictionaryRef);
 void CGImageDestinationAddImage(CGImageDestinationRef,CGImageRef,CFDictionaryRef);
 void CGImageDestinationAddImageAndMetadata(CGImageDestinationRef,CGImageRef,CGImageMetadataRef,CFDictionaryRef);

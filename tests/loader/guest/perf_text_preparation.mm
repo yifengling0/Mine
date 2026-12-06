@@ -203,10 +203,38 @@ static void layoutContracts(void) {
     CHECK(replacement);
     NSTextStorage *storage = [[[NSTextStorage alloc] initWithString:@"officeZ" attributes:
         @{NSFontAttributeName:font, NSGlyphInfoAttributeName:replacement, NSLigatureAttributeName:@0, NSKernAttributeName:@2}] autorelease];
-    NSLayoutManager *manager = managerFor(storage, nullptr);
+    NSTextContainer *container;
+    NSLayoutManager *manager = managerFor(storage, &container);
+    CHECK(NSIsEmptyRect([manager usedRectForTextContainer:container]));
+    [manager ensureLayoutForTextContainer:container];
+    NSRect used = [manager usedRectForTextContainer:container];
+    CHECK(!NSIsEmptyRect(used) && NSWidth(used) < container.size.width);
     CHECK(manager.numberOfGlyphs == 2);
     CHECK(NSEqualRanges([manager characterRangeForGlyphRange:NSMakeRange(0, 1) actualGlyphRange:NULL], NSMakeRange(0, 6)));
     CHECK(NSEqualRanges([manager characterRangeForGlyphRange:NSMakeRange(1, 1) actualGlyphRange:NULL], NSMakeRange(6, 1)));
+    NSRange actual;
+    NSRange glyphs = [manager glyphRangeForCharacterRange:NSMakeRange(2, 1)
+                                   actualCharacterRange:&actual];
+    CHECK(NSEqualRanges(glyphs, NSMakeRange(0, 1)));
+    CHECK(NSEqualRanges(actual, NSMakeRange(0, 6)));
+    CHECK(NSEqualRanges([manager glyphRangeForCharacterRange:NSMakeRange(3, 0)
+                                       actualCharacterRange:&actual], NSMakeRange(1, 0)));
+    CHECK(NSEqualRanges(actual, NSMakeRange(3, 0)));
+    CHECK(NSEqualRanges([manager glyphRangeForCharacterRange:NSMakeRange(7, 0)
+                                       actualCharacterRange:NULL], NSMakeRange(2, 0)));
+    NSRect firstBounds = [manager boundingRectForGlyphRange:glyphs inTextContainer:container];
+    NSRect lastBounds = [manager boundingRectForGlyphRange:NSMakeRange(1, 1)
+                                          inTextContainer:container];
+    CHECK(NSWidth(firstBounds) > 0 && NSWidth(lastBounds) > 0 &&
+          NSMaxX(firstBounds) == NSMinX(lastBounds));
+    CHECK(NSIsEmptyRect([manager boundingRectForGlyphRange:NSMakeRange(2, 0)
+                                           inTextContainer:container]));
+    container.size = NSMakeSize(12, 520);
+    CHECK(NSEqualSizes(container.containerSize, NSMakeSize(12, 520)));
+    [manager ensureLayoutForTextContainer:container];
+    CHECK(NSHeight([manager usedRectForTextContainer:container]) > NSHeight(used));
+    CHECK(NSMinY([manager boundingRectForGlyphRange:NSMakeRange(1, 1)
+                                    inTextContainer:container]) > NSMinY(firstBounds));
     [storage removeAttribute:NSGlyphInfoAttributeName range:NSMakeRange(0, storage.length)];
     CHECK(manager.numberOfGlyphs == twoPassShape(font, storage.string).size());
 

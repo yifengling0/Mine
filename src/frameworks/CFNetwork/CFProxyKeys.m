@@ -24,3 +24,7 @@ const CFStringRef kCFStreamSSLIsServer=(CFStringRef)@"kCFStreamSSLIsServer";
 const CFStringRef kCFStreamSSLLevel=(CFStringRef)@"kCFStreamSSLLevel";
 const CFStringRef kCFStreamSSLPeerName=(CFStringRef)@"kCFStreamSSLPeerName";
 const CFStringRef kCFStreamSSLValidatesCertificateChain=(CFStringRef)@"kCFStreamSSLValidatesCertificateChain";
+const CFStringRef kCFStreamPropertyHTTPProxyHost=CFSTR("kCFStreamPropertyHTTPProxyHost");
+const CFStringRef kCFStreamPropertyHTTPProxyPort=CFSTR("kCFStreamPropertyHTTPProxyPort");
+const CFStringRef kCFStreamPropertyHTTPSProxyHost=CFSTR("kCFStreamPropertyHTTPSProxyHost");
+const CFStringRef kCFStreamPropertyHTTPSProxyPort=CFSTR("kCFStreamPropertyHTTPSProxyPort");

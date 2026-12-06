@@ -50,6 +50,14 @@ enum { AVAssetWriterStatusUnknown=0,AVAssetWriterStatusWriting,AVAssetWriterStat
 - (void)markCurrentPassAsFinished;
 - (void)respondToEachPassDescriptionOnQueue:(dispatch_queue_t)queue usingBlock:(void (^)(void))block;
 @end
+@interface AVAssetWriterInputGroup : NSObject
++ (instancetype)assetWriterInputGroupWithInputs:(NSArray<AVAssetWriterInput *> *)inputs
+                                    defaultInput:(AVAssetWriterInput *)defaultInput;
+- (instancetype)initWithInputs:(NSArray<AVAssetWriterInput *> *)inputs
+                    defaultInput:(AVAssetWriterInput *)defaultInput;
+@property(nonatomic,readonly,copy) NSArray<AVAssetWriterInput *> *inputs;
+@property(nonatomic,readonly,retain) AVAssetWriterInput *defaultInput;
+@end
 @interface AVAssetWriterInputPixelBufferAdaptor : NSObject
 + (instancetype)assetWriterInputPixelBufferAdaptorWithAssetWriterInput:(AVAssetWriterInput *)input sourcePixelBufferAttributes:(NSDictionary *)attributes;
 - (instancetype)initWithAssetWriterInput:(AVAssetWriterInput *)input sourcePixelBufferAttributes:(NSDictionary *)attributes;

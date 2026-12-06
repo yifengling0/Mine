@@ -32,6 +32,7 @@ extern const CFStringRef kCGImagePropertyGPSLatitude, kCGImagePropertyGPSLatitud
 extern const CFStringRef kCGImagePropertyGPSLongitude, kCGImagePropertyGPSLongitudeRef;
 extern const CFStringRef kCGImagePropertyTIFFDateTime;
 extern const CFStringRef kCGImagePropertyMakerCanonDictionary, kCGImagePropertyMakerNikonDictionary;
+extern const CFStringRef kCGImagePropertyMakerAppleDictionary;
 extern const CFStringRef kCGImagePropertyPNGDictionary, kCGImagePropertyRawDictionary, kCGImagePropertyTIFFDictionary;
 extern const CFStringRef kCGImagePropertyTIFFImageDescription;
 extern const CFStringRef kCGImagePropertyColorModel, kCGImagePropertyDepth, kCGImagePropertyProfileName;

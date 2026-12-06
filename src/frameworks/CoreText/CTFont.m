@@ -55,6 +55,7 @@ const CFStringRef kCTFontSlantTrait=(CFStringRef)@"CTFontSlant";
 const CFStringRef kCTFontTraitsAttribute=(CFStringRef)@"CTFontTraits";
 const CFStringRef kCTFontURLAttribute=(CFStringRef)@"CTFontURL";
 const CFStringRef kCTFontVariationAttribute=(CFStringRef)@"CTFontVariation";
+const CFStringRef kCTFontVariationAxesAttribute=CFSTR("CTFontVariationAxes");
 const CFStringRef kCTFontWeightTrait=(CFStringRef)@"CTFontWeight";
 const CFStringRef kCTForegroundColorAttributeName=(CFStringRef)@"CTForegroundColor";
 const CFStringRef kCTForegroundColorFromContextAttributeName=CFSTR("CTForegroundColorFromContext");
@@ -321,6 +322,13 @@ CFTypeRef CTFontDescriptorCopyAttribute(CTFontDescriptorRef ref,CFStringRef key)
         id value=[d->attributes objectForKey:(id)key];
         if(!value && CFEqual(key,kCTFontSizeAttribute)&&d->points>0)value=@(d->points);
         if(!value && [(id)key isEqual:(id)kCTFontCharacterSetAttribute])return (CFTypeRef)copyDescriptorCharacterSet(d);
+        if (!value && CFEqual(key, kCTFontVariationAxesAttribute)) {
+            CTFontRef font = CTFontCreateWithFontDescriptor(ref, 0, NULL);
+            if (!font) return NULL;
+            CFArrayRef axes = CTFontCopyVariationAxes(font);
+            CFRelease(font);
+            return axes;
+        }
         // Catalog resolution supplies only the identity fields created by
         // identityAttributes. Other optional keys come from the descriptor itself.
         if(!value && (CFEqual(key,kCTFontURLAttribute) || CFEqual(key,kCTFontFamilyNameAttribute) ||
@@ -414,18 +422,72 @@ CTFontCollectionRef CTFontCollectionCreateWithFontDescriptors(CFArrayRef input,C
         NSMutableArray *queries=[NSMutableArray array];for(id value in (NSArray *)input){if(!descriptorObject((CTFontDescriptorRef)value))return NULL;[queries addObject:value];}
         MineCTCollection *c=[MineCTCollection new];c->queries=[queries copy];c->removeDuplicates=[remove boolValue];return (CTFontCollectionRef)c;}
 }
+CTFontCollectionRef CTFontCollectionCreateFromAvailableFonts(CFDictionaryRef options) {
+    return CTFontCollectionCreateWithFontDescriptors(NULL, options);
+}
+static CFArrayRef collectionMatches(CTFontCollectionRef ref, NSString *family, CFDictionaryRef options) {
+    @autoreleasepool {
+        if (![(id)ref isKindOfClass:MineCTCollection.class]) return NULL;
+        NSDictionary *settings = typedAttributes(options);
+        if (!settings) return NULL;
+        NSNumber *remove = settings[(id)kCTFontCollectionRemoveDuplicatesOption];
+        if (remove && ![remove isKindOfClass:NSNumber.class]) return NULL;
+
+        MineCTCollection *collection = (id)ref;
+        BOOL removeDuplicates = remove ? remove.boolValue : collection->removeDuplicates;
+        NSArray *queries = collection->queries;
+        if (!queries.count) {
+            NSDictionary *attributes = family ? @{(id)kCTFontFamilyNameAttribute: family} : @{};
+            queries = @[[newDescriptor(attributes, 0, 0, NO) autorelease]];
+        }
+        NSMutableArray *result = [NSMutableArray array];
+        NSMutableSet *seen = removeDuplicates ? [NSMutableSet set] : nil;
+        for (MineCTDescriptor *query in queries) {
+            uint64_t catalog = catalogForDescriptor(query);
+            if (!catalog) return NULL;
+            @try {
+                int count = mine_font_catalog_count(catalog);
+                if (count < 0) return NULL;
+                for (int i = 0; i < count; ++i) {
+                    @autoreleasepool {
+                        MineCTDescriptor *found = [descriptorFromCatalog(catalog, i) autorelease];
+                        if (!found || !matchesDescriptor(query, found)) continue;
+                        NSString *name = found->attributes[(id)kCTFontFamilyNameAttribute];
+                        if (family && (!name.length || [name caseInsensitiveCompare:family] != NSOrderedSame)) continue;
+
+                        if (removeDuplicates) {
+                            NSString *file = [found->attributes[(id)kCTFontURLAttribute] path];
+                            NSString *key = [NSString stringWithFormat:@"%@:%lld", file, (long long)found->index];
+                            if ([seen containsObject:key]) continue;
+                            [seen addObject:key];
+                        }
+                        [result addObject:found];
+                    }
+                }
+            } @finally {
+                mine_font_catalog_destroy(catalog);
+            }
+        }
+        return (CFArrayRef)[result copy];
+    }
+}
+
 CFArrayRef CTFontCollectionCreateMatchingFontDescriptors(CTFontCollectionRef ref) {
-    @autoreleasepool {if(![(id)ref isKindOfClass:MineCTCollection.class])return NULL;MineCTCollection *c=(id)ref;
-        NSArray *queries=c->queries.count?c->queries:@[[newDescriptor(@{},0,0,NO) autorelease]];
-        NSMutableArray *result=[NSMutableArray array];NSMutableSet *seen=[NSMutableSet set];
-        for(MineCTDescriptor *query in queries){uint64_t catalog=catalogForDescriptor(query);if(!catalog)return NULL;
-            @try {int n=mine_font_catalog_count(catalog);if(n<0)return NULL;for(int i=0;i<n;i++) {
-                MineCTDescriptor *d=descriptorFromCatalog(catalog,i);if(!d)continue;
-                if(matchesDescriptor(query,d)) {NSString *file=[[d->attributes objectForKey:(id)kCTFontURLAttribute] path];NSString *key=[NSString stringWithFormat:@"%@:%lld",file,(long long)d->index];
-                    if(!c->removeDuplicates || ![seen containsObject:key]){[seen addObject:key];[result addObject:d];}}
-                [d release];
-            }} @finally {mine_font_catalog_destroy(catalog);}
-        }return (CFArrayRef)[result copy];}
+    return collectionMatches(ref, nil, NULL);
+}
+
+CFArrayRef CTFontCollectionCreateMatchingFontDescriptorsWithOptions(CTFontCollectionRef ref, CFDictionaryRef options) {
+    return collectionMatches(ref, nil, options);
+}
+
+CFArrayRef CTFontCollectionCreateMatchingFontDescriptorsForFamily(CTFontCollectionRef ref, CFStringRef family, CFDictionaryRef options) {
+    if (!realString((id)family) || ![(NSString *)family length]) return NULL;
+    CFArrayRef matches = collectionMatches(ref, (NSString *)family, options);
+    if (matches && !CFArrayGetCount(matches)) {
+        CFRelease(matches);
+        return NULL;
+    }
+    return matches;
 }
 static CTFontManagerError registrationError(int32_t result) {
     switch(result) {
@@ -661,11 +723,22 @@ CTFontRef CTFontCreateCopyWithAttributes(CTFontRef ref,CGFloat size,const CGAffi
         if(copy&&source->graphicsOwner){if(copy->graphicsOwner)CGFontRelease(copy->graphicsOwner);copy->graphicsOwner=CGFontRetain(source->graphicsOwner);}return (CTFontRef)copy;}
 }
 CTFontRef CTFontCreateUIFontForLanguage(CTFontUIFontType type,CGFloat size,CFStringRef language) {
-    @autoreleasepool {if((type!=kCTFontUIFontSystem&&type!=kCTFontUIFontEmphasizedSystem)||(language&&!realString((id)language))||!isfinite(size)||size<0)return NULL;
-        CGFloat points=size?:13;struct mine_font_info info;
+    @autoreleasepool {
+        if (type > kCTFontUIFontControlContent || (language && !realString((id)language)) ||
+            !isfinite(size) || size < 0) return NULL;
+        static const uint8_t defaultSizes[] = {
+            13,13,13,13,11,11,9,9,12,13,10,13,13,13,13,13,13,11,13,11,11,11,10,13,11,11,13,
+        };
+        CGFloat points = size ? size : defaultSizes[type];
+        if (type == kCTFontUIFontUserFixedPitch) return CTFontCreateWithName(CFSTR("monospace"), points, NULL);
+        struct mine_font_info info;
+        BOOL bold = type == kCTFontUIFontEmphasizedSystem || type == kCTFontUIFontSmallEmphasizedSystem ||
+            type == kCTFontUIFontMiniEmphasizedSystem || type == kCTFontUIFontEmphasizedSystemDetail ||
+            type == kCTFontUIFontMenuTitle || type == kCTFontUIFontWindowTitle || type == kCTFontUIFontAlertHeader;
         NSString *preferred=(NSString *)language ?: NSLocale.preferredLanguages.firstObject;
-        uint64_t native=mine_font_open_ui(preferred.UTF8String,points,type==kCTFontUIFontEmphasizedSystem?.4:0,&info);
-        return (CTFontRef)newFont(native,points,NULL,nil,NULL);}
+        uint64_t native=mine_font_open_ui(preferred.UTF8String,points,bold ? .4 : 0,&info);
+        return (CTFontRef)newFont(native,points,NULL,nil,NULL);
+    }
 }
 uint64_t mine_ctfont_native(CTFontRef ref) {return fontObject(ref)?fontObject(ref)->native:0;}
 CGAffineTransform mine_ctfont_matrix(CTFontRef ref) {MineCTFont *font=fontObject(ref);return font?font->matrix:CGAffineTransformIdentity;}
@@ -673,11 +746,13 @@ CTFontRef mine_ctfont_copy_slot(CTFontRef ref,uint32_t slot) {
     @autoreleasepool {MineCTFont *font=fontObject(ref);if(!font)return NULL;if(!slot)return (CTFontRef)[font retain];
         return (CTFontRef)newFont(mine_font_copy_face(font->native,slot,0),font->points,&font->matrix,font->descriptor,NULL);}
 }
-CTFontRef CTFontCreateForString(CTFontRef ref,CFStringRef text,CFRange range) {
-    @autoreleasepool {MineCTFont *font=fontObject(ref);if(!font||!realString((id)text)||range.location<0||range.length<0)return NULL;
+CTFontRef CTFontCreateForStringWithLanguage(CTFontRef ref,CFStringRef text,CFRange range,CFStringRef language) {
+    @autoreleasepool {MineCTFont *font=fontObject(ref);if(!font||!realString((id)text)||
+        (language&&!realString((id)language))||range.location<0||range.length<0)return NULL;
         NSString *s=(id)text;NSUInteger n=s.length;if((uint64_t)range.location>n||(uint64_t)range.length>n-range.location||n>UINT32_MAX)return NULL;
         if(!range.length)return (CTFontRef)[font retain];UniChar *units=n?malloc(n*sizeof(*units)):NULL;if(n&&!units)return NULL;
         CTFontRef result=NULL;@try {[s getCharacters:units range:NSMakeRange(0,n)];struct mine_font_shape_options options={0};
+            options.language=[(NSString *)language UTF8String];
             int count=mine_font_shape_with_options(font->native,units,n,range.location,range.length,&options,NULL,0,NULL);if(count<0)return NULL;
             struct mine_glyph *glyphs=count?calloc(count,sizeof(*glyphs)):NULL;if(count&&!glyphs)return NULL;
             @try {if(mine_font_shape_with_options(font->native,units,n,range.location,range.length,&options,glyphs,count,NULL)!=count)return NULL;
@@ -685,10 +760,14 @@ CTFontRef CTFontCreateForString(CTFontRef ref,CFStringRef text,CFRange range) {
             @finally {free(glyphs);}}
         @finally {free(units);}return result;}
 }
+CTFontRef CTFontCreateForString(CTFontRef ref,CFStringRef text,CFRange range) {
+    return CTFontCreateForStringWithLanguage(ref,text,range,NULL);
+}
 CFTypeRef CTFontCopyAttribute(CTFontRef ref,CFStringRef key) {
     @autoreleasepool {MineCTFont *font=fontObject(ref);if(!font||!realString((id)key))return NULL;if(CFEqual(key,kCTFontCharacterSetAttribute))return CTFontDescriptorCopyAttribute((CTFontDescriptorRef)font->descriptor,key);if(CFEqual(key,kCTFontVariationAttribute))return (CFTypeRef)CTFontCopyVariation(ref);return (CFTypeRef)[[font->descriptor->attributes objectForKey:(id)key] retain];}
 }
 CFStringRef CTFontCopyFamilyName(CTFontRef ref) {@autoreleasepool {MineCTFont *font=fontObject(ref);return font?(CFStringRef)[nativeString(font->native,0,MINE_FONT_STRING_FAMILY) copy]:NULL;}}
+CFStringRef CTFontCopyFullName(CTFontRef ref) { return CTFontCopyName(ref, kCTFontFullNameKey); }
 CFStringRef CTFontCopyPostScriptName(CTFontRef ref) {@autoreleasepool {MineCTFont *font=fontObject(ref);return font?(CFStringRef)[nativeString(font->native,0,MINE_FONT_STRING_POSTSCRIPT_NAME) copy]:NULL;}}
 CFStringRef CTFontCopyName(CTFontRef ref,CFStringRef key) {
     @autoreleasepool {MineCTFont *font=fontObject(ref);if(!font||!realString((id)key))return NULL;
@@ -742,6 +821,58 @@ CFDictionaryRef CTFontCopyVariation(CTFontRef ref) {
         struct mine_font_variation *axes=calloc(n,sizeof(*axes));if(!axes)return NULL;NSMutableDictionary *result=[NSMutableDictionary dictionary];
         @try {if(mine_font_variations(font->native,axes,n)!=n)return NULL;for(int i=0;i<n;i++)[result setObject:@(axes[i].value) forKey:@(axes[i].tag)];}
         @finally {free(axes);}return (CFDictionaryRef)[result copy];}
+}
+CFArrayRef CTFontCopyVariationAxes(CTFontRef ref) {
+    @autoreleasepool {
+        CFDataRef table = CTFontCopyTable(ref, 0x66766172, 0); // fvar
+        if (!table) return NULL;
+        const uint8_t *data = CFDataGetBytePtr(table);
+        const size_t length = CFDataGetLength(table);
+        CFDataRef names = NULL;
+        @try {
+            if (length < 16 || mineName16(data) != 1) return NULL;
+            const size_t offset = mineName16(data + 4), count = mineName16(data + 8);
+            const size_t stride = mineName16(data + 10);
+            if (offset < 16 || offset > length || stride < 20 || !count || count > (length - offset) / stride)
+                return NULL;
+            names = CTFontCopyTable(ref, 0x6e616d65, 0); // name
+            NSMutableArray *axes = [NSMutableArray arrayWithCapacity:count];
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t *axis = data + offset + i * stride;
+                const double minimum = (int32_t)mineName32(axis + 4) / 65536.0;
+                const double initial = (int32_t)mineName32(axis + 8) / 65536.0;
+                const double maximum = (int32_t)mineName32(axis + 12) / 65536.0;
+                if (minimum > initial || initial > maximum) return NULL;
+                NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:@{
+                    (id)kCTFontVariationAxisIdentifierKey: @(mineName32(axis)),
+                    (id)kCTFontVariationAxisMinimumValueKey: @(minimum),
+                    (id)kCTFontVariationAxisDefaultValueKey: @(initial),
+                    (id)kCTFontVariationAxisMaximumValueKey: @(maximum),
+                }];
+                if (names) {
+                    NSString *name = (id)mineCopySFNTName(names, mineName16(axis + 18), [NSLocale preferredLanguages], NULL);
+                    if (name) entry[(id)kCTFontVariationAxisNameKey] = [name autorelease];
+                }
+                [axes addObject:[[entry copy] autorelease]];
+            }
+            return (CFArrayRef)[axes copy];
+        } @finally {
+            if (names) CFRelease(names);
+            CFRelease(table);
+        }
+    }
+}
+
+CTFontDescriptorRef CTFontDescriptorCreateCopyWithVariation(CTFontDescriptorRef ref, CFNumberRef axisId, CGFloat value) {
+    @autoreleasepool {
+        MineCTDescriptor *descriptor = descriptorObject(ref);
+        if (!descriptor || ![(id)axisId isKindOfClass:NSNumber.class] || !isfinite(value)) return NULL;
+        NSDictionary *old = descriptor->attributes[(id)kCTFontVariationAttribute];
+        NSMutableDictionary *axes = [old isKindOfClass:NSDictionary.class] ?
+            [[old mutableCopy] autorelease] : [NSMutableDictionary dictionary];
+        axes[(id)axisId] = @(value);
+        return CTFontDescriptorCreateCopyWithAttributes(ref, (CFDictionaryRef)@{(id)kCTFontVariationAttribute: axes});
+    }
 }
 CFArrayRef CTFontCopyAvailableTables(CTFontRef ref,CTFontTableOptions options) {
     (void)options;MineCTFont *font=fontObject(ref);if(!font)return NULL;int n=mine_font_table_tags(font->native,NULL,0);if(n<0)return NULL;
@@ -957,3 +1088,39 @@ CFDictionaryRef CTFontCopyTraits(CTFontRef ref) {
 
 const CFStringRef kCTFontPriorityAttribute=CFSTR("CTFontPriority");
 const CFStringRef kCTFontManagerRegisteredFontsChangedNotification=CFSTR("CTFontManagerRegisteredFontsChangedNotification");
+CFStringRef CTFontCopyDisplayName(CTFontRef ref) {
+    return CTFontCopyName(ref, kCTFontFullNameKey);
+}
+CTFontRef CTFontCreateCopyWithSymbolicTraits(CTFontRef ref, CGFloat size, const CGAffineTransform *matrix,
+                                             CTFontSymbolicTraits symTraitValue, CTFontSymbolicTraits symTraitMask) {
+    @autoreleasepool {
+        MineCTFont *font = fontObject(ref);
+        if (!font) return NULL;
+        CTFontSymbolicTraits cur = CTFontGetSymbolicTraits(ref);
+        CTFontSymbolicTraits next = (cur & ~symTraitMask) | (symTraitValue & symTraitMask);
+        NSMutableDictionary *traits = [NSMutableDictionary dictionary];
+        traits[(id)kCTFontSymbolicTrait] = @(next);
+        if (symTraitMask & kCTFontBoldTrait)
+            traits[(id)kCTFontWeightTrait] = (next & kCTFontBoldTrait) ? @0.4 : @0.0;
+        if (symTraitMask & kCTFontItalicTrait)
+            traits[(id)kCTFontSlantTrait] = (next & kCTFontItalicTrait) ? @0.15 : @0.0;
+        CTFontDescriptorRef desc = CTFontDescriptorCreateWithAttributes((CFDictionaryRef)@{(id)kCTFontTraitsAttribute: traits});
+        CTFontRef result = CTFontCreateCopyWithAttributes(ref, size > 0 ? size : font->points, matrix, desc);
+        if (desc) CFRelease(desc);
+        return result ?: CTFontCreateCopyWithAttributes(ref, size > 0 ? size : font->points, matrix, NULL);
+    }
+}
+CTFontRef CTFontCreateWithQuickdrawInstance(const unsigned char *name, int16_t identifier, uint8_t style, CGFloat size) {
+    (void)identifier; (void)style;
+    @autoreleasepool {
+        CGFloat pts = size > 0 ? size : 12.0;
+        if (name && name[0]) {
+            NSString *str = [[[NSString alloc] initWithBytes:name + 1 length:name[0] encoding:NSUTF8StringEncoding] autorelease];
+            if (str) {
+                CTFontRef font = CTFontCreateWithName((CFStringRef)str, pts, NULL);
+                if (font) return font;
+            }
+        }
+        return CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pts, NULL);
+    }
+}

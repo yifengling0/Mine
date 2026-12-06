@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "scope": "Bounded official Darwin Swift overlay: POSIX two-argument open/noErr, re-exporting the real thread-local _errno overlay.",
+  "scope": "Source Swift Darwin overlay and re-exports for the macOS 26 DarwinFoundation dylibs",
   "upstream": {
     "repository": "https://github.com/swiftlang/swift",
     "tag": "swift-6.0.3-RELEASE",
@@ -10,6 +10,9 @@
     "sources": {
       "stdlib/public/Platform/Platform.swift": "a77f58fe41ea784b552f3391b0ecb372b8212100df822ab0eb5943d0b2ae1ea0",
       "stdlib/public/Platform/Darwin.swift.gyb": "3006e43fce78b42b5c0f5cf55c7ce6cac44b819840879d933809229b859aa08d",
+      "stdlib/public/Platform/Math.swift": "193b0da11526571ccf51b518a63227a3a18ca9060ff8c21c72b8a862bd85eb05",
+      "stdlib/public/Platform/tgmath.swift.gyb": "02450047df89a8a96698f101b69bf6374ace49eb1bb12fceb4a443e2a90ae814",
+      "stdlib/public/Platform/POSIXError.swift": "9394040940b8bb51018dde8284470c8890aae6e023ac9213823b0f0ee95e07d6",
       "stdlib/public/SwiftShims/swift/shims/LibcOverlayShims.h": "69dcc240d19340b4d60cd948829e20e501109a2e5d266128a5b352812c5cac1e"
     }
   },
@@ -26,9 +29,13 @@
         "path": "src/runtime/swift/Darwin.swift",
         "sha256": "5a6acca5dcc79db118ab889e52243b856831a06c2269882b96d923923fc15448"
       },
+      "upstream_sources": [],
       "adaptations": [
         "Select only noErr and the two-argument open from Platform.swift and re-export the underlying Clang Darwin module. Public signatures and bodies are unchanged.",
-        "Re-export the source-built _errno Swift module and runtime image, preserving a single Darwin.errno implementation shared by both import paths."
+        "Compile the official Darwin POSIXErrorCode enum with macOS 26 raw codes 102 and 107 and the updated ELAST value.",
+        "Re-export the source-built _errno Swift module and runtime image, preserving a single Darwin.errno implementation shared by both import paths.",
+        "Generate the upstream type-generic math overlay and select the Darwin standard streams, formatting, signals, and time conversions from Platform.swift.",
+        "The macOS 26 DarwinFoundation images re-export this implementation and carry their original force-load symbols."
       ]
     }
   }

@@ -9,6 +9,7 @@
 #define kIOPSPowerSourceStateKey "Power Source State"
 #define kIOPSACPowerValue "AC Power"
 #define kIOPSBatteryPowerValue "Battery Power"
+#define kIOPSUPSPowerValue "UPS Power"
 #define kIOPSIsChargingKey "Is Charging"
 #define kIOPSIsPresentKey "Is Present"
 #define kIOPSCurrentCapacityKey "Current Capacity"
@@ -16,3 +17,5 @@
 #define kIOPSTimeToEmptyKey "Time to Empty"
 #define kIOPSTimeToFullChargeKey "Time to Full Charge"
 #define kIOPSVoltageKey "Voltage"
+#define kIOPSPowerAdapterWattsKey "Watts"
+#define kIOPSPowerAdapterCurrentKey "Current"

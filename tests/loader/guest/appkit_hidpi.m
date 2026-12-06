@@ -154,6 +154,18 @@ int main(void) { @autoreleasepool {
         CHECK(at(capture,group,10,10,scale)==0xff8080ff && at(capture,scene,47,14,scale)==0xffffffff);
         CHECK(at(capture,scene,53,5,scale)==0xffff0000 && at(capture,scene,56,5,scale)==0xff000000);
         CHECK(at(capture,scene,59,5,scale)==0xffffffff);
+        NSRect cacheRect = NSMakeRect(1,1,5,5);
+        NSBitmapImageRep *cache = [flipped bitmapImageRepForCachingDisplayInRect:cacheRect];
+        CHECK(cache.pixelsWide==5*scale && cache.pixelsHigh==5*scale);
+        CHECK(NSEqualSizes(cache.size,cacheRect.size));
+        [flipped setNeedsDisplay:YES];
+        NSGraphicsContext *previous = NSGraphicsContext.currentContext;
+        [flipped cacheDisplayInRect:cacheRect toBitmapImageRep:cache];
+        CHECK(flipped.needsDisplay && NSGraphicsContext.currentContext==previous);
+        const unsigned char *redCache = cache.bitmapData;
+        const unsigned char *blueCache = redCache + 2*scale*cache.bytesPerRow + 2*scale*4;
+        CHECK(redCache[0]==255 && redCache[2]==0 && redCache[3]==255);
+        CHECK(blueCache[0]==0 && blueCache[2]==255 && blueCache[3]==255);
         uint32_t red=at(capture,flipped,9.2,2.2,scale),green=at(capture,flipped,12.8,2.2,scale);
         uint32_t bluePixel=at(capture,flipped,9.2,5.8,scale),yellow=at(capture,flipped,12.8,5.8,scale);
         CHECK(((red>>16)&255)>200 && ((red>>8)&255)<50 && (red&255)<50);

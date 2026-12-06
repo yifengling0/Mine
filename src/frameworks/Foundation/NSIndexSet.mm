@@ -49,6 +49,45 @@ void subtract(Ranges &spans, NSRange cut) {
     }
     spans.swap(result);
 }
+
+Ranges mergeRanges(const Ranges &left, const Ranges &right) {
+    Ranges result;
+    auto a = left.begin(), b = right.begin();
+    while (a != left.end() || b != right.end()) {
+        NSRange next = b == right.end() || (a != left.end() && a->location < b->location) ? *a++ : *b++;
+        if (result.empty() || end(result.back()) < next.location) {
+            result.push_back(next);
+        } else {
+            NSRange &last = result.back();
+            last.length = std::max(end(last), end(next)) - last.location;
+        }
+    }
+    return result;
+}
+
+Ranges subtractRanges(const Ranges &source, const Ranges &removed) {
+    Ranges result;
+    auto cut = removed.begin();
+    for (NSRange span : source) {
+        NSUInteger start = span.location, limit = end(span);
+        while (cut != removed.end() && end(*cut) <= start) ++cut;
+        while (cut != removed.end() && cut->location < limit) {
+            if (cut->location > start)
+                result.push_back(NSMakeRange(start, cut->location - start));
+            start = std::min(limit, end(*cut));
+            if (start == limit) break;
+            ++cut;
+        }
+        if (start < limit)
+            result.push_back(NSMakeRange(start, limit - start));
+    }
+    return result;
+}
+
+bool ordinaryIndexSet(NSIndexSet *set) {
+    Class cls = [set class];
+    return cls == NSIndexSet.class || cls == NSMutableIndexSet.class;
+}
 } // namespace
 @interface NSIndexSet () {
   @protected
@@ -275,18 +314,27 @@ void subtract(Ranges &spans, NSRange cut) {
     subtract(_spans, r);
 }
 - (void)addIndexes:(NSIndexSet *)o {
-    if (self != o)
-        [o enumerateRangesUsingBlock:^(NSRange r, BOOL *stop) {
-          [self addIndexesInRange:r];
-        }];
+    if (self == o) return;
+    if (ordinaryIndexSet(self) && ordinaryIndexSet(o)) {
+        _spans = mergeRanges(_spans, o->_spans);
+        return;
+    }
+    [o enumerateRangesUsingBlock:^(NSRange r, BOOL *stop) {
+      [self addIndexesInRange:r];
+    }];
 }
 - (void)removeIndexes:(NSIndexSet *)o {
-    if (o == self)
+    if (o == self) {
         [self removeAllIndexes];
-    else
-        [o enumerateRangesUsingBlock:^(NSRange r, BOOL *stop) {
-          [self removeIndexesInRange:r];
-        }];
+        return;
+    }
+    if (ordinaryIndexSet(self) && ordinaryIndexSet(o)) {
+        _spans = subtractRanges(_spans, o->_spans);
+        return;
+    }
+    [o enumerateRangesUsingBlock:^(NSRange r, BOOL *stop) {
+      [self removeIndexesInRange:r];
+    }];
 }
 - (void)removeAllIndexes {
     _spans.clear();

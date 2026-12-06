@@ -1,4 +1,5 @@
-#include <mine/system.h>
+#include <pthread.h>
+#include <errno.h>
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
 static int go, finished, count;
@@ -66,7 +67,12 @@ int main(void) {
     pthread_mutexattr_t attr;
     pthread_mutex_t recursive;
     int type = -1;
+    int policy = 0;
     if (pthread_mutexattr_init(&attr) ||
+        pthread_mutexattr_setpolicy_np(&attr, 2) != EINVAL ||
+        pthread_mutexattr_setpolicy_np(&attr, PTHREAD_MUTEX_POLICY_FAIRSHARE_NP) != ENOTSUP ||
+        pthread_mutexattr_setpolicy_np(&attr, PTHREAD_MUTEX_POLICY_FIRSTFIT_NP) ||
+        pthread_mutexattr_getpolicy_np(&attr, &policy) || policy != PTHREAD_MUTEX_POLICY_FIRSTFIT_NP ||
         pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE) ||
         pthread_mutexattr_gettype(&attr, &type) || type != PTHREAD_MUTEX_RECURSIVE ||
         pthread_mutex_init(&recursive, &attr) || pthread_mutexattr_destroy(&attr))

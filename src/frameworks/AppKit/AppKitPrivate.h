@@ -5,6 +5,21 @@
 #include <mine/font_abi.h>
 #include <mine/window_abi.h>
 #include <stdint.h>
+@interface NSNib (MineStoryboard)
+- (instancetype)mineInitWithURL:(NSURL *)url bundle:(NSBundle *)bundle;
+- (BOOL)mineInstantiateWithOwner:(id)owner externalObjects:(NSDictionary *)externalObjects
+                  topLevelObjects:(NSArray **)objects;
+@end
+@interface NSStoryboard (MineStartup)
+- (BOOL)mineLoadMainMenuForApplication:(NSApplication *)app topLevelObjects:(NSArray **)objects;
+@end
+@interface NSViewController (MineStoryboard)
+- (void)mineSetStoryboard:(NSStoryboard *)storyboard viewNib:(NSURL *)url
+            externalObjects:(NSDictionary *)objects bundle:(NSBundle *)bundle;
+@end
+@interface NSWindowController (MineStoryboard)
+- (void)mineSetStoryboard:(NSStoryboard *)storyboard;
+@end
 FOUNDATION_EXPORT id mineAppearanceCatalog(NSBundle *bundle, NSString *name);
 FOUNDATION_EXPORT BOOL mineThemeColor(id catalog, NSString *name, CGFloat rgba[4]);
 @interface NSAppearance (MineTheme)
@@ -49,10 +64,14 @@ FOUNDATION_EXPORT NSEvent *mineMonitorLocalEvent(NSEvent *event);
 - (void)mineSetKey:(NSWindow *)window;
 - (void)mineSetMain:(NSWindow *)window;
 - (void)mineScheduleDisplay;
+- (void)minePublishOcclusionChange;
 - (void)mineAttachDisplay;
 - (BOOL)mineModalFinished;
 - (BOOL)mineAllowsInput:(NSWindow *)window;
 - (void)mineClosingModalWindow:(NSWindow *)window;
+@end
+@interface NSMenuItem (MineSectionHeader)
+- (void)mineMarkAsSectionHeader;
 @end
 @interface NSMenu (MineValidation)
 - (void)mineUpdateEnabledForItem:(NSMenuItem *)item;
@@ -74,6 +93,7 @@ FOUNDATION_EXPORT NSEvent *mineMonitorLocalEvent(NSEvent *event);
 - (CGImageRef)mineQuartzCopyImage;
 @end
 @interface NSWindow (MineWindowEvents)
+- (void)mineLayoutChromeConstraints;
 - (void)mineInvalidateKeyViewLoop;
 - (void)mineInvalidateView:(NSView *)view rect:(NSRect)rect;
 - (void)mineReceiveHostEvent:(const struct mine_window_event *)event;
@@ -85,6 +105,7 @@ FOUNDATION_EXPORT NSEvent *mineMonitorLocalEvent(NSEvent *event);
 - (void)mineCloseSheets;
 - (void)mineToolbarChanged;
 - (NSEdgeInsets)mineToolbarInsets;
+- (BOOL)mineUsesContentTitlebar;
 @end
 @interface NSToolbar (MineToolbar)
 - (NSWindow *)mineWindow;
@@ -101,10 +122,15 @@ FOUNDATION_EXPORT NSEvent *mineMonitorLocalEvent(NSEvent *event);
 - (void)mineVisibility:(BOOL)visible will:(BOOL)will;
 - (NSCursor *)mineCursorAtWindowPoint:(NSPoint)point;
 - (void)mineSetRootWindow:(NSWindow *)window;
+- (BOOL)mineLayoutSubtreeBeforeDeadline:(uint64_t)deadline;
 - (void)mineDrawTreeInContext:(NSGraphicsContext *)context;
+- (void)mineDidCopyTranslucentPixels;
 - (void)mineDrawTreeInContext:(NSGraphicsContext *)context windowDamage:(const NSRect *)damage;
 - (void)mineLiveResizeChanged:(BOOL)resizing;
 - (void)mineBackingPropertiesChanged:(BOOL)colorChanged;
+@end
+@interface NSSplitView (MineSplitLayout)
+- (BOOL)mineUsesConstraintLayout;
 @end
 @interface NSGraphicsContext (MineBitmap)
 + (instancetype)mineContextWithPixels:(uint32_t *)pixels
@@ -116,6 +142,7 @@ FOUNDATION_EXPORT NSEvent *mineMonitorLocalEvent(NSEvent *event);
                          backingScale:(CGFloat)scale;
 - (NSRect)mineWindowRectToDevice:(NSRect)rect;
 - (void)mineSetView:(NSView *)view;
+- (NSView *)mineDrawingView;
 - (void)mineDrawGlyphs:(const struct mine_glyph *)glyphs
                  count:(uint32_t)count
                   font:(NSFont *)font
@@ -128,6 +155,7 @@ FOUNDATION_EXPORT NSEvent *mineMonitorLocalEvent(NSEvent *event);
 - (NSAffineTransformStruct)mineTextTransform;
 @end
 @interface NSView (MineFrameChanges)
+- (void)mineFrameDidChange;
 - (void)minePostGlobalFrameChange;
 @end
 @interface NSColor (MineBitmap)
@@ -156,6 +184,7 @@ FOUNDATION_EXPORT BOOL mineScreenUpdatesDisabled(void);
 FOUNDATION_EXPORT void mineCompositeOpenGLView(NSView *view);
 @interface NSResponder (MineTrackingKeyEquivalent)
 - (BOOL)mineHandleTrackingKeyEquivalent:(NSEvent *)event;
+- (BOOL)mineAcceptsUncapturedMouseUp;
 @end
 FOUNDATION_EXPORT id mineAccessibilityResolvedValue(id element,NSString *attribute);
 FOUNDATION_EXPORT NSTimer *mineAnimationTimer(id target, SEL selector, NSTimeInterval interval,
@@ -165,7 +194,7 @@ FOUNDATION_EXPORT NSTimer *mineAnimationTimer(id target, SEL selector, NSTimeInt
 - (void)mineDrawMaskInRect:(NSRect)rect;
 + (instancetype)mineImageNamed:(NSString *)name inBundle:(NSBundle *)bundle;
 + (instancetype)mineImageWithPremultipliedPixels:(const uint32_t *)pixels width:(NSUInteger)width height:(NSUInteger)height;
-- (NSImage *)mineBitmapCropAtX:(NSUInteger)x y:(NSUInteger)y width:(NSUInteger)width height:(NSUInteger)height;
+- (NSImage *)mineAtlasImageAtX:(NSUInteger)x bottom:(NSUInteger)y width:(NSUInteger)width height:(NSUInteger)height;
 @end
 @interface NSRunningApplication (MineWorkspaceApplications)
 + (NSArray *)mineRunningApplications;

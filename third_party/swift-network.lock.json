@@ -24,7 +24,11 @@
     },
     {
       "path": "src/bridge/network_state.cpp",
-      "sha256": "5361ff49457d5fa3f36182c084263e5153521fffb996d75c21aa8c463b794171"
+      "sha256": "f70e68a257bdca2298baa94370e69352e6cdcea6e42a9f78e631b0365a95a51b"
+    },
+    {
+      "path": "src/bridge/network_events.hpp",
+      "sha256": "b68b51412821a44ace2de8f694cb4fcaf5e912a283b0854cab76fe4487420245"
     },
     {
       "path": "src/system/network_state.c",

@@ -63,9 +63,14 @@ extension CGSize {
     }
 }
 
-extension CGSize: Equatable {
+extension CGSize: Hashable {
     public static func ==(lhs: CGSize, rhs: CGSize) -> Bool {
         return lhs.width == rhs.width && lhs.height == rhs.height
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(width)
+        hasher.combine(height)
     }
 }
 
@@ -254,13 +259,19 @@ extension CGRect {
     }
 
 }
-extension CGRect: Equatable {
+extension CGRect: Hashable {
     public static func ==(lhs: CGRect, rhs: CGRect) -> Bool {
         if lhs.isNull && rhs.isNull { return true }
 
         let r1 = lhs.standardized
         let r2 = rhs.standardized
         return r1.origin == r2.origin && r1.size == r2.size
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        let rect = standardized
+        hasher.combine(rect.origin)
+        hasher.combine(rect.size)
     }
 }
 

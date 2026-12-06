@@ -310,9 +310,10 @@ static char identifierKey;
     [self setNeedsDisplay:YES];
 }
 - (void)drawBackgroundInRect:(NSRect)r {
-    if (_backgroundColor) {
+    if (_backgroundColor && _backgroundColor.alphaComponent > 0) {
         [_backgroundColor setFill];
-        NSRectFill(r);
+        if (_backgroundColor.alphaComponent >= 1) NSRectFill(r);
+        else NSRectFillUsingOperation(r, NSCompositeSourceOver);
     }
 }
 - (void)drawSelectionInRect:(NSRect)r {
@@ -327,6 +328,12 @@ static char identifierKey;
     }
 }
 - (void)drawSeparatorInRect:(NSRect)r {
+}
+- (NSInteger)numberOfColumns {
+    return _table.numberOfColumns;
+}
+- (NSView *)viewAtColumn:(NSInteger)column {
+    return [_table viewAtColumn:column row:_row makeIfNecessary:NO];
 }
 - (void)drawDraggingDestinationFeedbackInRect:(NSRect)r {
     NSTableViewDropOperation operation;
@@ -396,10 +403,15 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
     NSMutableArray *_tableColumns;
 @private
     NSMutableIndexSet *_selection,*_columnSelection;
+    NSMutableIndexSet *_updatedSelection;
+    NSUInteger _rowUpdateDepth;
+    NSInteger _updatedCount;
+    BOOL _rowsChangedDuringUpdate;
     NSMutableArray *_columnOrder;
     NSInteger _columnAnchor;
     BOOL _selectingColumns;
     NSMutableDictionary *_rows, *_reuse;
+    NSColor *_gridColor;
     NSMutableDictionary *_registeredNibs;
     NSDictionary *_archivedNibs;
     NSArray *_sortDescriptors;
@@ -490,15 +502,15 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
 - (BOOL)isFlipped {
     return YES;
 }
-- (void)setFrame:(NSRect)frame {
+- (void)setFrameSize:(NSSize)size {
     CGFloat previousWidth=NSWidth(self.frame);
-    [super setFrame:frame];
-    if (!_tableColumns || _updatingGeometry || _sizingColumns || previousWidth==NSWidth(frame)) return;
-    _minimumWidth=NSWidth(frame);
+    [super setFrameSize:size];
+    if (!_tableColumns || _updatingGeometry || _sizingColumns || previousWidth==size.width) return;
+    _minimumWidth=size.width;
     [self mineFitColumnsToWidth:_minimumWidth];
     // Column fitting can recompute the row geometry. Keep the document
     // height explicitly requested by this frame change.
-    [self mineColumnsChangedWithMinimumHeight:NSHeight(frame)];
+    [self mineColumnsChangedWithMinimumHeight:size.height];
 }
 - (void)setColumnAutoresizingStyle:(NSTableViewColumnAutoresizingStyle)style {
     if (style>NSTableViewFirstColumnOnlyAutoresizingStyle)
@@ -735,6 +747,15 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
     }
 }
 - (void)mineGeometryWithMinimumHeight:(CGFloat)minimumHeight {
+    NSView *clip = self.superview;
+    if ([clip isKindOfClass:NSClipView.class] && [(NSClipView *)clip documentView] == self &&
+        !self.enclosingScrollView.hasHorizontalScroller && _columnAutoresizingStyle != NSTableViewNoColumnAutoresizing) {
+        CGFloat viewportWidth = NSWidth(clip.bounds);
+        if (viewportWidth > 0) {
+            _minimumWidth = viewportWidth;
+            [self mineFitColumnsToWidth:viewportWidth];
+        }
+    }
     [_rowGeometry setLength:(NSUInteger)_count*sizeof(MineTableGeometry)];
     MineTableGeometry *rows=_rowGeometry.mutableBytes;
     CGFloat height=0;
@@ -957,6 +978,66 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
         [self mineDrop:key];
     [self noteNumberOfRowsChanged];
 }
+- (void)beginUpdates {
+    if (_rowUpdateDepth++ != 0) return;
+    _updatedSelection=[_selection mutableCopy];
+    _updatedCount=_count;
+    _rowsChangedDuringUpdate=NO;
+}
+- (void)endUpdates {
+    if (!_rowUpdateDepth || --_rowUpdateDepth!=0) return;
+    NSMutableIndexSet *selection=[_updatedSelection autorelease];
+    _updatedSelection=nil;
+    if (!_rowsChangedDuringUpdate) return;
+    [self reloadData];
+    [selection removeIndexesInRange:NSMakeRange(_count, NSNotFound-_count)];
+    [self mineSelect:selection];
+}
+- (void)insertRowsAtIndexes:(NSIndexSet *)indexes withAnimation:(NSTableViewAnimationOptions)options {
+    if (!indexes.count) return;
+    NSInteger count=_rowUpdateDepth ? _updatedCount : _count;
+    if (indexes.count>(NSUInteger)(NSIntegerMax-count) ||
+        indexes.lastIndex>=(NSUInteger)count+indexes.count)
+        mineRaise(NSRangeException,@"Table insertion indexes exceed updated rows");
+    BOOL standalone=!_rowUpdateDepth;
+    if (standalone) [self beginUpdates];
+    [indexes enumerateIndexesUsingBlock:^(NSUInteger row, BOOL *stop) {
+        [_updatedSelection shiftIndexesStartingAtIndex:row by:1];
+    }];
+    _updatedCount+=indexes.count;
+    _rowsChangedDuringUpdate=YES;
+    if (standalone) [self endUpdates];
+}
+- (void)removeRowsAtIndexes:(NSIndexSet *)indexes withAnimation:(NSTableViewAnimationOptions)options {
+    if (!indexes.count) return;
+    NSInteger count=_rowUpdateDepth ? _updatedCount : _count;
+    if (indexes.lastIndex>=(NSUInteger)count)
+        mineRaise(NSRangeException,@"Table removal indexes exceed existing rows");
+    BOOL standalone=!_rowUpdateDepth;
+    if (standalone) [self beginUpdates];
+    for (NSUInteger row=indexes.lastIndex; row!=NSNotFound; row=[indexes indexLessThanIndex:row]) {
+        [_updatedSelection removeIndex:row];
+        [_updatedSelection shiftIndexesStartingAtIndex:row+1 by:-1];
+    }
+    _updatedCount-=indexes.count;
+    _rowsChangedDuringUpdate=YES;
+    if (standalone) [self endUpdates];
+}
+- (void)moveRowAtIndex:(NSInteger)oldIndex toIndex:(NSInteger)newIndex {
+    NSInteger count=_rowUpdateDepth ? _updatedCount : _count;
+    if (oldIndex<0 || oldIndex>=count || newIndex<0 || newIndex>=count)
+        mineRaise(NSRangeException,@"Table move indexes exceed existing rows");
+    if (oldIndex==newIndex) return;
+    BOOL standalone=!_rowUpdateDepth;
+    if (standalone) [self beginUpdates];
+    BOOL selected=[_updatedSelection containsIndex:oldIndex];
+    [_updatedSelection removeIndex:oldIndex];
+    [_updatedSelection shiftIndexesStartingAtIndex:oldIndex+1 by:-1];
+    [_updatedSelection shiftIndexesStartingAtIndex:newIndex by:1];
+    if (selected) [_updatedSelection addIndex:newIndex];
+    _rowsChangedDuringUpdate=YES;
+    if (standalone) [self endUpdates];
+}
 - (void)reloadDataForRowIndexes:(NSIndexSet *)rows columnIndexes:(NSIndexSet *)columns {
     if(!rows.count || !columns.count)return;
     if(rows.lastIndex>=(NSUInteger)_count || columns.lastIndex>=_tableColumns.count)
@@ -1101,6 +1182,12 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
     return cell;
 }
 - (void)mineUpdateRows {
+    NSClipView *clip = [self.superview isKindOfClass:NSClipView.class] ? (NSClipView *)self.superview : nil;
+    if (!_updatingGeometry && !_sizingColumns && clip.documentView == self &&
+        !self.enclosingScrollView.hasHorizontalScroller && _columnAutoresizingStyle != NSTableViewNoColumnAutoresizing &&
+        NSWidth(self.frame) < NSWidth(clip.bounds)) {
+        [self setFrameSize:NSMakeSize(NSWidth(clip.bounds), NSHeight(self.frame))];
+    }
     NSRect viewport = self.visibleRect;
     if (!self.superview)
         return;
@@ -1131,6 +1218,64 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
 - (void)layout {
     [super layout];
     [self mineUpdateRows];
+}
+- (void)enumerateAvailableRowViewsUsingBlock:(void (^)(NSTableRowView *rowView, NSInteger row))handler {
+    if (!handler) return;
+    NSArray<NSNumber *> *indexes=[_rows.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSNumber *index in indexes) {
+        NSTableRowView *view=[(MineTableRow *)_rows[index] view];
+        if (view) handler(view,index.integerValue);
+    }
+}
+- (NSColor *)gridColor {
+    return _gridColor ?: NSColor.gridColor;
+}
+- (void)setGridColor:(NSColor *)color {
+    if (_gridColor==color) return;
+    NSColor *previous=_gridColor;
+    _gridColor=[color retain];
+    [previous release];
+    for (MineTableRow *row in _rows.allValues) row.view.needsDisplay=YES;
+}
+- (void)setGridStyleMask:(NSTableViewGridLineStyle)mask {
+    if (_gridStyleMask==mask) return;
+    _gridStyleMask=mask;
+    for (MineTableRow *row in _rows.allValues) row.view.needsDisplay=YES;
+}
+- (void)mineDrawGridForRow:(NSTableRowView *)view dirty:(NSRect)dirty {
+    if (!_gridStyleMask || self.gridColor.alphaComponent<=0) return;
+    [NSGraphicsContext saveGraphicsState];
+    @try {
+        NSRectClip(dirty);
+        [self.gridColor setStroke];
+        NSRect bounds=view.bounds;
+        if (_gridStyleMask & NSTableViewSolidVerticalGridLineMask) {
+            NSBezierPath *lines=[NSBezierPath bezierPath];
+            lines.lineWidth=1;
+            for (NSInteger column=0; column<self.numberOfColumns; ++column) {
+                NSRect frame=[self rectOfColumn:column];
+                if (NSIsEmptyRect(frame)) continue;
+                CGFloat x=NSMaxX(frame)-0.5;
+                [lines moveToPoint:NSMakePoint(x,NSMinY(dirty))];
+                [lines lineToPoint:NSMakePoint(x,NSMaxY(dirty))];
+            }
+            [lines stroke];
+        }
+        if (_gridStyleMask & (NSTableViewSolidHorizontalGridLineMask | NSTableViewDashedHorizontalGridLineMask)) {
+            NSBezierPath *line=[NSBezierPath bezierPath];
+            line.lineWidth=1;
+            if ((_gridStyleMask & NSTableViewSolidHorizontalGridLineMask)==0) {
+                const CGFloat dash[]={2,2};
+                [line setLineDash:dash count:2 phase:0];
+            }
+            CGFloat y=NSMaxY(bounds)-0.5;
+            [line moveToPoint:NSMakePoint(NSMinX(bounds),y)];
+            [line lineToPoint:NSMakePoint(NSMaxX(bounds),y)];
+            [line stroke];
+        }
+    } @finally {
+        [NSGraphicsContext restoreGraphicsState];
+    }
 }
 - (void)drawRect:(NSRect)r {
     // A table background composites over its ancestors; alpha zero is not a
@@ -1165,6 +1310,7 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
             continue;
         [self mineDrawCellForColumn:col row:i rect:r view:v];
     }
+    [self mineDrawGridForRow:v dirty:dirty];
 }
 - (void)mineDrawCellForColumn:(NSTableColumn *)col row:(NSInteger)i rect:(NSRect)r view:(NSView *)v {
     if ([_source respondsToSelector:@selector(tableView:objectValueForTableColumn:row:)]) {
@@ -1343,6 +1489,16 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
 - (NSInteger)clickedColumn {
     return _clickedColumn;
 }
+- (BOOL)validateProposedFirstResponder:(NSResponder *)responder forEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeLeftMouseDown && event.window == self.window &&
+        [responder isKindOfClass:NSTextField.class]) {
+        NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+        if (row >= 0 && (![self isRowSelected:row] ||
+            (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift))))
+            return NO;
+    }
+    return [super validateProposedFirstResponder:responder forEvent:event];
+}
 - (void)mouseDown:(NSEvent *)e {
     if([self mineHandleIgnoredMultiClick:e])return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
@@ -1463,6 +1619,8 @@ typedef struct { CGFloat origin,height; } MineTableGeometry;
     [_selection release];
     [_columnSelection release];[_columnOrder release];
     [_rows release];
+    [_updatedSelection release];
+    [_gridColor release];
     [_autosaveName release];
     [_registeredNibs release];[_archivedNibs release];[_sortDescriptors release];
     [_reuse release];

@@ -20,6 +20,9 @@ CFStringRef const kCFURLIsDirectoryKey=(CFStringRef)@"NSURLIsDirectoryKey";
 CFStringRef const kCFURLFileSizeKey=(CFStringRef)@"NSURLFileSizeKey";
 CFStringRef const kCFURLIsRegularFileKey=(CFStringRef)@"NSURLIsRegularFileKey";
 CFStringRef const kCFURLIsSymbolicLinkKey=(CFStringRef)@"NSURLIsSymbolicLinkKey";
+CFStringRef const kCFURLCreationDateKey=(CFStringRef)@"NSURLCreationDateKey";
+CFStringRef const kCFURLIsUserImmutableKey=(CFStringRef)@"NSURLIsUserImmutableKey";
+CFStringRef const kCFURLVolumeNameKey=(CFStringRef)@"NSURLVolumeNameKey";
 
 /* Public nonlocalized description key; not NSLocalizedDescriptionKey. */
 CFStringRef const kCFErrorDescriptionKey=CFSTR("NSDescription");

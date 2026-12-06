@@ -35,10 +35,89 @@ extension NSTimer {
 }
 
 @available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
-extension NSRunLoop {
-    /// Options a run-loop scheduler passes to a publisher.
+extension NSRunLoop: Combine.Scheduler {
     public struct SchedulerOptions: Sendable {
         public init() {}
+    }
+
+    public struct SchedulerTimeType: Strideable, Codable, Hashable, Sendable {
+        public var date: Date
+
+        public init(_ date: Date) { self.date = date }
+
+        public func distance(to other: Self) -> Stride {
+            Stride(other.date.timeIntervalSince(date))
+        }
+
+        public func advanced(by stride: Stride) -> Self {
+            Self(date.addingTimeInterval(stride.timeInterval))
+        }
+
+        public struct Stride: ExpressibleByFloatLiteral, Comparable, SignedNumeric, Codable,
+                              Combine.SchedulerTimeIntervalConvertible, Sendable {
+            public typealias FloatLiteralType = TimeInterval
+            public typealias IntegerLiteralType = TimeInterval
+            public typealias Magnitude = TimeInterval
+
+            public var magnitude: TimeInterval
+            public var timeInterval: TimeInterval { magnitude }
+
+            public init(_ timeInterval: TimeInterval) { magnitude = timeInterval }
+            public init(integerLiteral value: TimeInterval) { self.init(value) }
+            public init(floatLiteral value: TimeInterval) { self.init(value) }
+
+            public init?<T: BinaryInteger>(exactly source: T) {
+                guard let value = TimeInterval(exactly: source) else { return nil }
+                self.init(value)
+            }
+
+            public static func < (lhs: Self, rhs: Self) -> Bool { lhs.timeInterval < rhs.timeInterval }
+            public static func + (lhs: Self, rhs: Self) -> Self { Self(lhs.timeInterval + rhs.timeInterval) }
+            public static func - (lhs: Self, rhs: Self) -> Self { Self(lhs.timeInterval - rhs.timeInterval) }
+            public static func * (lhs: Self, rhs: Self) -> Self { Self(lhs.timeInterval * rhs.timeInterval) }
+            public static func += (lhs: inout Self, rhs: Self) { lhs = lhs + rhs }
+            public static func -= (lhs: inout Self, rhs: Self) { lhs = lhs - rhs }
+            public static func *= (lhs: inout Self, rhs: Self) { lhs = lhs * rhs }
+            public mutating func negate() { magnitude.negate() }
+            public static prefix func - (value: Self) -> Self { Self(-value.timeInterval) }
+
+            public static func seconds(_ value: Int) -> Self { Self(TimeInterval(value)) }
+            public static func seconds(_ value: Double) -> Self { Self(value) }
+            public static func milliseconds(_ value: Int) -> Self { Self(TimeInterval(value) / 1_000) }
+            public static func microseconds(_ value: Int) -> Self { Self(TimeInterval(value) / 1_000_000) }
+            public static func nanoseconds(_ value: Int) -> Self { Self(TimeInterval(value) / 1_000_000_000) }
+        }
+    }
+
+    public var now: SchedulerTimeType { SchedulerTimeType(Date()) }
+    public var minimumTolerance: SchedulerTimeType.Stride { .zero }
+
+    public func schedule(options: SchedulerOptions?, _ action: @escaping () -> Void) {
+        perform(action)
+    }
+
+    public func schedule(after date: SchedulerTimeType, tolerance: SchedulerTimeType.Stride,
+                         options: SchedulerOptions?, _ action: @escaping () -> Void) {
+        _ = scheduleTimer(date, interval: 0, tolerance: tolerance, repeats: false, action: action)
+    }
+
+    public func schedule(after date: SchedulerTimeType, interval: SchedulerTimeType.Stride,
+                         tolerance: SchedulerTimeType.Stride, options: SchedulerOptions?,
+                         _ action: @escaping () -> Void) -> any Combine.Cancellable {
+        let timer = scheduleTimer(date, interval: interval.timeInterval, tolerance: tolerance,
+                                  repeats: true, action: action)
+        return AnyCancellable { timer?.invalidate() }
+    }
+
+    private func scheduleTimer(_ date: SchedulerTimeType, interval: TimeInterval,
+                               tolerance: SchedulerTimeType.Stride, repeats: Bool,
+                               action: @escaping () -> Void) -> NSTimer? {
+        guard date.date.timeIntervalSinceReferenceDate.isFinite, interval.isFinite,
+              let timer = NSTimer(fireDate: date.date._bridgeToObjectiveC(), interval: interval,
+                                  repeats: repeats, block: { _ in action() }) else { return nil }
+        timer.tolerance = tolerance.timeInterval
+        add(timer, forMode: NSRunLoop.Mode(rawValue: "kCFRunLoopDefaultMode"))
+        return timer
     }
 }
 

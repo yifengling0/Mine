@@ -3,7 +3,7 @@
 #import <AppKit/NSView.h>
 #import <AppKit/NSEvent.h>
 @class NSFont, NSFormatter;
-typedef NSInteger NSTextAlignment;
+typedef NSInteger NSTextAlignment, NSLineBreakMode;
 typedef NSUInteger NSImageScaling;
 enum { NSImageScaleProportionallyDown, NSImageScaleAxesIndependently, NSImageScaleNone,
        NSImageScaleProportionallyUpOrDown };
@@ -41,16 +41,38 @@ enum { NSControlStateValueMixed = -1, NSControlStateValueOff = 0, NSControlState
 - (void)takeStringValueFrom:(id)sender;
 @property(getter=isEnabled) BOOL enabled;
 @property(getter=isEditable) BOOL editable;
+@property(nonatomic, getter=isScrollable) BOOL scrollable;
 @property(getter=isHighlighted) BOOL highlighted;
 @property(getter=isBezeled) BOOL bezeled;
 @property(nonatomic,getter=isBordered) BOOL bordered;
 @property(getter=isContinuous) BOOL continuous;
 @property(nonatomic) BOOL sendsActionOnEndEditing;
+@property BOOL refusesFirstResponder;
+@property BOOL truncatesLastVisibleLine;
+@property BOOL importsGraphics;
+@property BOOL allowsUndo;
+@property BOOL allowsMixedState;
+@property BOOL showsFirstResponder;
+@property NSLineBreakMode lineBreakMode;
+@property BOOL wraps;
+@property BOOL usesSingleLineMode;
+@property BOOL allowsEditingTextAttributes;
+@property(getter=isSelectable) BOOL selectable;
+@property(copy) NSAttributedString *attributedStringValue;
+@property NSInteger baseWritingDirection;
+@property NSInteger focusRingType;
+@property NSInteger backgroundStyle;
+@property(readonly) NSInteger interiorBackgroundStyle;
+@property NSUInteger controlTint;
+@property(readonly) NSInteger nextState;
+@property(retain) id representedObject;
 - (NSInteger)sendActionOn:(NSEventMask)mask;
 @property(assign) NSView *controlView;
 @property(readonly) NSSize cellSize;
 - (NSSize)cellSizeForBounds:(NSRect)bounds;
 - (NSRect)drawingRectForBounds:(NSRect)bounds;
+- (NSRect)titleRectForBounds:(NSRect)bounds;
+- (NSRect)imageRectForBounds:(NSRect)bounds;
 - (void)drawWithFrame:(NSRect)frame inView:(NSView *)view;
 - (void)drawInteriorWithFrame:(NSRect)frame inView:(NSView *)view;
 - (BOOL)startTrackingAt:(NSPoint)point inView:(NSView *)view;
@@ -67,10 +89,19 @@ enum { NSControlStateValueMixed = -1, NSControlStateValueOff = 0, NSControlState
 @end
 @interface NSControl : NSView
 @property BOOL ignoresMultiClick;
+@property BOOL refusesFirstResponder;
+@property BOOL truncatesLastVisibleLine;
+@property NSLineBreakMode lineBreakMode;
+@property BOOL usesSingleLineMode;
+@property(copy) NSAttributedString *attributedStringValue;
+@property NSInteger baseWritingDirection;
 @property(nonatomic) NSTextAlignment alignment;
 + (Class)cellClass;
 + (void)setCellClass:(Class)cellClass;
 @property(retain) NSCell *cell;
+@property(readonly) NSCell *selectedCell;
+@property(readonly) NSInteger selectedTag;
+- (void)selectCell:(NSCell *)cell;
 @property(nonatomic, retain) NSFont *font;
 @property(nonatomic) NSControlSize controlSize;
 @property(assign) id target;

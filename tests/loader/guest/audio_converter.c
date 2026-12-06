@@ -58,6 +58,9 @@ static OSStatus pull(AudioConverterRef converter, UInt32 *packets, AudioBufferLi
 static int conversions(void) {
     AudioStreamBasicDescription input = pcm(16, 2, 0), output = pcm(32, 2, 1);
     AudioConverterRef c = NULL;
+    CHECK(!AudioConverterNewSpecific(&input, &output, 0, NULL, &c) && c);
+    CHECK(!AudioConverterDispose(c));
+    CHECK(AudioConverterNewSpecific(&input, &output, 1, NULL, &c) == -50 && !c);
     CHECK(!AudioConverterNew(&input, &output, &c) && c);
     UInt32 size = 0;
     Boolean writable = 1;
@@ -82,6 +85,15 @@ static int conversions(void) {
                                     &input) == kAudioConverterErr_PropertyNotSupported);
     const int16_t samples[] = {INT16_MIN, INT16_MAX, -16384, 16384, 0, 8192};
     float converted[10] = {0};
+    size = sizeof(converted);
+    CHECK(!AudioConverterConvertBuffer(c, sizeof(samples), samples, &size, converted) &&
+          size == 24 && converted[0] == -1.f && converted[5] == .25f);
+    size = 23;
+    CHECK(AudioConverterConvertBuffer(c, sizeof(samples), samples, &size, converted) ==
+              kAudioConverterErr_InvalidOutputSize && size == 23);
+    CHECK(AudioConverterConvertBuffer(c, sizeof(samples) - 1, samples, &size, converted) ==
+          kAudioConverterErr_InvalidInputSize);
+    CHECK(!AudioConverterConvertBuffer(c, 0, NULL, &size, NULL) && !size);
     struct Source source = {(const unsigned char *)samples, 3, 4, 0, 0, 1, 0, 0};
     AudioBufferList buffers = {.mNumberBuffers = 1,
                                .mBuffers = {{2, sizeof(converted), converted}}};
@@ -211,9 +223,30 @@ static int layouts(void) {
           format.mFramesPerPacket == 1);
     return 0;
 }
+static int legacyHardwareProperties(void) {
+    const AudioObjectPropertyAddress address = {
+        kAudioHardwarePropertyRunLoop, kAudioObjectPropertyScopeGlobal, 0,
+    };
+    const AudioObjectID system = kAudioObjectSystemObject;
+    UInt32 size = 0;
+    Boolean settable = 0;
+    CFRunLoopRef runLoop = (CFRunLoopRef)(uintptr_t)1;
+    CHECK(AudioHardwareServiceHasProperty(system, &address));
+    CHECK(!AudioHardwareServiceIsPropertySettable(system, &address, &settable) && settable);
+    CHECK(!AudioHardwareServiceGetPropertyDataSize(system, &address, 0, NULL, &size) &&
+          size == sizeof(runLoop));
+    CHECK(!AudioHardwareServiceGetPropertyData(system, &address, 0, NULL, &size, &runLoop) && !runLoop);
+    CHECK(!AudioHardwareServiceSetPropertyData(system, &address, 0, NULL, size, &runLoop));
+    return 0;
+}
 int main(void) {
-    if (conversions() || layouts())
+    if (conversions() || layouts() || legacyHardwareProperties())
         return 1;
+    uint64_t now = AudioGetCurrentHostTime(), nanos = AudioConvertHostTimeToNanos(now);
+    CHECK(now && nanos && AudioGetHostClockFrequency() > 0 &&
+          AudioGetHostClockMinimumTimeDelta() > 0);
+    uint64_t roundTrip = AudioConvertNanosToHostTime(nanos);
+    CHECK(roundTrip <= now && now - roundTrip <= 1);
     puts("audio-converter:PCM pull EOF saturation properties layouts size errors unsupported "
          "formats");
     return 0;

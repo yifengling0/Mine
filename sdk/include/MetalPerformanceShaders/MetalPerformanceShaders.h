@@ -11,6 +11,7 @@ enum { MPSKernelOptionsNone=0,MPSImageEdgeModeZero=0,MPSImageEdgeModeClamp=1,
        MPSImageFeatureChannelFormatUnorm16=2,MPSImageFeatureChannelFormatFloat16=3,
        MPSImageFeatureChannelFormatFloat32=4 };
 FOUNDATION_EXPORT const MTLRegion MPSRectNoClip;
+FOUNDATION_EXPORT BOOL MPSSupportsMTLDevice(id<MTLDevice> device);
 @interface MPSKernel:NSObject<NSCopying>
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
 @property(readonly,retain)id<MTLDevice> device;
@@ -149,4 +150,31 @@ typedef NSArray<NSNumber *> MPSShape;
 @property NSInteger kernelOffsetX,kernelOffsetY;
 - (void)encodeToCommandBuffer:(MTLCommandBuffer *)command sourceImage:(MPSImage *)source convolutionGradientState:(id)state destinationImage:(MPSImage *)destination;
 - (void)reloadWeightsAndBiasesFromDataSource;
+@end
+@interface MPSImageConvolution:MPSUnaryImageKernel
+- (instancetype)initWithDevice:(id<MTLDevice>)device kernelWidth:(NSUInteger)width kernelHeight:(NSUInteger)height weights:(const float *)weights;
+@property(readonly) NSUInteger kernelWidth, kernelHeight;
+@property float bias;
+@end
+@interface MPSMatrixDescriptor:NSObject
++ (instancetype)matrixDescriptorWithRows:(NSUInteger)rows columns:(NSUInteger)columns rowBytes:(NSUInteger)rowBytes dataType:(MPSDataType)dataType;
++ (instancetype)matrixDescriptorWithRows:(NSUInteger)rows columns:(NSUInteger)columns matrices:(NSUInteger)matrices rowBytes:(NSUInteger)rowBytes matrixBytes:(NSUInteger)matrixBytes dataType:(MPSDataType)dataType;
++ (size_t)rowBytesForColumns:(NSUInteger)columns dataType:(MPSDataType)dataType;
+@property NSUInteger rows, columns, matrices, rowBytes, matrixBytes;
+@property MPSDataType dataType;
+@end
+@interface MPSMatrix:NSObject
+- (instancetype)initWithBuffer:(MTLBuffer *)buffer descriptor:(MPSMatrixDescriptor *)descriptor;
+- (instancetype)initWithBuffer:(MTLBuffer *)buffer offset:(NSUInteger)offset descriptor:(MPSMatrixDescriptor *)descriptor;
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MPSMatrixDescriptor *)descriptor;
+@property(readonly,retain) id<MTLDevice> device;
+@property(readonly) NSUInteger rows, columns, matrices, rowBytes, matrixBytes, offset;
+@property(readonly) MPSDataType dataType;
+@property(readonly,retain) MTLBuffer *data;
+@end
+@interface MPSMatrixMultiplication:MPSKernel
+- (instancetype)initWithDevice:(id<MTLDevice>)device transposeLeft:(BOOL)transposeLeft transposeRight:(BOOL)transposeRight resultRows:(NSUInteger)resultRows resultColumns:(NSUInteger)resultColumns interiorColumns:(NSUInteger)interiorColumns alpha:(double)alpha beta:(double)beta;
+- (void)encodeToCommandBuffer:(MTLCommandBuffer *)commandBuffer leftMatrix:(MPSMatrix *)leftMatrix rightMatrix:(MPSMatrix *)rightMatrix resultMatrix:(MPSMatrix *)resultMatrix;
+@property MTLOrigin resultMatrixOrigin, leftMatrixOrigin, rightMatrixOrigin;
+@property NSUInteger batchStart, batchSize;
 @end

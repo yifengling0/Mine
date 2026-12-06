@@ -1,6 +1,25 @@
 /* SPDX-License-Identifier: MIT -- real existing unarchiver/error operation. */
 #pragma once
 #import <Foundation/Foundation.h>
+FOUNDATION_EXPORT NSString * _Nullable MineFormatLocalizedString(NSString * _Nonnull format,
+    NSLocale * _Nonnull locale, va_list arguments, NSArray<NSString *> * _Nonnull argumentTypes,
+    NSMutableArray * _Nullable replacements);
+FOUNDATION_EXPORT NSString * _Nullable MineFormatList(NSArray<NSString *> * _Nonnull members,
+    NSString * _Nonnull locale, NSString * _Nonnull style);
+FOUNDATION_EXPORT NSString * _Nullable MineDurationTimePattern(NSString * _Nonnull locale, NSUInteger pattern);
+FOUNDATION_EXPORT NSString * _Nullable MineDurationUnitPattern(NSString * _Nonnull locale, NSUInteger unit,
+    NSUInteger width, double value, NSUInteger fractionDigits);
+FOUNDATION_EXPORT NSString * _Nullable MineFormatDateWithContext(NSDateFormatter * _Nonnull formatter,
+    NSDate * _Nonnull date, NSUInteger capitalization);
+typedef struct MineByteCountParts {
+    NSRange count, unit, actual;
+    NSInteger unitIndex;
+    BOOL countSpelledOut;
+} MineByteCountParts;
+FOUNDATION_EXPORT NSString * _Nullable MineFormatByteCount(long long bytes, NSInteger style, NSUInteger units,
+    BOOL spellZero, BOOL includeActual, NSLocale * _Nonnull locale, MineByteCountParts * _Nonnull parts);
+FOUNDATION_EXPORT NSUInteger MineURLPublicSuffixLabelCount(NSString * _Nonnull host);
+FOUNDATION_EXPORT NSString * _Nullable MineURLASCIIDisplayHost(NSString * _Nonnull host);
 static inline id _Nullable MineUnarchiveTopLevel(Class _Nonnull archiveClass,
         NSData * _Nonnull data, NSError * _Nullable * _Nullable error) {
     return [archiveClass unarchiveTopLevelObjectWithData:data error:error];

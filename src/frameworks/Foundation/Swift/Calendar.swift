@@ -26,6 +26,12 @@ public struct Calendar: Hashable, @unchecked Sendable {
             case .islamicUmmAlQura: return "islamic-umalqura"
             }
         }
+        fileprivate static func forName(_ name: String) -> Identifier {
+            let identifiers: [Identifier] = [.gregorian, .buddhist, .chinese, .coptic, .ethiopicAmeteMihret,
+                .ethiopicAmeteAlem, .hebrew, .iso8601, .indian, .islamic, .islamicCivil, .japanese,
+                .persian, .republicOfChina, .islamicTabular, .islamicUmmAlQura]
+            return identifiers.first { $0.name == name } ?? .gregorian
+        }
     }
 
     public enum Component: Hashable, Sendable {
@@ -63,12 +69,11 @@ public struct Calendar: Hashable, @unchecked Sendable {
         self.storage = NSCalendar(identifier: identifier.name)!
     }
     public static var current: Calendar {
-        let current = NSCalendar.mineCurrent()!
-        let ids: [Identifier] = [.gregorian,.buddhist,.chinese,.coptic,.ethiopicAmeteMihret,.ethiopicAmeteAlem,.hebrew,.iso8601,
-                                 .indian,.islamic,.islamicCivil,.japanese,.persian,.republicOfChina,.islamicTabular,.islamicUmmAlQura]
-        var calendar = Calendar(identifier: ids.first { $0.name == current.calendarIdentifier } ?? .gregorian)
-        calendar.storage = current
-        return calendar
+        Calendar(NSCalendar.mineCurrent()!)
+    }
+    private init(_ source: NSCalendar) {
+        identifier = Identifier.forName(source.calendarIdentifier)
+        storage = source.copy() as! NSCalendar
     }
     private mutating func unique() {
         if !isKnownUniquelyReferenced(&storage) { storage = storage.copy() as! NSCalendar }
@@ -89,6 +94,18 @@ public struct Calendar: Hashable, @unchecked Sendable {
         get { Int(storage.minimumDaysInFirstWeek) }
         set { unique(); storage.minimumDaysInFirstWeek = newValue }
     }
+    public var shortWeekdaySymbols: [String] {
+        guard let formatter = NSDateFormatter() else { return [] }
+        formatter.locale = storage.locale
+        formatter.calendar = storage
+        return formatter.shortWeekdaySymbols as? [String] ?? []
+    }
+    public var standaloneWeekdaySymbols: [String] {
+        guard let formatter = NSDateFormatter() else { return [] }
+        formatter.locale = storage.locale
+        formatter.calendar = storage
+        return formatter.standaloneWeekdaySymbols as? [String] ?? []
+    }
     public static func ==(a: Calendar, b: Calendar) -> Bool {
         a.identifier == b.identifier && a.timeZone == b.timeZone && a.locale == b.locale &&
             a.firstWeekday == b.firstWeekday && a.minimumDaysInFirstWeek == b.minimumDaysInFirstWeek
@@ -102,6 +119,23 @@ public struct Calendar: Hashable, @unchecked Sendable {
     }
     public func date(byAdding component: Component, value: Int, to date: Date, wrappingComponents: Bool = false) -> Date? {
         storage.date(byAdding:component.unit,value:value,to:date._bridgeToObjectiveC(),options:wrappingComponents ? 1 : 0)
+            .map { Date._unconditionallyBridgeFromObjectiveC($0) }
+    }
+    public func date(bySetting component: Component, value: Int, of date: Date) -> Date? {
+        switch component {
+        case .calendar, .timeZone, .isLeapMonth: return nil
+        default:
+            return storage.date(bySetting: component.unit, value: value, of: date._bridgeToObjectiveC())
+                .map { Date._unconditionallyBridgeFromObjectiveC($0) }
+        }
+    }
+    public func date(from components: DateComponents) -> Date? {
+        storage.date(from: components._bridgeToObjectiveC())
+            .map { Date._unconditionallyBridgeFromObjectiveC($0) }
+    }
+    public func date(byAdding components: DateComponents, to date: Date, wrappingComponents: Bool = false) -> Date? {
+        storage.date(byAdding: components._bridgeToObjectiveC(), to: date._bridgeToObjectiveC(),
+                     options: wrappingComponents ? 1 : 0)
             .map { Date._unconditionallyBridgeFromObjectiveC($0) }
     }
     public func component(_ component: Component, from date: Date) -> Int {
@@ -127,12 +161,29 @@ public struct Calendar: Hashable, @unchecked Sendable {
     }
 }
 
+extension Calendar: _ObjectiveCBridgeable {
+    public func _bridgeToObjectiveC() -> NSCalendar {
+        storage.copy() as! NSCalendar
+    }
+    public static func _forceBridgeFromObjectiveC(_ source: NSCalendar, result: inout Calendar?) {
+        result = Calendar(source)
+    }
+    public static func _conditionallyBridgeFromObjectiveC(_ source: NSCalendar, result: inout Calendar?) -> Bool {
+        result = Calendar(source)
+        return true
+    }
+    public static func _unconditionallyBridgeFromObjectiveC(_ source: NSCalendar?) -> Calendar {
+        source.map(Calendar.init) ?? .current
+    }
+}
+
 public struct DateComponents: Hashable, Sendable {
     public var calendar: Calendar?
     public var timeZone: TimeZone?
     public var era, year, month, day, hour, minute, second, nanosecond: Int?
     public var weekday, weekdayOrdinal, quarter, weekOfMonth, weekOfYear, yearForWeekOfYear, dayOfYear: Int?
     public var isLeapMonth: Bool?
+    public var date: Date? { calendar?.date(from: self) }
     public init(calendar: Calendar? = nil, timeZone: TimeZone? = nil, era: Int? = nil, year: Int? = nil,
                 month: Int? = nil, day: Int? = nil, hour: Int? = nil, minute: Int? = nil, second: Int? = nil,
                 nanosecond: Int? = nil, weekday: Int? = nil, weekdayOrdinal: Int? = nil, quarter: Int? = nil,
@@ -161,5 +212,22 @@ public struct DateComponents: Hashable, Sendable {
         case .dayOfYear: dayOfYear=value
         default: break
         }
+    }
+
+    fileprivate func _bridgeToObjectiveC() -> NSDateComponents {
+        let result = NSDateComponents()!
+        result.calendar = calendar?._bridgeToObjectiveC()
+        result.timeZone = timeZone?._bridgeToObjectiveC()
+        if let isLeapMonth { result.leapMonth = isLeapMonth }
+        let values: [(Calendar.Component, Int?)] = [
+            (.era, era), (.year, year), (.month, month), (.day, day), (.hour, hour),
+            (.minute, minute), (.second, second), (.nanosecond, nanosecond),
+            (.weekday, weekday), (.weekdayOrdinal, weekdayOrdinal), (.quarter, quarter),
+            (.weekOfMonth, weekOfMonth), (.weekOfYear, weekOfYear), (.yearForWeekOfYear, yearForWeekOfYear),
+        ]
+        for (component, value) in values {
+            if let value { result.setValue(value, forComponent: component.unit) }
+        }
+        return result
     }
 }

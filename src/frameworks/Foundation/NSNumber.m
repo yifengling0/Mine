@@ -5,7 +5,6 @@
 #import <Foundation/NSNull.h>
 #import <Foundation/NSNumber.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -116,13 +115,6 @@ static NSComparisonResult compareIntegerToReal(NumericValue integer, double real
     NSComparisonResult order = compareMagnitude(integer.magnitude, fabs(real));
     return integer.negative ? -order : order;
 }
-@interface MineBooleanNumber : MineStoredNumber
-@end
-@implementation MineBooleanNumber
-- (BOOL)mineIsBoolean {
-    return YES;
-}
-@end
 static unsigned long long integerBits(NSNumber *n) {
     NumericValue number = numericValue(n);
     if (!number.floating)
@@ -131,12 +123,6 @@ static unsigned long long integerBits(NSNumber *n) {
     if (isnan(v) || v >= 0x1p64 || v < -0x1p63)
         return 0;
     return v < 0 ? (unsigned long long)(long long)v : (unsigned long long)v;
-}
-static NSNumber *boolNumbers[2];
-static pthread_once_t boolOnce = PTHREAD_ONCE_INIT;
-static void makeBools(void) {
-    boolNumbers[0] = [[NSNumber alloc] initWithBool:NO];
-    boolNumbers[1] = [[NSNumber alloc] initWithBool:YES];
 }
 @implementation NSNumber
 #define NUMBER_INIT(Name, T)                                                                       \
@@ -178,17 +164,13 @@ NUMBER_CONSTRUCTOR(Float, float)
 NUMBER_CONSTRUCTOR(Double, double)
 - (instancetype)initWithBool:(BOOL)value {
     [self release];
-    BOOL normalized = value ? YES : NO;
-    return (id)[[MineBooleanNumber alloc] initWithStorage:&normalized
-                                                   length:sizeof(normalized)
-                                                     type:@encode(BOOL)];
+    return [(NSNumber *)(value ? kCFBooleanTrue : kCFBooleanFalse) retain];
 }
 - (BOOL)mineIsBoolean {
     return NO;
 }
 + (NSNumber *)numberWithBool:(BOOL)v {
-    pthread_once(&boolOnce, makeBools);
-    return boolNumbers[v != 0];
+    return (NSNumber *)(v ? kCFBooleanTrue : kCFBooleanFalse);
 }
 - (float)floatValue {
     NumericValue value = numericValue(self);
@@ -264,15 +246,16 @@ NUMBER_CONSTRUCTOR(Double, double)
 }
 @end
 
-@interface MineCFBoolean : NSNumber
+@interface __NSCFBoolean : NSNumber
 @end
-extern char booleanClass __asm__("_OBJC_CLASS_$_MineCFBoolean");
+extern char booleanClass __asm__("_OBJC_CLASS_$___NSCFBoolean");
 // Constant-object imports take the address of the same immortal singleton that
 // kCFBooleanTrue/False point at; no second Boolean representation is introduced.
 struct { void *isa; } trueValue __asm__("___kCFBooleanTrue")={&booleanClass};
 struct { void *isa; } falseValue __asm__("___kCFBooleanFalse")={&booleanClass};
 CFBooleanRef const kCFBooleanTrue=(CFBooleanRef)&trueValue,kCFBooleanFalse=(CFBooleanRef)&falseValue;
-@implementation MineCFBoolean
+@implementation __NSCFBoolean
+- (BOOL)mineIsBoolean { return YES; }
 - (const char *)objCType { return @encode(BOOL); }
 - (void)getValue:(void *)buffer size:(NSUInteger)size {
     if(!buffer || size<sizeof(BOOL))[[NSException exceptionWithName:NSInvalidArgumentException reason:@"Boolean buffer is too small" userInfo:nil] raise];

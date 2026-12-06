@@ -3,12 +3,14 @@
 // their isolated pbuffer/readback path when native child composition is absent.
 #include "../../sdk/include/mine/opengl_abi.h"
 #include "window_gl.hpp"
+#ifndef __OHOS__
 #include "decode_surface.hpp"
 #include "decode_devices.hpp"
 #include "egl_device.hpp"
 #include "rect_draw.hpp"
 #include "metal_surface_interop.hpp"
 #include <mine_gfx.h>
+#endif
 #ifdef MINE_HAVE_CGL_VIDEO
 #include "cgl_video.hpp"
 #include "decode_metal.hpp"
@@ -28,10 +30,12 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#ifndef __OHOS__
 #include <drm_fourcc.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
+#endif
 #include <unistd.h>
 #include <vector>
 
@@ -45,6 +49,7 @@ struct _CGLPixelFormatObject {
     int profile = kCGLOGLPVersion_Legacy;
     bool double_buffer = false, no_recovery = false, offline = false, automatic_switching = false;
 };
+#ifndef __OHOS__
 struct VideoImage {GLuint client=0,texture=0;EGLImageKHR image=EGL_NO_IMAGE_KHR;GLenum internal=0,format=0,type=0;int width=0,height=0;unsigned plane=0;std::shared_ptr<mine::DecodeSurface> surface;
 #ifdef MINE_HAVE_CGL_VIDEO
 std::shared_ptr<mine::GLVideoPlane> vk;
@@ -81,12 +86,14 @@ struct VideoGroup {
         }
     }
 };
+#endif
 struct _CGLContextObject {
     std::atomic<unsigned> references{1};
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
     EGLSurface pbuffer = EGL_NO_SURFACE,window_surface=EGL_NO_SURFACE;
     std::shared_ptr<mine::WaylandGLWindow> child;
+    int64_t drawable_window = 0;
     CGLPixelFormatObj format = nullptr;
     std::recursive_mutex mutex;
     std::mutex ownership;
@@ -97,6 +104,7 @@ struct _CGLContextObject {
     int child_x=0,child_y=0,child_width=0,child_height=0,child_scale=0;
     uint64_t swaps=0,readbacks=0;
     std::atomic<bool> layer_context{false};
+#ifndef __OHOS__
     std::shared_ptr<VideoGroup> video;
     std::unique_ptr<mine::RectDrawBridge> videoBridge;
 #ifdef MINE_HAVE_CGL_VIDEO
@@ -105,6 +113,7 @@ struct _CGLContextObject {
 #endif
     std::deque<GLenum> videoErrors;bool videoFailed=false;
     uint64_t videoImports=0,videoCPUUploads=0,videoDraws=0,videoFallbackDraws=0;
+#endif
     int traced_width=0,traced_height=0;
     bool drawable = false;
     std::mutex front_mutex;
@@ -114,12 +123,66 @@ struct _CGLContextObject {
 };
 namespace mine {
 namespace {
+#ifdef __OHOS__
+#include "ohos/mobilegl_egl.inc"
+#else
+bool hasDxgRenderer(EGLDisplay display) {
+    if (::access("/dev/dxg", F_OK) != 0)
+        return false;
+    bool accelerated = false;
+    // Mesa can expose a D3D12 Gallium renderer through its software EGL
+    // device on WSL. Inspect the actual renderer in an independent context
+    // so an existing CGL or AppKit context on the caller is undisturbed.
+    try {
+        std::thread probe([&] {
+            const EGLint attributes[] = {
+                EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_BIT,EGL_NONE
+            };
+            EGLConfig config = nullptr;
+            EGLint count = 0;
+            if (eglBindAPI(EGL_OPENGL_API) &&
+                eglChooseConfig(display, attributes, &config, 1, &count) && count) {
+                const EGLint dimensions[] = {EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE};
+                EGLSurface surface = eglCreatePbufferSurface(display, config, dimensions);
+                EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, nullptr);
+                if (surface != EGL_NO_SURFACE && context != EGL_NO_CONTEXT &&
+                    eglMakeCurrent(display, surface, surface, context)) {
+                    using GetString = const unsigned char *(*)(unsigned);
+                    auto getString = reinterpret_cast<GetString>(eglGetProcAddress("glGetString"));
+                    auto name = getString ? reinterpret_cast<const char *>(getString(GL_RENDERER)) : nullptr;
+                    std::string_view renderer = name ? name : "";
+                    accelerated = renderer.starts_with("D3D12 (") &&
+                        renderer.find("Microsoft Basic Render Driver") == std::string_view::npos;
+                    if (std::getenv("MINE_TRACE_CGL"))
+                        std::fprintf(stderr, "mine: CGL DXG renderer=%s accelerated=%d\n",
+                                     name ? name : "unknown", int(accelerated));
+                    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                }
+                if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
+                if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
+            }
+            eglReleaseThread();
+        });
+        probe.join();
+    } catch (const std::system_error &) {
+        return false;
+    }
+    return accelerated;
+}
+#endif
 struct Backend {
     EGLDisplay display = EGL_NO_DISPLAY;
     bool ready = false;
     bool accelerated = false;
     uint32_t renderMajor=0,renderMinor=0;
     Backend(bool window=false) {
+#ifdef __OHOS__
+        if (window || !mobileEgl().ready) return;
+        display = mobileEgl().eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        EGLint major = 0, minor = 0;
+        ready = display != EGL_NO_DISPLAY && mobileEgl().eglInitialize(display, &major, &minor);
+        accelerated = ready;
+#else
         void *native=window?wayland_gl_display():nullptr;
         if(window && !native)return;
         auto selected=egl_devices::initialize(window?EGL_PLATFORM_WAYLAND_KHR:EGL_PLATFORM_SURFACELESS_MESA,native);
@@ -153,7 +216,10 @@ struct Backend {
                     }
                 }
             }
+            if (!accelerated)
+                accelerated = hasDxgRenderer(display);
         }
+#endif
     }
 };
 // The display is process-wide and remains initialized while guest threads run.
@@ -179,6 +245,7 @@ CGLPixelFormatObj format_retain(CGLPixelFormatObj f) {
 void format_release(CGLPixelFormatObj f) {
     if (f && --f->references == 0) delete f;
 }
+#ifndef __OHOS__
 void video_destroy(CGLContextObj);
 void collect_cv_textures(CGLContextObj);
 void video_erase(CGLContextObj,GLuint);
@@ -189,6 +256,7 @@ void video_error(CGLContextObj);
 CGLError cgl_vk_init(CGLContextObj);
 #endif
 void video_trace(CGLContextObj,const char *);
+#endif
 CGLContextObj context_retain(CGLContextObj c) {
     if (c) ++c->references;
     return c;
@@ -201,7 +269,9 @@ void context_release(CGLContextObj c) {
         if(std::getenv("MINE_TRACE_CGL"))
             std::fprintf(stderr,"mine: CGL released swaps=%llu readbacks=%llu\n",
                 (unsigned long long)c->swaps,(unsigned long long)c->readbacks);
+#ifndef __OHOS__
         video_destroy(c);
+#endif
         eglDestroyContext(c->format->display,c->context);
         if(c->window_surface!=EGL_NO_SURFACE)eglDestroySurface(c->format->display,c->window_surface);
         eglDestroySurface(c->format->display,c->pbuffer);
@@ -341,8 +411,10 @@ CGLError create(CGLPixelFormatObj f,CGLContextObj shared,CGLContextObj *out) {
     auto *c = new (std::nothrow) _CGLContextObject;
     if (!c) { eglDestroySurface(f->display,surface); eglDestroyContext(f->display,ctx); return kCGLBadAlloc; }
     c->context = ctx; c->surface = c->pbuffer=surface; c->format = format_retain(f);
+#ifndef __OHOS__
     c->video=shared?shared->video:std::make_shared<VideoGroup>();c->videoBridge=std::make_unique<RectDrawBridge>();
     {std::lock_guard videoGuard(c->video->mutex);c->video->contexts.push_back(c);if(shared)c->video->shared=true;for(auto context:c->video->contexts)context->videoBridge->sharedContext(c->video->shared);}
+#endif
     *out = c; return kCGLNoError;
 }
 CGLError set_current(CGLContextObj c) {
@@ -407,9 +479,14 @@ CGLError unlock(CGLContextObj c) {
 }
 void *gl_proc(const char *name) {
     if (!name) return nullptr;
+#ifdef __OHOS__
+    if (!mobileEgl().ready) return nullptr;
+#endif
     if (current.context && (eglGetCurrentContext() != current.context->context || eglGetCurrentSurface(EGL_DRAW)!=current.context->surface) &&
         set_current(current.context) != kCGLNoError) return nullptr;
+#ifndef __OHOS__
     if (current.context) collect_cv_textures(current.context);
+#endif
 #ifdef MINE_HAVE_CGL_VIDEO
     if(current.context){
         if(!current.context->vkChecked && cgl_vk_init(current.context) != kCGLNoError)
@@ -421,7 +498,11 @@ void *gl_proc(const char *name) {
     // context. Binding and retired textures above still belong to this call.
     struct Entry { const char *name; std::atomic<void *> pointer; };
     static Entry entries[] = {
+#ifdef __OHOS__
+#define MINE_GL(ret,fn,params,args) {#fn, nullptr},
+#else
 #define MINE_GL(ret,fn,params,args) {#fn, video_proc(#fn)},
+#endif
 #include "../../sdk/include/mine/gl_functions.def"
 #undef MINE_GL
     };
@@ -465,7 +546,9 @@ static void trace_present(CGLContextObj c,bool direct) {
     if(std::getenv("MINE_TRACE_CGL") && (count==1 || count%120==0 || resized)) {
         std::fprintf(stderr,"mine: CGL present direct=%d swaps=%llu readbacks=%llu drawable=%dx%d\n",
             direct?1:0,(unsigned long long)c->swaps,(unsigned long long)c->readbacks,c->width,c->height);
+#ifndef __OHOS__
         video_trace(c,"present");
+#endif
     }
 }
 CGLError flush(CGLContextObj c) {
@@ -485,6 +568,7 @@ CGLError flush(CGLContextObj c) {
     if (!fn) return kCGLBadCodeModule;
     fn();
     if (!c->drawable) return kCGLNoError;
+#ifndef __OHOS__
     if(c->child) {
         std::lock_guard childGuard(c->child->mutex);
         if(!c->child->alive)return kCGLNoError; // Parent closed; never remap it.
@@ -506,6 +590,7 @@ CGLError flush(CGLContextObj c) {
         if(!eglSwapBuffers(c->format->display,c->window_surface))return egl_error();
         ++c->swaps;trace_present(c,true);return kCGLNoError;
     }
+#endif
     // Reading the default drawable must not inherit a client's FBO, PBO or
     // pixel-pack offsets. Restore them before returning to the application.
     auto get = reinterpret_cast<void (*)(GLenum,GLint *)>(eglGetProcAddress("glGetIntegerv"));
@@ -576,16 +661,30 @@ CGLError drawable(CGLContextObj c,int32_t width,int32_t height,int attached) {
     if(!c)return kCGLBadContext;
     std::lock_guard guard(c->mutex);
     if(!attached) {
-        CGLError error=bitmap_drawable(c,1,1);c->drawable=false;clear_front(c);return error;
+        CGLError error=bitmap_drawable(c,1,1);
+        if (!error) c->drawable_window = 0;
+        c->drawable=false;clear_front(c);return error;
     }
     if(width<=0 || height<=0)return kCGLBadValue;
-    return bitmap_drawable(c,width,height);
+    CGLError error = bitmap_drawable(c, width, height);
+    if (!error) c->drawable_window = 0;
+    return error;
 }
 int window_drawable(CGLContextObj c,int64_t window,int32_t x,int32_t y,int32_t width,int32_t height,int32_t scale,int enabled) {
     if(!c)return -kCGLBadContext;
-    if(width<=0 || height<=0 || scale<1 || scale>8 || width>16384/scale || height>16384/scale)return -kCGLBadValue;
+    const int maxSize = enabled ? 16384 : INT32_MAX;
+    if(width<=0 || height<=0 || scale<1 || scale>8 || width>maxSize/scale || height>maxSize/scale)return -kCGLBadValue;
     std::lock_guard guard(c->mutex);
-    auto fallback=[&](){CGLError e=bitmap_drawable(c,width*scale,height*scale);return e?-int(e):0;};
+    auto fallback = [&] {
+        CGLError error = bitmap_drawable(c, width * scale, height * scale);
+        if (error) return -int(error);
+        c->drawable_window = window;
+        return 0;
+    };
+#ifdef __OHOS__
+    (void)x; (void)y;
+    return fallback();
+#else
     if(!enabled || !window || !c->format->onscreen || !c->opacity)return fallback();
     if(c->child && c->child->parent==window && c->child->alive) {
         if(!wayland_gl_update(c->child,x,y,width,height,scale))return fallback();
@@ -608,9 +707,23 @@ int window_drawable(CGLContextObj c,int64_t window,int32_t x,int32_t y,int32_t w
     if(error){eglDestroySurface(c->format->display,surface);return -int(error);}
     if(c->window_surface!=EGL_NO_SURFACE)eglDestroySurface(c->format->display,c->window_surface);
     c->child=std::move(child);c->window_surface=surface;c->width=width*scale;c->height=height*scale;c->drawable=true;clear_front(c);
+    c->drawable_window = window;
     c->child_x=x;c->child_y=y;c->child_width=width;c->child_height=height;c->child_scale=scale;
     if(std::getenv("MINE_TRACE_CGL"))std::fprintf(stderr,"mine: CGL Wayland EGL direct window=%lld rect=%d,%d %dx%d scale=%d\n",(long long)window,x,y,width,height,scale);
     return 1;
+#endif
+}
+CGLError context_display(CGLContextObj context, CGLPixelFormatObj format, uint32_t *display) {
+    if (!context) return kCGLBadContext;
+    if (!format || context->format != format) return kCGLBadPixelFormat;
+    if (!display) return kCGLBadValue;
+    int64_t window;
+    {
+        std::lock_guard guard(context->mutex);
+        window = context->drawable_window;
+    }
+    *display = window ? wayland_window_output(window) : 0;
+    return kCGLNoError;
 }
 int direct(CGLContextObj c) { if(!c)return 0;std::lock_guard guard(c->mutex);return c->child?1:0; }
 int present_stats(CGLContextObj c,uint64_t *swaps,uint64_t *readbacks) {
@@ -649,7 +762,7 @@ CGLError parameter(CGLContextObj c,CGLContextParameter parameter,GLint *values,i
         return result;
     }
     if (parameter==kCGLCPSwapInterval) {
-        if(set && (*values<0 || *values>1 || (!c->child && *values)))return kCGLBadValue;
+        if(set && (*values<0 || *values>1))return kCGLBadValue;
         if(set)c->swap_interval=*values;
         if (!set) *values=c->swap_interval;
         return kCGLNoError;
@@ -676,12 +789,17 @@ CGLError upload_2d(CGLContextObj c,GLenum target,GLenum internalFormat,GLsizei w
     if ((target!=GL_TEXTURE_2D && target!=GL_TEXTURE_RECTANGLE) ||
         type!=GL_UNSIGNED_BYTE || components!=elementBytes) return kCGLBadEnumeration;
     std::lock_guard guard(c->mutex);
-    if (current.context!=c || c->videoFailed) return kCGLBadState;
+    if (current.context!=c) return kCGLBadState;
+#ifndef __OHOS__
+    if (c->videoFailed) return kCGLBadState;
+#endif
     // CGL remains logically current after unlock releases its EGL binding.
     // Direct IOSurface uploads must restore that binding just like GL entries.
     CGLError binding = set_current(c);
     if (binding != kCGLNoError) return binding;
+#ifndef __OHOS__
     std::lock_guard videoGuard(c->video->mutex);video_erase(c,video_bound(target));c->videoCPUUploads++;
+#endif
     auto get=reinterpret_cast<void (*)(GLenum,GLint *)>(eglGetProcAddress("glGetIntegerv"));
     auto bind=reinterpret_cast<void (*)(GLenum,GLuint)>(eglGetProcAddress("glBindBuffer"));
     auto store=reinterpret_cast<void (*)(GLenum,GLint)>(eglGetProcAddress("glPixelStorei"));
@@ -699,7 +817,9 @@ CGLError upload_2d(CGLContextObj c,GLenum target,GLenum internalFormat,GLsizei w
     store(GL_UNPACK_SKIP_ROWS,skipRows);store(GL_UNPACK_SKIP_PIXELS,skipPixels);bind(GL_PIXEL_UNPACK_BUFFER,(GLuint)pbo);
     return status==GL_NO_ERROR ? kCGLNoError : status==GL_OUT_OF_MEMORY ? kCGLBadAlloc : kCGLBadValue;
 }
+#ifndef __OHOS__
 #include "opengl_video.inc"
+#endif
 int accelerated() { return backend().ready && backend().accelerated; }
 } // namespace
 uintptr_t opengl_symbol(const std::string &name) {
@@ -711,10 +831,19 @@ uintptr_t opengl_symbol(const std::string &name) {
     ENTRY(cgl_lock,lock); ENTRY(cgl_unlock,unlock); ENTRY(cgl_flush,flush); ENTRY(gl_proc,gl_proc); ENTRY(glu_proc,glu_proc);
     ENTRY(cgl_drawable,drawable); ENTRY(cgl_copy_frame,copy_frame); ENTRY(cgl_parameter,parameter); ENTRY(gl_accelerated,accelerated);
     ENTRY(cgl_use_layer_context,use_layer_context);
+#ifndef __OHOS__
     ENTRY(cgl_cv_texture_write,cv_texture_write); ENTRY(cgl_cv_texture_release,cv_texture_release);
     ENTRY(cgl_cv_texture_import,cv_texture_import);
-    ENTRY(cgl_upload_2d,upload_2d);ENTRY(cgl_import_decode,video_import);ENTRY(cgl_video_stats,video_stats);
-    ENTRY(cgl_window,window_drawable);ENTRY(cgl_direct,direct);ENTRY(cgl_present_stats,present_stats);
+    ENTRY(cgl_import_decode,video_import);ENTRY(cgl_video_stats,video_stats);
+#else
+    if (name == "_mine_host_cgl_import_decode")
+        return reinterpret_cast<uintptr_t>(+[](CGLContextObj, GLenum, GLenum, GLsizei, GLsizei,
+                                               GLenum, GLenum, uintptr_t, uint32_t) { return 0; });
+    if (name == "_mine_host_cgl_video_stats")
+        return reinterpret_cast<uintptr_t>(+[](CGLContextObj, mine_cgl_video_counters *) { return -1; });
+#endif
+    ENTRY(cgl_upload_2d,upload_2d);
+    ENTRY(cgl_window,window_drawable);ENTRY(cgl_display,context_display);ENTRY(cgl_direct,direct);ENTRY(cgl_present_stats,present_stats);
 #undef ENTRY
     return 0;
 }

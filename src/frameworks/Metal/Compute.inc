@@ -591,11 +591,13 @@ static BOOL encodeTextureBlit(MTLCommandBuffer *command,MTLTexture *source,MTLTe
   computeReject(_command,"Buffer blit requires an active encoder and same-device buffers",MINE_METAL_INVALID);
   return;
  }
+ [source mineSyncExternalBytes];
  const mine_metal_buffer_copy region={sourceOffset,destinationOffset,size};
  char text[512]={0};
  int status=mine_host_metal_compute_copy_buffer(_command->_handle,source->_handle,destination->_handle,
      &region,text,sizeof(text));
  if(status)computeReject(_command,text,status);
+ else [_command mineTrackExternalBufferWrite:destination offset:destinationOffset row:size rowBytes:size rows:1];
 }
 - (void)copy:(MTLBuffer*)buffer texture:(MTLTexture*)texture toImage:(BOOL)direction offset:(NSUInteger)offset row:(NSUInteger)row image:(NSUInteger)imageBytes size:(MTLSize)size slice:(NSUInteger)slice level:(NSUInteger)level origin:(MTLOrigin)origin{
  if(_ended||![buffer isKindOfClass:MTLBuffer.class]||buffer.device!=self.device||
@@ -612,9 +614,15 @@ static BOOL encodeTextureBlit(MTLCommandBuffer *command,MTLTexture *source,MTLTe
  }
  char text[2048];int status=[texture minePrepareSurfaceContents:text capacity:sizeof(text)];
  if(status){computeReject(_command,text,status);return;}
+ if (direction) [buffer mineSyncExternalBytes];
  mine_metal_image_copy copy={sizeof(copy),direction,origin.x,origin.y,size.width,size.height,offset,row,imageBytes,level,slice};
  status=mine_host_metal_compute_copy(_command->_handle,buffer->_handle,texture->_handle,&copy,text,sizeof(text));
  if(status)computeReject(_command,text,status);
+ else if(!direction && [buffer mineHasExternalBytes]) {
+    // Keep row padding in the caller's allocation intact.
+    const NSUInteger rowBytes = [texture mineTransferPixelBytes] * size.width;
+    [_command mineTrackExternalBufferWrite:buffer offset:offset row:row rowBytes:rowBytes rows:size.height];
+ }
 }
 - (void)copyFromBuffer:(MTLBuffer*)buffer sourceOffset:(NSUInteger)offset sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)imageBytes sourceSize:(MTLSize)size toTexture:(MTLTexture*)texture destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)origin{[self copy:buffer texture:texture toImage:YES offset:offset row:row image:imageBytes size:size slice:slice level:level origin:origin];}
 - (void)copyFromBuffer:(MTLBuffer*)buffer sourceOffset:(NSUInteger)offset sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)imageBytes sourceSize:(MTLSize)size toTexture:(MTLTexture*)texture destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)origin options:(NSUInteger)options {

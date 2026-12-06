@@ -624,7 +624,8 @@ OSStatus VTSessionSetProperty(VTSessionRef value,CFStringRef key,CFTypeRef value
     mine_encode_config c=s->config;id object=(id)valueRef;double number=0;
     BOOL prores=mine_prores_profile(c.codec)>=0;
     if(!result) {
-        if(key_is(key,"EncoderID")||key_is(key,"UsingHardwareAcceleratedVideoEncoder"))result=kVTPropertyReadOnlyErr;
+        if (key_is(key,"EncoderID") || key_is(key,"UsingHardwareAcceleratedVideoEncoder") ||
+            CFEqual(key,kVTCompressionPropertyKey_NumberOfPendingFrames)) result=kVTPropertyReadOnlyErr;
         else if(prores && (key_is(key,"AllowFrameReordering") || key_is(key,"MoreFramesBeforeStart") ||
                            key_is(key,"MoreFramesAfterEnd"))) {
             if(!numeric(object,&number))result=kVTParameterErr;
@@ -752,6 +753,8 @@ OSStatus VTSessionCopySupportedPropertyDictionary(VTSessionRef value, CFDictiona
         NSMutableDictionary *properties = [@{
             @"EncoderID":readonly, @"UsingHardwareAcceleratedVideoEncoder":
                 @{rw:(id)kVTPropertyReadWriteStatus_ReadOnly,type:(id)kVTPropertyType_Boolean},
+            (id)kVTCompressionPropertyKey_NumberOfPendingFrames:
+                @{rw:(id)kVTPropertyReadWriteStatus_ReadOnly,type:(id)kVTPropertyType_Number},
             @"RealTime":boolean, @"AllowFrameReordering":boolean, @"MoreFramesBeforeStart":onlyFalse,
             (id)kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality:boolean,
             @"MoreFramesAfterEnd":onlyFalse, @"AverageBitRate":number, @"ExpectedFrameRate":number,
@@ -827,7 +830,12 @@ OSStatus VTSessionCopyProperty(VTSessionRef value,CFStringRef key,CFAllocatorRef
         id object=s->properties[(id)key];mine_encode_state state={.size=sizeof(state)};
         if(s->encoder)mine_encode_query(s->encoder,&state);
         BOOL prores=mine_prores_profile(s->config.codec)>=0;
-        if(key_is(key,"UsingHardwareAcceleratedVideoEncoder"))
+        if (CFEqual(key,kVTCompressionPropertyKey_NumberOfPendingFrames)) {
+            int count = 0;
+            for (EncodePending *pending = s->pending; pending; pending = pending->next) ++count;
+            object = @(count);
+        }
+        else if(key_is(key,"UsingHardwareAcceleratedVideoEncoder"))
             object=(id)(state.opened && (state.backend==MINE_ENCODE_BACKEND_VAAPI ||
                                         state.backend==MINE_ENCODE_BACKEND_NVENC)?kCFBooleanTrue:kCFBooleanFalse);
         else if(key_is(key,"EncoderID")) {

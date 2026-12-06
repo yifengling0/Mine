@@ -549,6 +549,7 @@ static CGFloat popupLastBaseline(NSPopUpButtonCell *cell) {
     [self moveAt:[self convertPoint:e.locationInWindow fromView:nil]];
     [self choose];
 }
+- (BOOL)mineAcceptsUncapturedMouseUp { return _button != nil; }
 - (void)keyDown:(NSEvent *)e {
     if (e.keyCode == 53) {
         [_button mineFinish:self item:nil];

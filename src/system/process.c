@@ -15,13 +15,6 @@ extern int mine_host_environment(int, const char *, const char *, int);
 extern pid_t mine_host_getpid(void), mine_host_getppid(void);
 extern uid_t mine_host_getuid(void), mine_host_geteuid(void);
 extern gid_t mine_host_getgid(void), mine_host_getegid(void);
-extern int mine_host_setuid(uid_t);
-extern int mine_host_setgid(gid_t);
-extern int mine_host_getgroups(int, gid_t *);
-extern int mine_host_setgroups(int, const gid_t *);
-extern int mine_host_initgroups(const char *, gid_t);
-extern int mine_host_getlogin(char *, size_t);
-extern int mine_host_getloadavg(double *, int);
 extern int mine_host_issetugid(void);
 extern int mine_host_gethostname(char *, size_t);
 extern int mine_host_system(const char *);
@@ -88,37 +81,14 @@ uid_t getuid(void) {
 uid_t geteuid(void) {
     return mine_host_geteuid();
 }
-int setuid(uid_t uid) {
-    return mine_host_setuid(uid);
-}
+
 gid_t getgid(void) {
     return mine_host_getgid();
 }
 gid_t getegid(void) {
     return mine_host_getegid();
 }
-int setgid(gid_t gid) {
-    return mine_host_setgid(gid);
-}
-int getgroups(int count, gid_t *groups) {
-    return mine_host_getgroups(count, groups);
-}
-int setgroups(int count, const gid_t *groups) {
-    return mine_host_setgroups(count, groups);
-}
-int initgroups(const char *name, gid_t base) {
-    return mine_host_initgroups(name, base);
-}
-char *getlogin(void) {
-    static _Thread_local char name[256];
-    return mine_host_getlogin(name, sizeof(name)) ? NULL : name;
-}
-int getlogin_r(char *name, size_t length) {
-    return mine_host_getlogin(name, length);
-}
-int getloadavg(double *averages, int count) {
-    return mine_host_getloadavg(averages, count);
-}
+
 int issetugid(void) {
     return mine_host_issetugid();
 }

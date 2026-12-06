@@ -3,6 +3,7 @@
  * Native Linux pthread objects must never be stored here. */
 #ifndef MINE_THREAD_ABI_H
 #define MINE_THREAD_ABI_H
+#include <stddef.h>
 struct __darwin_pthread_handler_rec {
     void (*__routine)(void *);
     void *__arg;
@@ -20,6 +21,14 @@ enum {
 };
 struct mine_thread_schedule {
     int policy, priority, quantum;
+};
+struct mine_thread_stack {
+    void *base;
+    size_t size;
+    int detached, explicit_schedule;
+    struct mine_thread_schedule schedule;
+    unsigned qos;
+    int relative_priority;
 };
 struct mine_pthread {
     long __sig;

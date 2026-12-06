@@ -3,13 +3,121 @@
 #import "../Foundation/MineRunLoop.h"
 #import "AppKitPrivate.h"
 #import "MineMenuSession.h"
+#import <AppKit/NSSound.h>
 #import <objc/message.h>
 #import <CoreGraphics/CGWindow.h>
 #include <mine/appkit_keyboard.h>
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "DesktopMenu.inc"
+
+static NSMutableDictionary<NSServiceProviderName, id> *localServicesProviders;
+
+void NSRegisterServicesProvider(id provider, NSServiceProviderName name) {
+    if (!name.length) return;
+    id previousProvider;
+    @synchronized(NSApplication.class) {
+        previousProvider = [localServicesProviders[name] retain];
+        if (provider) {
+            if (!localServicesProviders) localServicesProviders = [NSMutableDictionary new];
+            localServicesProviders[name] = provider;
+        } else {
+            [localServicesProviders removeObjectForKey:name];
+        }
+    }
+    [previousProvider release];
+}
+
+void NSUnregisterServicesProvider(NSServiceProviderName name) {
+    NSRegisterServicesProvider(nil, name);
+}
+
+BOOL NSPerformService(NSString *itemName, NSPasteboard *pasteboard) {
+    if (!itemName.length) return NO;
+    id declarations = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSServices"];
+    if (![declarations isKindOfClass:NSArray.class]) return NO;
+    for (id declaration in declarations) {
+        if (![declaration isKindOfClass:NSDictionary.class]) continue;
+        id titles = declaration[@"NSMenuItem"];
+        if (![titles isKindOfClass:NSDictionary.class] || ![titles[@"default"] isEqual:itemName]) continue;
+        NSString *message = declaration[@"NSMessage"];
+        if (![message isKindOfClass:NSString.class] || !message.length ||
+            [message rangeOfString:@":"].location != NSNotFound) return NO;
+
+        id provider = nil;
+        NSString *name = declaration[@"NSPortName"];
+        if ([name isKindOfClass:NSString.class] && name.length) {
+            @synchronized(NSApplication.class) {
+                provider = [localServicesProviders[name] retain];
+            }
+        }
+        if (!provider) provider = [NSApp.servicesProvider retain];
+        SEL action = NSSelectorFromString([message stringByAppendingString:@":userData:error:"]);
+        @try {
+            NSMethodSignature *signature = [provider methodSignatureForSelector:action];
+            if (signature.numberOfArguments != 5 || strcmp(signature.methodReturnType, @encode(void))) return NO;
+            NSString *error = nil;
+            ((void (*)(id, SEL, NSPasteboard *, NSString *, NSString **))objc_msgSend)(
+                provider, action, pasteboard, declaration[@"NSUserData"], &error);
+            return error == nil;
+        } @finally {
+            [provider release];
+        }
+    }
+    return NO;
+}
+
+static void mineScheduleOpenDocument(NSApplication *app, NSString *docPath) {
+    if (!docPath.length) return;
+    [NSRunLoop.mainRunLoop performInModes:@[ NSDefaultRunLoopMode ] block:^{
+        NSURL *url = [NSURL fileURLWithPath:docPath];
+        NSAppleEventDescriptor *target = [NSAppleEventDescriptor currentProcessDescriptor];
+        NSAppleEventDescriptor *ev = [NSAppleEventDescriptor appleEventWithEventClass:'aevt'
+                                                                              eventID:'odoc'
+                                                                     targetDescriptor:target
+                                                                             returnID:0
+                                                                        transactionID:0];
+        NSAppleEventDescriptor *list = [NSAppleEventDescriptor listDescriptor];
+        NSData *urlBytes = [url.absoluteString dataUsingEncoding:NSUTF8StringEncoding];
+        NSAppleEventDescriptor *item = [NSAppleEventDescriptor descriptorWithDescriptorType:'furl' data:urlBytes];
+        [list insertDescriptor:item atIndex:1];
+        [ev setParamDescriptor:list forKeyword:'----'];
+        NSError *aeErr = nil;
+        NSAppleEventDescriptor *reply = [ev sendEventWithOptions:0 timeout:30 error:&aeErr];
+        int32_t replyErr = 0;
+        if (reply) {
+            NSAppleEventDescriptor *errDesc = [reply paramDescriptorForKeyword:'errn'];
+            if (errDesc) replyErr = errDesc.int32Value;
+        }
+        if (getenv("MINE_TRACE_INPUT")) {
+            fprintf(stderr, "mine: open-document path=%s sendErr=%s replyErr=%d\n",
+                    docPath.UTF8String, aeErr ? aeErr.description.UTF8String : "none", (int)replyErr);
+            for (NSWindow *w in app.windows) {
+                NSRect f = w.frame;
+                fprintf(stderr, "mine: open-document window=%s title=%s visible=%d key=%d frame=%.0fx%.0f\n",
+                        object_getClassName(w), w.title.UTF8String ?: "", w.visible, w.keyWindow,
+                        NSWidth(f), NSHeight(f));
+            }
+        }
+        if (aeErr) {
+            id<NSApplicationDelegate> del = app.delegate;
+            if ([del respondsToSelector:@selector(application:openURLs:)])
+                [del application:app openURLs:@[url]];
+            else if ([del respondsToSelector:@selector(application:openFiles:)])
+                [del application:app openFiles:@[docPath]];
+            else if ([del respondsToSelector:@selector(application:openFile:)])
+                [del application:app openFile:docPath];
+            else {
+                NSDocumentController *documents = NSDocumentController.sharedDocumentController;
+                if (documents.documentClassNames.count)
+                    [documents openDocumentWithContentsOfURL:url display:YES completionHandler:nil];
+            }
+        }
+    }];
+}
 
 @interface NSWindow (MineQuartzDescription)
 - (NSDictionary *)mineQuartzDescriptionWithDisplayHeight:(CGFloat)height;
@@ -43,6 +151,8 @@ NSNotificationName const NSApplicationWillHideNotification=@"NSApplicationWillHi
 NSNotificationName const NSApplicationDidHideNotification=@"NSApplicationDidHideNotification";
 NSNotificationName const NSApplicationWillUnhideNotification=@"NSApplicationWillUnhideNotification";
 NSNotificationName const NSApplicationDidUnhideNotification=@"NSApplicationDidUnhideNotification";
+NSNotificationName const NSApplicationDidChangeOcclusionStateNotification =
+    @"NSApplicationDidChangeOcclusionStateNotification";
 NSNotificationName const NSApplicationWillTerminateNotification =
     @"NSApplicationWillTerminateNotification";
 @interface MineWindowSlot : NSObject {
@@ -54,19 +164,47 @@ NSNotificationName const NSApplicationWillTerminateNotification =
 @implementation MineWindowSlot
 @end
 
+@implementation NSDockTile {
+    __weak id _owner;
+    NSView *_contentView;
+    NSString *_badgeLabel;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) _showsApplicationBadge = YES;
+    return self;
+}
+- (instancetype)initWithOwner:(id)owner {
+    if ((self = [self init])) _owner = owner;
+    return self;
+}
+- (id)owner { return _owner; }
+- (NSSize)size { return NSMakeSize(128, 128); }
+- (void)display { [_contentView setNeedsDisplay:YES]; }
+- (void)dealloc {
+    [_contentView release];
+    [_badgeLabel release];
+    [super dealloc];
+}
+@end
+
 @implementation NSApplication {
     NSMutableArray *_pending, *_windows;
     NSMutableDictionary *_windowItems, *_windowsByNumber;
     NSMenu *_mainMenu;
     NSMenu *_windowsMenu;
     NSMenu *_servicesMenu;
+    id _servicesProvider;
     NSMenu *_helpMenu;
     NSImage *_applicationIconImage;
+    NSDockTile *_dockTile;
+    NSHashTable *_userInterfaceItemSearchHandlers;
     __weak NSWindow *_keyWindow, *_mainWindow, *_restoreHiddenKey;
     __weak id<NSApplicationDelegate> _delegate;
     NSEvent *_current;
     BOOL _running, _launched, _launching, _stop, _displayScheduled, _displayAttached, _active, _hidden, _launchHiddenPending, _workspaceActivatePending;
     NSApplicationActivationPolicy _activationPolicy;
+    NSApplicationOcclusionState _reportedOcclusionState;
     NSApplicationPresentationOptions _presentationOptions;
     BOOL _changingActive, _requestedActive;
     BOOL _terminationInProgress, _terminationReplyPending, _terminationReplyReceived, _terminationReplyAllows;
@@ -74,6 +212,20 @@ NSNotificationName const NSApplicationWillTerminateNotification =
 }
 @dynamic appearance,effectiveAppearance;
 @synthesize servicesMenu = _servicesMenu;
+@synthesize servicesProvider = _servicesProvider;
+- (NSApplicationOcclusionState)occlusionState {
+    if (self.hidden) return 0;
+    for (NSWindow *window in self.windows)
+        if (window.occlusionState & NSWindowOcclusionStateVisible)
+            return NSApplicationOcclusionStateVisible;
+    return 0;
+}
+- (void)minePublishOcclusionChange {
+    NSApplicationOcclusionState state = self.occlusionState;
+    if (state == _reportedOcclusionState) return;
+    _reportedOcclusionState = state;
+    [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeOcclusionStateNotification object:self];
+}
 + (NSApplication *)sharedApplication {
     @synchronized([NSApplication class]) {
         if (!NSApp) {
@@ -110,6 +262,7 @@ NSNotificationName const NSApplicationWillTerminateNotification =
 - (NSMenu *)mainMenu{return _mainMenu;}
 - (void)setMainMenu:(NSMenu *)menu {
  if(menu==_mainMenu)return;[menu retain];[_mainMenu release];_mainMenu=menu;mineMenuMainMenuChanged();
+ mineStartDesktopMenu();
 }
 - (NSImage *)applicationIconImage {
     if (_applicationIconImage) return [[_applicationIconImage retain] autorelease];
@@ -120,6 +273,20 @@ NSNotificationName const NSApplicationWillTerminateNotification =
     [image retain];
     [_applicationIconImage release];
     _applicationIconImage = image;
+}
+- (NSDockTile *)dockTile {
+    if (!_dockTile) _dockTile = [[NSDockTile alloc] initWithOwner:self];
+    return _dockTile;
+}
+- (void)registerUserInterfaceItemSearchHandler:(id<NSUserInterfaceItemSearching>)handler {
+    if (!handler) return;
+    if (!_userInterfaceItemSearchHandlers)
+        _userInterfaceItemSearchHandlers = [[NSHashTable alloc] initWithOptions:
+            NSHashTableWeakMemory | NSHashTableObjectPointerPersonality capacity:0];
+    [_userInterfaceItemSearchHandlers addObject:handler];
+}
+- (void)unregisterUserInterfaceItemSearchHandler:(id<NSUserInterfaceItemSearching>)handler {
+    [_userInterfaceItemSearchHandlers removeObject:handler];
 }
 - (NSMenu *)helpMenu { return _helpMenu; }
 - (void)setHelpMenu:(NSMenu *)menu {
@@ -275,6 +442,25 @@ NSNotificationName const NSApplicationWillTerminateNotification =
 - (void)mineActivateFromWorker:(NSNumber *)ignoreOtherApps {
     [self activateIgnoringOtherApps:ignoreOtherApps.boolValue];
 }
+- (void)deactivate {
+    [self mineSetActive:NO];
+}
+- (NSInteger)requestUserAttention:(NSRequestUserAttentionType)requestType {
+    if (requestType == NSCriticalRequest) {
+        void (^alert)(void) = ^{
+            if (!self.isActive && self.activationPolicy != NSApplicationActivationPolicyProhibited)
+                NSBeep();
+        };
+        if (NSThread.isMainThread) alert();
+        else [NSRunLoop.mainRunLoop performInModes:@[NSRunLoopCommonModes] block:alert];
+    }
+    // There is no persistent Dock request to cancel. A critical alert uses
+    // the existing alert sound and completes without activating the app.
+    return 0;
+}
+- (void)cancelUserAttentionRequest:(NSInteger)request {
+    (void)request;
+}
 - (void)activateIgnoringOtherApps:(BOOL)ignoreOtherApps {
     if(_launchHiddenPending || self.activationPolicy==NSApplicationActivationPolicyProhibited)return;
     if (!NSThread.isMainThread) {
@@ -339,6 +525,7 @@ NSNotificationName const NSApplicationWillTerminateNotification =
         return;
     _launching = YES;
     @try {
+        mineStartDesktopMenu();
         [NSNotificationCenter.defaultCenter
             postNotificationName:NSApplicationWillFinishLaunchingNotification
                           object:self];
@@ -346,6 +533,9 @@ NSNotificationName const NSApplicationWillTerminateNotification =
         [NSNotificationCenter.defaultCenter
             postNotificationName:NSApplicationDidFinishLaunchingNotification
                           object:self];
+        const char *openDoc = getenv("MINE_OPEN_DOCUMENT");
+        if (openDoc && openDoc[0])
+            mineScheduleOpenDocument(self, [NSString stringWithUTF8String:openDoc]);
         if (_workspaceActivatePending && !_hidden) [self activateIgnoringOtherApps:NO];
         _workspaceActivatePending = NO;
     } @finally {
@@ -804,6 +994,9 @@ static BOOL tracesInputPresentation(void) {
 - (id)targetForAction:(SEL)action {
     return [self targetForAction:action to:nil from:nil];
 }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return item.action && [self respondsToSelector:item.action];
+}
 - (BOOL)sendAction:(SEL)action to:(id)target from:(id)sender {
     id receiver = [self targetForAction:action to:target from:sender];
     if (!receiver)
@@ -858,6 +1051,20 @@ static BOOL tracesInputPresentation(void) {
                                       }];
     _displayAttached = YES;
 }
+static BOOL scrollDeltaMatches(double previous, double next) {
+    return (previous > 0 && next > 0) || (previous < 0 && next < 0) ||
+           (previous == 0 && next == 0);
+}
+static BOOL canCoalesceScroll(const struct mine_window_event *previous,
+                             const struct mine_window_event *next) {
+    const uint32_t phases = MINE_SCROLL_PHASE_MASK | MINE_SCROLL_MOMENTUM_MASK;
+    const uint32_t moving = mine_scroll_flags_phase(MINE_NSEVENT_PHASE_MOVED) |
+                            mine_scroll_flags_momentum(MINE_NSEVENT_PHASE_MOVED);
+    return previous->flags == next->flags && !(next->flags & phases & ~moving) &&
+           previous->x == next->x && previous->y == next->y &&
+           next->time - previous->time <= .125 &&
+           scrollDeltaMatches(previous->dx, next->dx) && scrollDeltaMatches(previous->dy, next->dy);
+}
 - (void)mineReadDisplay {
     ++_displayReadSeq;
     if (mine_window_read() < 0) {
@@ -865,32 +1072,33 @@ static BOOL tracesInputPresentation(void) {
         _displayAttached = NO;
         mineRaise(NSInternalInconsistencyException, @"Lost connection to the Wayland compositor");
     }
-    struct mine_window_event input, motion = {0};
+    struct mine_window_event input, pointerEvent = {0};
     BOOL changedFocus = NO,menuFocus=NO;
     NSWindow *focused = self.keyWindow;
     mine_appkit_keyboard_observer observer = __atomic_load_n(&keyboardObserver, __ATOMIC_ACQUIRE);
-    BOOL coalesceMotion = NSEvent.isMouseCoalescingEnabled;
+    BOOL coalescePointer = NSEvent.isMouseCoalescingEnabled;
     while (mine_window_next(&input) > 0) {
         if (input.kind==MINE_WIN_FOCUS)
             mineAppKitSetModifierFlags(input.pressed ? input.modifiers : 0);
         else if (input.kind==MINE_WIN_KEY || input.kind==MINE_WIN_MODIFIERS ||
                  input.kind==MINE_WIN_BUTTON || input.kind==MINE_WIN_SCROLL || input.kind==MINE_WIN_MOTION)
             mineAppKitSetModifierFlags(input.modifiers);
-        // Use the newest position of consecutive mouse moves or drags, keeping
-        // their total delta. Buttons, keys and window events break the group.
-        BOOL isMotion = coalesceMotion && input.kind == MINE_WIN_MOTION;
-        if (motion.kind) {
-            if (isMotion && motion.window == input.window && motion.serial == input.serial &&
-                motion.modifiers == input.modifiers) {
-                input.dx += motion.dx;
-                input.dy += motion.dy;
+        // Combine compatible pointer events already read from Wayland before
+        // dispatch. Position changes and phase boundaries separate wheel events.
+        BOOL canDefer = coalescePointer && (input.kind == MINE_WIN_MOTION || input.kind == MINE_WIN_SCROLL);
+        if (pointerEvent.kind) {
+            if (canDefer && pointerEvent.kind == input.kind && pointerEvent.window == input.window &&
+                pointerEvent.serial == input.serial && pointerEvent.modifiers == input.modifiers &&
+                (input.kind == MINE_WIN_MOTION || canCoalesceScroll(&pointerEvent, &input))) {
+                input.dx += pointerEvent.dx;
+                input.dy += pointerEvent.dy;
             } else {
-                [[self windowWithWindowNumber:motion.window] mineReceiveHostEvent:&motion];
-                motion.kind = 0;
+                [[self windowWithWindowNumber:pointerEvent.window] mineReceiveHostEvent:&pointerEvent];
+                pointerEvent.kind = 0;
             }
         }
-        if (isMotion) {
-            motion = input;
+        if (canDefer) {
+            pointerEvent = input;
             continue;
         }
         NSWindow *window = [self windowWithWindowNumber:input.window];
@@ -919,8 +1127,8 @@ static BOOL tracesInputPresentation(void) {
             [self postEvent:event atStart:NO];
         } else if(!menuOwned)[window mineReceiveHostEvent:&input];
     }
-    if (motion.kind)
-        [[self windowWithWindowNumber:motion.window] mineReceiveHostEvent:&motion];
+    if (pointerEvent.kind)
+        [[self windowWithWindowNumber:pointerEvent.window] mineReceiveHostEvent:&pointerEvent];
     // Keyboard leave/enter between this application's windows is one focus
     // transfer. Apply deactivation after the complete host event batch.
     if (changedFocus) {
@@ -933,8 +1141,11 @@ static BOOL tracesInputPresentation(void) {
 - (void)dealloc {
     [_mainMenu release];
     [_servicesMenu release];
+    [_servicesProvider release];
     [_helpMenu release];
     [_applicationIconImage release];
+    [_dockTile release];
+    [_userInterfaceItemSearchHandlers release];
     [_windowsMenu release];[_windowItems release];
     [_current release];
     [_pending release];
@@ -954,22 +1165,40 @@ BOOL NSApplicationLoad(void) {
 }
 int NSApplicationMain(int argc, const char *argv[]) {
     @autoreleasepool {
-        NSBundle *bundle = NSBundle.mainBundle;
-        NSDictionary *info = bundle.infoDictionary;
-        NSString *principalName = info[@"NSPrincipalClass"];
-        Class principal = principalName.length ? NSClassFromString(principalName) : NSApplication.class;
-        Class ancestor = principal;
-        while (ancestor && ancestor != NSApplication.class) ancestor = class_getSuperclass(ancestor);
-        if (!ancestor) mineRaise(NSInternalInconsistencyException, @"Application principal class must inherit from NSApplication");
-        NSApplication *app = [principal sharedApplication];
-        NSString *nib = info[@"NSMainNibFile"];
-        NSArray *objects = nil;
-        if (nib.length && ![bundle loadNibNamed:nib owner:app topLevelObjects:&objects])
-            mineRaise(NSInternalInconsistencyException, [NSString stringWithFormat:@"Could not load the application nib %@", nib]);
-        // The main nib commonly owns the application's weak delegate.
-        [objects retain];
-        @try { [app run]; }
-        @finally { [objects release]; }
+        @try {
+            NSBundle *bundle = NSBundle.mainBundle;
+            NSDictionary *info = bundle.infoDictionary;
+            NSString *principalName = info[@"NSPrincipalClass"];
+            Class principal = principalName.length ? NSClassFromString(principalName) : NSApplication.class;
+            Class ancestor = principal;
+            while (ancestor && ancestor != NSApplication.class) ancestor = class_getSuperclass(ancestor);
+            if (!ancestor) mineRaise(NSInternalInconsistencyException, @"Application principal class must inherit from NSApplication");
+            NSApplication *app = [principal sharedApplication];
+            NSString *nib = info[@"NSMainNibFile"];
+            NSArray *objects = nil;
+            NSStoryboard *storyboard = NSStoryboard.mainStoryboard;
+            if (storyboard) {
+                if (![storyboard mineLoadMainMenuForApplication:app topLevelObjects:&objects])
+                    mineRaise(NSInternalInconsistencyException, @"Could not load the storyboard main menu");
+                id controller = [storyboard instantiateInitialController];
+                if (controller) {
+                    objects = [(objects ?: @[]) arrayByAddingObject:controller];
+                    if ([controller isKindOfClass:NSWindowController.class])
+                        [(NSWindowController *)controller showWindow:nil];
+                }
+            } else if (nib.length && ![bundle loadNibNamed:nib owner:app topLevelObjects:&objects]) {
+                mineRaise(NSInternalInconsistencyException, [NSString stringWithFormat:@"Could not load the application nib %@", nib]);
+            }
+            // The main nib commonly owns the application's weak delegate.
+            [objects retain];
+            @try { [app run]; }
+            @finally { [objects release]; }
+        } @catch (NSException *exception) {
+            fprintf(stderr, "mine: exception leaving application run: %s: %s\n",
+                    exception.name.UTF8String, exception.reason.UTF8String);
+            fflush(stderr);
+            @throw;
+        }
     }
     return 0;
 }

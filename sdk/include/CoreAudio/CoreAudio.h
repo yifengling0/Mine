@@ -8,7 +8,7 @@
 #define MINE_COREAUDIO_DISPATCH_DECLARATIONS 1
 #endif
 typedef uint32_t AudioObjectID, AudioDeviceID;
-typedef uint32_t AudioDevicePropertyID;
+typedef uint32_t AudioDevicePropertyID, AudioHardwarePropertyID;
 typedef uint32_t AudioStreamID;
 typedef struct AudioValueRange { double mMinimum, mMaximum; } AudioValueRange;
 typedef struct AudioStreamRangedDescription {
@@ -70,6 +70,9 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID, const AudioObjectPropertyAddr
                                     const void *, UInt32 *, void *);
 OSStatus AudioObjectSetPropertyData(AudioObjectID, const AudioObjectPropertyAddress *, UInt32,
                                     const void *, UInt32, const void *);
+OSStatus AudioHardwareGetPropertyInfo(AudioHardwarePropertyID, UInt32 *, Boolean *);
+OSStatus AudioHardwareGetProperty(AudioHardwarePropertyID, UInt32 *, void *);
+OSStatus AudioHardwareSetProperty(AudioHardwarePropertyID, UInt32, const void *);
 OSStatus AudioObjectAddPropertyListener(AudioObjectID, const AudioObjectPropertyAddress *,
                                        AudioObjectPropertyListenerProc, void *);
 OSStatus AudioObjectRemovePropertyListener(AudioObjectID, const AudioObjectPropertyAddress *,
@@ -85,6 +88,11 @@ OSStatus AudioDeviceCreateIOProcID(AudioDeviceID, AudioDeviceIOProc, void *, Aud
 OSStatus AudioDeviceDestroyIOProcID(AudioDeviceID, AudioDeviceIOProcID);
 OSStatus AudioDeviceStart(AudioDeviceID, AudioDeviceIOProcID);
 OSStatus AudioDeviceStop(AudioDeviceID, AudioDeviceIOProcID);
+uint64_t AudioGetCurrentHostTime(void);
+double AudioGetHostClockFrequency(void);
+uint32_t AudioGetHostClockMinimumTimeDelta(void);
+uint64_t AudioConvertHostTimeToNanos(uint64_t hostTime);
+uint64_t AudioConvertNanosToHostTime(uint64_t nanoseconds);
 #ifdef __cplusplus
 }
 #endif

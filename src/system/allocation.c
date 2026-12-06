@@ -38,6 +38,21 @@ static ZoneEntry *zones = &purgeable_entry;
 static pthread_mutex_t zone_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t zone_changed = PTHREAD_COND_INITIALIZER;
 static uint64_t next_sequence = 2;
+
+static size_t snapshot_local_zones(vm_address_t *addresses, size_t capacity) {
+    pthread_mutex_lock(&zone_lock);
+    size_t count = 1;
+    if (capacity) addresses[0] = (vm_address_t)&default_zone;
+    for (ZoneEntry *entry = zones; entry; entry = entry->next) {
+        if (entry->zone == &default_zone) continue;
+        if (count < capacity) addresses[count] = (vm_address_t)entry->zone;
+        ++count;
+    }
+    pthread_mutex_unlock(&zone_lock);
+    return count;
+}
+#include "allocation_zone_snapshot.inc"
+
 static uintptr_t identifier(malloc_zone_t *zone) {
     if (zone == &default_zone) return 1;
     if (zone == &purgeable_zone) return 2;
@@ -127,22 +142,6 @@ static malloc_zone_t purgeable_zone = {.size = zone_size,
                                        .pressure_relief = purgeable_pressure_relief};
 malloc_zone_t *malloc_default_purgeable_zone(void) {
     return &purgeable_zone;
-}
-static int update_purgeable_allocation(void *pointer, int state) {
-    if (pointer && !((uintptr_t)pointer & vm_page_mask)) {
-        const size_t size = malloc_size(pointer);
-        if (size >= vm_page_size && !(size & vm_page_mask) &&
-            vm_purgable_control(mach_task_self(), (vm_address_t)pointer, VM_PURGABLE_SET_STATE,
-                                &state) == KERN_SUCCESS && state == VM_PURGABLE_EMPTY)
-            return EFAULT;
-    }
-    return 0;
-}
-void malloc_make_purgeable(void *pointer) {
-    update_purgeable_allocation(pointer, VM_PURGABLE_VOLATILE);
-}
-int malloc_make_nonpurgeable(void *pointer) {
-    return update_purgeable_allocation(pointer, VM_PURGABLE_NONVOLATILE);
 }
 static ZoneEntry *find_zone(malloc_zone_t *zone) {
     for (ZoneEntry *entry = zones; entry; entry = entry->next)

@@ -190,6 +190,13 @@ typedef struct {
         if (CFEqual(key,kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder)) {
             *out=CFRetain(_hardware ? kCFBooleanTrue : kCFBooleanFalse); return 0;
         }
+        if (CFEqual(key,kVTCompressionPropertyKey_NumberOfPendingFrames)) {
+            [_state lock];
+            int count = (int)_pending.count;
+            [_state unlock];
+            *out = CFNumberCreate(allocator, kCFNumberIntType, &count);
+            return *out ? 0 : kVTAllocationFailedErr;
+        }
         return _vtable->baseClass->copyProperty ? _vtable->baseClass->copyProperty(_component,key,allocator,out) : kVTPropertyNotSupportedErr;
     } @finally { [_calls unlock]; }
 }
@@ -205,6 +212,7 @@ typedef struct {
     [_calls lock];
     @try {
         if (_invalid) return kVTInvalidSessionErr;
+        if (CFEqual(key,kVTCompressionPropertyKey_NumberOfPendingFrames)) return kVTPropertyReadOnlyErr;
         return _vtable->baseClass->setProperty ? _vtable->baseClass->setProperty(_component,key,value) : kVTPropertyNotSupportedErr;
     } @finally { [_calls unlock]; }
 }

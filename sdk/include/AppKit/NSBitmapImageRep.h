@@ -4,6 +4,8 @@
 FOUNDATION_EXPORT NSString * const NSImageEXIFData;
 #include <CoreGraphics/CGImage.h>
 FOUNDATION_EXPORT NSString *const NSImageCompressionFactor;
+FOUNDATION_EXPORT NSString *const NSImageCurrentFrame, *const NSImageCurrentFrameDuration;
+FOUNDATION_EXPORT NSString *const NSImageFrameCount, *const NSImageLoopCount;
 FOUNDATION_EXPORT NSString *const NSImageColorSyncProfileData;
 @class NSColorSpace;
 typedef NSUInteger NSBitmapFormat;

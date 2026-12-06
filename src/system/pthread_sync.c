@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <pthread.h>
+#include <errno.h>
 #include <string.h>
 
 #if defined(__arm64__)
@@ -44,6 +45,19 @@ int pthread_mutexattr_gettype(const pthread_mutexattr_t *a, int *type) {
     if (!a || !type || a->signature != MINE_MUTEXATTR_SIGNATURE)
         return 22;
     memcpy(type, a->opaque, sizeof(*type));
+    return 0;
+}
+int pthread_mutexattr_setpolicy_np(pthread_mutexattr_t *attr, int policy) {
+    if (!attr || attr->signature != MINE_MUTEXATTR_SIGNATURE) return EINVAL;
+    // The native mutex path lets an arriving thread acquire an available lock.
+    // FIFO handoff would also have to cover condition-wait reacquisition.
+    if (policy == PTHREAD_MUTEX_POLICY_FIRSTFIT_NP) return 0;
+    if (policy == PTHREAD_MUTEX_POLICY_FAIRSHARE_NP) return ENOTSUP;
+    return EINVAL;
+}
+int pthread_mutexattr_getpolicy_np(const pthread_mutexattr_t *attr, int *policy) {
+    if (!attr || !policy || attr->signature != MINE_MUTEXATTR_SIGNATURE) return EINVAL;
+    *policy = PTHREAD_MUTEX_POLICY_FIRSTFIT_NP;
     return 0;
 }
 int pthread_mutexattr_setpshared(pthread_mutexattr_t *attr, int shared) {
@@ -152,6 +166,9 @@ int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct t
 }
 int pthread_cond_signal(pthread_cond_t *c) {
     return mine_host_cond(4, c, NULL, 0, 0);
+}
+int pthread_cond_signal_thread_np(pthread_cond_t *c, pthread_t thread) {
+    return thread ? mine_host_cond(7, c, thread, 0, 0) : pthread_cond_signal(c);
 }
 int pthread_cond_broadcast(pthread_cond_t *c) {
     return mine_host_cond(5, c, NULL, 0, 0);

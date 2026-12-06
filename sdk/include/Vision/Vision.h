@@ -130,7 +130,18 @@ FOUNDATION_EXPORT VNBarcodeSymbology const VNBarcodeSymbologyUPCE;
 @end
 @interface VNGenerateAttentionBasedSaliencyImageRequest : VNImageBasedRequest
 @end
+typedef NS_ENUM(NSInteger, VNRequestTextRecognitionLevel) {
+    VNRequestTextRecognitionLevelAccurate = 0,
+    VNRequestTextRecognitionLevelFast = 1
+};
 @interface VNRecognizeTextRequest : VNImageBasedRequest
+@property(nonatomic) VNRequestTextRecognitionLevel recognitionLevel;
+@property(nonatomic, copy) NSArray<NSString *> *recognitionLanguages, *customWords;
+@property(nonatomic) BOOL usesLanguageCorrection, automaticallyDetectsLanguage;
+@property(nonatomic) float minimumTextHeight;
+- (NSArray<NSString *> *)supportedRecognitionLanguagesAndReturnError:(NSError **)error;
++ (NSArray<NSString *> *)supportedRecognitionLanguagesForTextRecognitionLevel:(VNRequestTextRecognitionLevel)level
+                                                                     revision:(NSUInteger)revision error:(NSError **)error;
 @end
 @interface VNClassifyImageRequest : VNImageBasedRequest
 @end

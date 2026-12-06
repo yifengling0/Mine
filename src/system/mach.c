@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include <mach/mach.h>
+#include <sys/fileport.h>
+
+extern int mine_host_fileport_makeport(int, fileport_t *);
+extern int mine_host_fileport_makefd(fileport_t);
+
+int fileport_makeport(int fd, fileport_t *port) { return mine_host_fileport_makeport(fd, port); }
+int fileport_makefd(fileport_t port) { return mine_host_fileport_makefd(port); }
 #include <mach/vm_param.h>
 #include "mach_error.inc"
 
@@ -45,6 +52,12 @@ extern kern_return_t mine_host_mach_port_construct(task_t, const mach_port_optio
                                                    mach_port_context_t, mach_port_t *);
 extern kern_return_t mine_host_mach_port_get_context(task_t, mach_port_t, mach_port_context_t *);
 extern kern_return_t mine_host_mach_port_set_context(task_t, mach_port_t, mach_port_context_t);
+extern kern_return_t mine_host_mach_port_get_attributes(task_t, mach_port_name_t, mach_port_flavor_t,
+    mach_port_info_t, mach_msg_type_number_t *);
+extern kern_return_t mine_host_mach_port_set_attributes(task_t, mach_port_name_t, mach_port_flavor_t,
+    mach_port_info_t, mach_msg_type_number_t);
+extern kern_return_t mine_host_mach_port_get_set_status(task_t, mach_port_name_t, mach_port_name_array_t *,
+    mach_msg_type_number_t *);
 extern kern_return_t mine_host_mach_port_insert_member(task_t, mach_port_t, mach_port_t);
 extern kern_return_t mine_host_mach_port_extract_member(task_t, mach_port_t, mach_port_t);
 extern kern_return_t mine_host_mach_port_peek(task_t, mach_port_t, mach_msg_trailer_type_t,
@@ -66,6 +79,18 @@ kern_return_t mach_port_get_context(task_t task, mach_port_t name, mach_port_con
 }
 kern_return_t mach_port_set_context(task_t task, mach_port_t name, mach_port_context_t context) {
     return mine_host_mach_port_set_context(task, name, context);
+}
+kern_return_t mach_port_get_attributes(task_t task, mach_port_name_t name, mach_port_flavor_t flavor,
+                                      mach_port_info_t info, mach_msg_type_number_t *count) {
+    return mine_host_mach_port_get_attributes(task, name, flavor, info, count);
+}
+kern_return_t mach_port_set_attributes(task_t task, mach_port_name_t name, mach_port_flavor_t flavor,
+                                      mach_port_info_t info, mach_msg_type_number_t count) {
+    return mine_host_mach_port_set_attributes(task, name, flavor, info, count);
+}
+kern_return_t mach_port_get_set_status(task_t task, mach_port_name_t name, mach_port_name_array_t *members,
+                                      mach_msg_type_number_t *count) {
+    return mine_host_mach_port_get_set_status(task, name, members, count);
 }
 kern_return_t mach_port_insert_member(task_t task, mach_port_t port, mach_port_t set) {
     return mine_host_mach_port_insert_member(task, port, set);

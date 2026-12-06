@@ -70,7 +70,7 @@ def main():
     (view / 'macosx').mkdir(parents=True)
     for name in ['module.modulemap', 'shims', 'macosx/Swift.swiftmodule', 'macosx/layouts-' + arch + '.yaml',
                  'macosx/Combine.swiftmodule', 'macosx/CoreGraphics.swiftmodule',
-                 'macosx/Foundation.swiftmodule', 'macosx/ObjectiveC.swiftmodule']:
+                 'macosx/Foundation.swiftmodule', 'macosx/ObjectiveC.swiftmodule', 'macosx/_Concurrency.swiftmodule']:
         src = resource / name
         if src.exists():
             (view / name).symlink_to(src, target_is_directory=src.is_dir())

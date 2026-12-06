@@ -44,6 +44,8 @@ FOUNDATION_EXPORT NSNotificationName const NSBundleDidLoadNotification;
             withExtension:(NSString *)extension
              subdirectory:(NSString *)directory;
 - (NSString *)localizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table;
+- (NSString *)localizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table
+                      localizations:(NSArray<NSString *> *)localizations;
 @property(readonly, getter=isLoaded) BOOL loaded;
 - (BOOL)load;
 - (BOOL)loadAndReturnError:(NSError **)error;

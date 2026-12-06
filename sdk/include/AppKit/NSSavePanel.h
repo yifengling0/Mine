@@ -14,6 +14,7 @@
 @property(nonatomic, getter=isExtensionHidden) BOOL extensionHidden;
 @property(readonly, copy) NSURL *URL;
 - (NSModalResponse)runModal;
+- (void)beginWithCompletionHandler:(void (^)(NSModalResponse))handler;
 - (void)beginSheetModalForWindow:(NSWindow *)parent
                completionHandler:(void (^)(NSModalResponse))handler;
 - (void)ok:(id)sender;

@@ -100,6 +100,13 @@ int main(void) {
     }
     size_t modelLength=0;if(!sysctlbyname("hw.model",NULL,&modelLength,NULL,0))mib("hw.model",HW_MODEL,modelLength);
     mib("hw.ncpu",HW_NCPU,4);mib("hw.cpufrequency",HW_CPU_FREQ,4);mib("hw.memsize",HW_MEMSIZE,8);
+    int active = 0, activeOid[2] = {0};
+    size_t activeSize = sizeof(active), oidCount = 2;
+    CHECK(sysctlnametomib("hw.activecpu",activeOid,&oidCount)==0 && oidCount==2);
+    CHECK(activeOid[0]==CTL_HW && activeOid[1]==HW_AVAILCPU);
+    CHECK(sysctl(activeOid,2,&active,&activeSize,NULL,0)==0 && activeSize==sizeof(active));
+    CHECK(active>0 && active==sysconf(_SC_NPROCESSORS_ONLN));
+    mib("hw.activecpu",HW_AVAILCPU,sizeof(active));
     unsigned char bytes[16];memset(bytes,0xa5,sizeof(bytes));size_t length=sizeof(bytes);errno=0;
     CHECK(sysctlbyname("hw.mine_nonexistent_hardware_key",bytes,&length,NULL,0)==-1 && errno==ENOENT && length==sizeof(bytes));canary(bytes,0,sizeof(bytes));
     CHECK(sysctlbyname(NULL,bytes,&length,NULL,0)==-1 && errno==EFAULT);

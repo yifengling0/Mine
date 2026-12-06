@@ -25,8 +25,10 @@ enum {
     NSScrollerKnobSlot
 };
 @interface NSScroller : NSControl
++ (BOOL)isCompatibleWithOverlayScrollers;
 @property(nonatomic) CGFloat knobProportion;
 @property(nonatomic) NSScrollerStyle scrollerStyle;
+@property(nonatomic) NSInteger knobStyle;
 @property(readonly) NSScrollerPart hitPart;
 + (CGFloat)scrollerWidth;
 + (NSScrollerStyle)preferredScrollerStyle;
@@ -39,6 +41,8 @@ enum {
 @property(nonatomic, retain) NSColor *backgroundColor;
 @property(nonatomic) BOOL drawsBackground;
 @property(nonatomic, retain) NSCursor *documentCursor;
+@property(nonatomic) NSEdgeInsets contentInsets;
+@property(nonatomic) BOOL automaticallyAdjustsContentInsets;
 @property(readonly) NSRect documentRect, documentVisibleRect;
 - (void)scrollToPoint:(NSPoint)point;
 - (NSRect)constrainBoundsRect:(NSRect)rect;
@@ -56,6 +60,13 @@ enum {
 @property(nonatomic, retain) NSColor *backgroundColor;
 @property(nonatomic) NSBorderType borderType;
 @property(nonatomic) NSScrollerStyle scrollerStyle;
+@property(nonatomic) NSInteger scrollerKnobStyle, findBarPosition;
+@property(nonatomic) BOOL usesPredominantAxisScrolling, scrollsDynamically, allowsMagnification, automaticallyAdjustsContentInsets;
+@property(nonatomic, getter=isFindBarVisible) BOOL findBarVisible;
+@property(nonatomic) CGFloat magnification, minMagnification, maxMagnification, lineScroll, pageScroll;
+@property(nonatomic) NSEdgeInsets contentInsets, scrollerInsets;
+- (void)setMagnification:(CGFloat)magnification centeredAtPoint:(NSPoint)point;
+- (void)magnifyToFitRect:(NSRect)rect;
 @property(nonatomic) NSScrollElasticity horizontalScrollElasticity, verticalScrollElasticity;
 @property(nonatomic) CGFloat verticalLineScroll, horizontalLineScroll, verticalPageScroll,
     horizontalPageScroll;

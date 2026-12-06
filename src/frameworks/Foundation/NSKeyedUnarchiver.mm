@@ -128,6 +128,23 @@ BOOL geometry(id value, double *out, size_t count) {
 NSExceptionName const NSInvalidUnarchiveOperationException =
     @"NSInvalidUnarchiveOperationException";
 NSString *const NSKeyedArchiveRootObjectKey = @"root";
+@implementation NSString (NSStringSecureCoding)
++ (BOOL)supportsSecureCoding { return YES; }
+- (void)encodeWithCoder:(NSCoder *)coder {
+    if ([coder allowsKeyedCoding])
+        [coder encodeObject:self forKey:@"NS.string"];
+    else
+        [coder failWithError:archiveError(@"String encoding requires a keyed coder")];
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    id string = [coder allowsKeyedCoding]
+        ? [coder decodeObjectOfClass:NSString.class forKey:@"NS.string"] : [coder decodeObject];
+    if ([string isKindOfClass:NSString.class]) return [self initWithString:string];
+    [self release];
+    [coder failWithError:archiveError(@"Invalid archived string")];
+    return nil;
+}
+@end
 @implementation NSObject (NSObjectCoderMethods)
 + (NSInteger)version { return class_getVersion(self); }
 + (void)setVersion:(NSInteger)version { class_setVersion(self,(int)version); }
@@ -241,6 +258,8 @@ DECODE_NUMBER(Bool, BOOL, boolValue)
     Class *_recordClasses;
     NSMutableIndexSet *_plainInit;
     NSMutableIndexSet *_nilReplacements;
+    id (^_objectCreator)(NSCoder *);
+    NSUInteger _creatorIndex;
     NSDecodingFailurePolicy _failurePolicy;
     BOOL _finished, _secure;
     NSUInteger _depth;
@@ -394,6 +413,14 @@ static NSMutableDictionary *classAliases;
             _plainInit = [NSMutableIndexSet new];
         [_plainInit addIndex:i];
     }
+}
+- (void)mineUseCreator:(id (^)(NSCoder *))creator atIndex:(NSUInteger)i {
+    if (!i || i >= _objects.count)
+        invalid(@"Invalid archive creator index");
+    id (^copy)(NSCoder *) = [creator copy];
+    [_objectCreator release];
+    _objectCreator = copy;
+    _creatorIndex = i;
 }
 - (BOOL)containsValueForKey:(NSString *)key {
     return !_finished && !self.error && [_frame objectForKey:key] != nil;
@@ -580,13 +607,19 @@ static NSMutableDictionary *classAliases;
         invalid(@"Archive object graph is too deep");
     id shell = [c alloc];
     [self mineCacheObject:shell atIndex:i];
+    [shell release];
     NSDictionary *prior = _frame;
     _frame = record;
     _depth++;
     // The cache owns the provisional object before decoding children, preserving back-references.
     @try {
-        id value = [_plainInit containsIndex:i] ? [shell init]
-                                                : [self mineInit:shell type:c fields:record];
+        id value = (i == _creatorIndex && _objectCreator) ? _objectCreator(self) : nil;
+        if (value) {
+            [value retain];
+        } else {
+            [shell retain];
+            value = [_plainInit containsIndex:i] ? [shell init] : [self mineInit:shell type:c fields:record];
+        }
         if (!value)
             invalid([NSString stringWithFormat:@"Archived class %@ at object %lu failed to initialize", NSStringFromClass(c), (unsigned long)i]);
         [value autorelease];
@@ -659,6 +692,7 @@ static NSMutableDictionary *classAliases;
     free(_recordClasses);
     [_plainInit release];
     [_nilReplacements release];
+    [_objectCreator release];
     [super dealloc];
 }
 @end

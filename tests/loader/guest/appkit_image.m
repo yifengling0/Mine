@@ -13,11 +13,17 @@
 - (void)mineSetView:(NSView *)view;
 @end
 @interface NSImage (PixelProbe)
+- (NSImage *)mineAtlasImageAtX:(NSUInteger)x bottom:(NSUInteger)y width:(NSUInteger)width height:(NSUInteger)height;
 + (instancetype)mineImageWithPremultipliedPixels:(const uint32_t *)pixels
                                            width:(NSUInteger)width
                                           height:(NSUInteger)height;
 @end
 @interface PixelFlippedView : NSView
+@end
+
+@interface PixelTestImage : NSImage
+@end
+@implementation PixelTestImage
 @end
 @implementation PixelFlippedView
 - (BOOL)isFlipped {
@@ -58,6 +64,102 @@ static void draw(NSImage *image, NSCompositingOperation operation, BOOL respect)
         respectFlipped:respect
                  hints:nil];
 }
+static void drawIntoQuartzContext(void) {
+    const uint32_t cap[] = {0xffffffff};
+    const uint32_t stripe[] = {0xffff0000, 0xff00ff00};
+    NSImage *end = [NSImage mineImageWithPremultipliedPixels:cap width:1 height:1];
+    NSImage *center = [NSImage mineImageWithPremultipliedPixels:stripe width:2 height:1];
+    uint32_t pixels[36];
+    for (unsigned i = 0; i < 36; ++i) pixels[i] = background;
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef quartz = CGBitmapContextCreate(pixels, 6, 6, 8, 24, rgb,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(rgb);
+    CHECK(quartz);
+    CGContextTranslateCTM(quartz, 1, 1);
+    const CGRect clip[] = {CGRectNull, CGRectMake(0, 0, 4, 1)};
+    CGContextClipToRects(quartz, clip, 2);
+    CGContextClipToRect(quartz, CGRectInfinite);
+    CGContextSetInterpolationQuality(quartz, kCGInterpolationNone);
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:quartz flipped:NO]];
+    NSDrawThreePartImage(NSMakeRect(0, 0, 5, 1), end, center, end, NO, NSCompositeSourceOver, 1, NO);
+    const uint32_t expected[] = {cap[0], stripe[0], stripe[1], stripe[0]};
+    expectBlock(pixels, 1, 4, 4, 1, expected);
+    CGContextClipToRect(quartz, CGRectNull);
+    CHECK(CGRectIsNull(CGContextGetClipBoundingBox(quartz)));
+    NSDrawThreePartImage(NSMakeRect(0, 0, 5, 1), end, end, end, NO, NSCompositeCopy, 1, NO);
+    expectBlock(pixels, 1, 4, 4, 1, expected);
+    [NSGraphicsContext setCurrentContext:nil];
+    CGContextRelease(quartz);
+}
+static void flippedImageFocus(void) {
+    uint32_t *pixels;
+    NSGraphicsContext *outer = canvas(&pixels);
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(2, 2)] autorelease];
+    [image lockFocusFlipped:YES];
+    CHECK(NSGraphicsContext.currentContext.isFlipped);
+    [NSColor.redColor setFill];
+    NSRectFill(NSMakeRect(0, 0, 2, 1));
+    [image lockFocus];
+    CHECK(!NSGraphicsContext.currentContext.isFlipped);
+    [NSColor.greenColor setFill];
+    NSRectFill(NSMakeRect(0, 0, 2, 1));
+    [image unlockFocus];
+    CHECK(NSGraphicsContext.currentContext.isFlipped);
+    [image unlockFocus];
+    CHECK(NSGraphicsContext.currentContext == outer && !outer.isFlipped);
+    draw(image, NSCompositeCopy, NO);
+    const uint32_t expected[] = {0xffff0000, 0xffff0000, 0xff00ff00, 0xff00ff00};
+    expectBlock(pixels, 1, 3, 2, 2, expected);
+    [NSGraphicsContext setCurrentContext:nil];
+}
+static void drawTextIntoQuartzContext(void) {
+    uint32_t pixels[48 * 24] = {0};
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef quartz = CGBitmapContextCreate(pixels, 48, 24, 8, 48 * 4, rgb,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(rgb);
+    CHECK(quartz);
+    CGContextTranslateCTM(quartz, 4, 0);
+    CGContextClipToRect(quartz, CGRectMake(0, 0, 36, 24));
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:quartz flipped:NO]];
+    [@"Word" drawAtPoint:NSMakePoint(0, 2) withAttributes:@{
+        NSFontAttributeName : [NSFont systemFontOfSize:12],
+        NSForegroundColorAttributeName : NSColor.redColor
+    }];
+    unsigned ink = 0;
+    for (unsigned y = 0; y < 24; ++y)
+        for (unsigned x = 0; x < 48; ++x)
+            if (pixels[y * 48 + x]) {
+                CHECK(x >= 4 && x < 40 && !(pixels[y * 48 + x] & 0xffff));
+                ++ink;
+            }
+    CHECK(ink > 10);
+    [NSGraphicsContext setCurrentContext:nil];
+    CGContextRelease(quartz);
+}
+static void tintImageInQuartzLayer(void) {
+    const uint32_t shape[] = {0xffffffff, 0};
+    NSImage *mask = [NSImage mineImageWithPremultipliedPixels:shape width:2 height:1];
+    uint32_t *pixels;
+    NSGraphicsContext *context = canvas(&pixels);
+    NSAffineTransform *offset = [NSAffineTransform transform];
+    [offset translateXBy:1 yBy:1];
+    [offset concat];
+    CGContextRef port = context.CGContext;
+    CGContextSetAlpha(port, .5);
+    CGContextBeginTransparencyLayerWithRect(port, CGRectMake(0, 0, 2, 1), NULL);
+    [NSGraphicsContext saveGraphicsState];
+    [mask drawInRect:NSMakeRect(0, 0, 2, 1)];
+    [NSColor.redColor setFill];
+    NSRectFillUsingOperation(NSMakeRect(0, 0, 2, 1), NSCompositeSourceAtop);
+    [NSGraphicsContext restoreGraphicsState];
+    expectBlock(pixels, 0, 0, 0, 0, NULL);
+    CGContextEndTransparencyLayer(port);
+    const uint32_t expected[] = {0xff800080};
+    expectBlock(pixels, 1, 4, 1, 1, expected);
+    [NSGraphicsContext setCurrentContext:nil];
+}
 static void pixelCopy(void) {
     // Top-down input: red / half-alpha green, then blue / transparent.
     const uint32_t samples[] = {0xffff0000, 0x80008000, 0xff0000ff, 0};
@@ -67,6 +169,16 @@ static void pixelCopy(void) {
     const uint32_t reverse[] = {0xff0000ff, 0xff0000ff, 0xffff0000, 0xff00807f};
     const uint32_t clear[] = {0, 0, 0, 0};
     uint32_t *pixels;
+    const uint32_t atlasPixels[] = {1, 2, 3, 4, 5, 6, 0xff123456, 0xffabcdef, 9, 10, 0xff112233, 0xff445566};
+    NSImage *atlas = [NSImage mineImageWithPremultipliedPixels:atlasPixels width:4 height:3];
+    atlas.size = NSMakeSize(2, 1.5);
+    NSImage *tile = [atlas mineAtlasImageAtX:2 bottom:0 width:2 height:2];
+    CHECK(NSEqualSizes(tile.size, NSMakeSize(2, 2)));
+    CHECK(![atlas mineAtlasImageAtX:2 bottom:2 width:2 height:2]);
+    canvas(&pixels);
+    draw(tile, NSCompositeCopy, YES);
+    const uint32_t expectedTile[] = {0xff123456, 0xffabcdef, 0xff112233, 0xff445566};
+    expectBlock(pixels, 1, 3, 2, 2, expectedTile);
     canvas(&pixels);
     draw(image, NSCompositeSourceOver, YES);
     expectBlock(pixels, 1, 3, 2, 2, over);
@@ -219,10 +331,37 @@ static void referencedFiles(const uint8_t *png,NSUInteger length) {
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        for (NSString *name in @[NSImageNameAddTemplate, NSImageNameRemoveTemplate,
+                NSImageNameLockLockedTemplate, NSImageNameLockUnlockedTemplate,
+                NSImageNameStatusAvailable, NSImageNameStatusNone,
+                NSImageNameStatusPartiallyAvailable, NSImageNameStatusUnavailable]) {
+            NSImage *named = [NSImage imageNamed:name];
+            CHECK(named.valid && named == [NSImage imageNamed:name]);
+            CHECK(named.isTemplate == [name hasSuffix:@"Template"]);
+            CHECK([named CGImageForProposedRect:NULL context:nil hints:nil]);
+        }
+        uint32_t hitPixels[] = { 0, 0, 0xff00ff00, 0 };
+        NSImage *hitImage = [NSImage mineImageWithPremultipliedPixels:hitPixels width:2 height:2];
+        CHECK(!hitImage.name && [hitImage setName:@"MineNamedImage"]);
+        CHECK([hitImage.name isEqual:@"MineNamedImage"] && [NSImage imageNamed:@"MineNamedImage"] == hitImage);
+        NSImage *unnamed = [hitImage copy];
+        CHECK(!unnamed.name && ![unnamed setName:@"MineNamedImage"]);
+        CHECK([hitImage setName:@"MineRenamedImage"] && ![NSImage imageNamed:@"MineNamedImage"]);
+        CHECK([hitImage setName:nil] && ![NSImage imageNamed:@"MineRenamedImage"]);
+        NSRect destination = NSMakeRect(20, 30, 8, 8);
+        NSRect lowerLeft = NSMakeRect(21, 31, 1, 1);
+        CHECK([hitImage hitTestRect:lowerLeft withImageDestinationRect:destination context:nil hints:nil flipped:NO]);
+        CHECK(![hitImage hitTestRect:lowerLeft withImageDestinationRect:destination context:nil hints:nil flipped:YES]);
+        CHECK([hitImage hitTestRect:NSMakeRect(21, 35, 1, 1) withImageDestinationRect:destination context:nil hints:nil flipped:YES]);
+        CHECK(![hitImage hitTestRect:NSMakeRect(15, 25, 2, 2) withImageDestinationRect:destination context:nil hints:nil flipped:NO]);
         pixelCopy();
+        flippedImageFocus();
+        drawIntoQuartzContext();
+        tintImageInQuartzLayer();
+        drawTextIntoQuartzContext();
         backingReduction();
         [NSGraphicsContext setCurrentContext:nil];
-        NSImage *pattern = [NSImage imageWithSize:NSMakeSize(2, 2)
+        NSImage *pattern = [PixelTestImage imageWithSize:NSMakeSize(2, 2)
                                           flipped:NO
                                    drawingHandler:^BOOL(NSRect rect) {
                                      [[NSColor redColor] setFill];
@@ -233,6 +372,7 @@ int main(int argc, char **argv) {
                                    }];
         CHECK(pattern && pattern.valid);
         NSImage *copy = [[pattern copy] autorelease];
+        CHECK(copy.class == PixelTestImage.class);
         [copy lockFocus];
         [[NSColor greenColor] setFill];
         NSRectFill(NSMakeRect(0, 1, 1, 1));
@@ -252,6 +392,12 @@ int main(int argc, char **argv) {
             [[[NSImage alloc] initWithData:[NSData dataWithBytes:png
                                                           length:sizeof(png)]] autorelease];
         CHECK(decoded && NSEqualSizes(decoded.size, NSMakeSize(1, 1)));
+        NSBitmapImageRep *rep = (NSBitmapImageRep *)decoded.representations.firstObject;
+        NSBitmapImageRep *repCopy = [[rep copy] autorelease];
+        CHECK(repCopy && repCopy != rep && repCopy.bytesPerPlane == rep.bytesPerPlane);
+        CHECK(repCopy.bitmapData != rep.bitmapData && !memcmp(repCopy.bitmapData, rep.bitmapData, rep.bytesPerPlane));
+        repCopy.bitmapData[0] ^= 255;
+        CHECK(repCopy.bitmapData[0] != rep.bitmapData[0]);
         [decoded drawInRect:NSMakeRect(0, 5, 1, 1)];
         CHECK(out[0] == 0x80283c50);
         CHECK(![[NSImage alloc] initWithData:[NSData dataWithBytes:png length:5]]);

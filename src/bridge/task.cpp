@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "hardware.hpp"
 #include "../../sdk/include/mine/task_abi.h"
 #include "../launcher/supervisor.hpp"
 #include "../launcher/exec_signals.hpp"
@@ -7,6 +8,7 @@
 #include "namespace_path.hpp"
 #include "signals.hpp"
 #include <cerrno>
+#include "process.hpp"
 #include <cstddef>
 #include <csignal>
 #include <cstring>
@@ -50,7 +52,7 @@ struct Actions {
             error = posix_spawn_file_actions_adddup2(&actions, a, b);
     }
 };
-pid_t guestWaitpid(pid_t pid, int *out, int options) {
+pid_t guestWait4(pid_t pid, int *out, int options, DarwinRusage *usage) {
     constexpr int noHang = 1, untraced = 2, continued = 16;
     if (options & ~(noHang | untraced | continued)) {
         guest_errno = darwin_errno(EINVAL);
@@ -59,7 +61,9 @@ pid_t guestWaitpid(pid_t pid, int *out, int options) {
     int flags = ((options & noHang) ? WNOHANG : 0) | ((options & untraced) ? WUNTRACED : 0) |
                 ((options & continued) ? WCONTINUED : 0);
     int status;
-    pid_t result = ::waitpid(pid, out ? &status : nullptr, flags);
+    rusage nativeUsage{};
+    pid_t result = ::wait4(pid, out ? &status : nullptr, flags, usage ? &nativeUsage : nullptr);
+    if (result > 0 && usage) *usage = darwin_rusage(nativeUsage);
     if (result < 0)
         guest_errno = darwin_errno(errno);
     if (result > 0 && out) {
@@ -73,6 +77,9 @@ pid_t guestWaitpid(pid_t pid, int *out, int options) {
             *out = WEXITSTATUS(status) << 8;
     }
     return result;
+}
+pid_t guestWaitpid(pid_t pid, int *out, int options) {
+    return guestWait4(pid, out, options, nullptr);
 }
 int waitFor(pid_t pid, int &status) {
     int r;
@@ -111,11 +118,11 @@ int guestWaitid(int idtype, unsigned int id, DarwinSiginfo *info, int options) {
     // P_ALL=0, P_PID=1, P_PGID=2, P_PID_FAST=3, P_PGID_FAST=4. The "fast"
     // variants ask for the same target without an extra scan; they map to the
     // same wait, so no selector is silently ignored.
-    pid_t target = 0;
+    idtype_t nativeType;
     switch (idtype) {
-    case 0: target = -1; break;                 // P_ALL
-    case 1: case 3: target = pid_t(id); break;   // P_PID, P_PID_FAST
-    case 2: case 4: target = -pid_t(id); break;  // P_PGID, P_PGID_FAST
+    case 0: nativeType = P_ALL; break;
+    case 1: case 3: nativeType = P_PID; break;
+    case 2: case 4: nativeType = P_PGID; break;
     default:
         guest_errno = darwin_errno(EINVAL);
         return -1;
@@ -139,8 +146,7 @@ int guestWaitid(int idtype, unsigned int id, DarwinSiginfo *info, int options) {
     siginfo_t native{};
     int result;
     do {
-        result = ::waitid(target == -1 ? P_ALL : target < 0 ? P_PGID : P_PID,
-                          target == -1 ? id_t(0) : id_t(target < 0 ? -target : target),
+        result = ::waitid(nativeType, nativeType == P_ALL ? id_t(0) : id_t(id),
                           &native, flags | (options & exited ? WEXITED : 0));
     } while (result < 0 && errno == EINTR && !(options & noHang));
     if (result < 0) {
@@ -346,10 +352,6 @@ int waitTask(mine_task_process child, int32_t *exitCode, int32_t *signaled) {
     *exitCode = *signaled ? guest_signal_number(WTERMSIG(status)) : WEXITSTATUS(status);
     return 0;
 }
-uint64_t physicalMemory() {
-    struct sysinfo info = {};
-    return sysinfo(&info) == 0 ? uint64_t(info.totalram) * info.mem_unit : 0;
-}
 int signalTask(mine_task_process child, int signal) {
     int native = canonical_signal_number(signal);
     if (native <= 0)
@@ -362,6 +364,8 @@ int signalTask(mine_task_process child, int signal) {
 }
 } // namespace
 uintptr_t task_symbol(const std::string &s) {
+    if (s == "_mine_host_wait4")
+        return reinterpret_cast<uintptr_t>(&guestWait4);
     if (s == "_mine_host_waitpid")
         return reinterpret_cast<uintptr_t>(&guestWaitpid);
     if (s == "_mine_host_waitid")
@@ -375,7 +379,7 @@ uintptr_t task_symbol(const std::string &s) {
     if (s == "_mine_host_task_signal")
         return reinterpret_cast<uintptr_t>(&signalTask);
     if (s == "_mine_host_task_physical_memory")
-        return reinterpret_cast<uintptr_t>(&physicalMemory);
+        return reinterpret_cast<uintptr_t>(&host_physical_memory);
     return mach_statistics_symbol(s);
 }
 } // namespace mine

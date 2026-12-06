@@ -10,6 +10,7 @@
 namespace mine {
 namespace {
 struct ICD {
+    void *library = nullptr;
     decltype(&::clGetPlatformIDs) platformIDs = nullptr;
     decltype(&::clGetPlatformInfo) platformInfo = nullptr;
     decltype(&::clGetDeviceIDs) deviceIDs = nullptr;
@@ -21,6 +22,7 @@ const ICD &loader() {
         void *library = dlopen("libOpenCL.so.1", RTLD_LOCAL | RTLD_NOW);
         if (!library) return ICD{};
         ICD entries{
+            library,
             reinterpret_cast<decltype(ICD::platformIDs)>(dlsym(library, "clGetPlatformIDs")),
             reinterpret_cast<decltype(ICD::platformInfo)>(dlsym(library, "clGetPlatformInfo")),
             reinterpret_cast<decltype(ICD::deviceIDs)>(dlsym(library, "clGetDeviceIDs")),
@@ -32,6 +34,12 @@ const ICD &loader() {
         return ICD{};
     }();
     return engine;
+}
+
+template <class Fn>
+Fn resolve_icd(const char *symbol) {
+    const auto &icd = loader();
+    return icd.library ? reinterpret_cast<Fn>(dlsym(icd.library, symbol)) : nullptr;
 }
 
 cl_int host_clGetPlatformIDs(cl_uint count, cl_platform_id *platforms, cl_uint *total) {
@@ -128,6 +136,127 @@ cl_int host_clGetDeviceInfo(cl_device_id device, cl_device_info property, size_t
     } catch (const std::bad_alloc &) {
         return CL_OUT_OF_HOST_MEMORY;
     }
+}
+
+cl_context host_clCreateContext(const cl_context_properties *props, cl_uint n, const cl_device_id *devs,
+                                void (*cb)(const char *, const void *, size_t, void *), void *user, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clCreateContext)>("clCreateContext");
+    if (fn) return fn(props, n, devs, cb, user, err);
+    if (err) *err = CL_INVALID_PLATFORM;
+    return nullptr;
+}
+cl_int host_clReleaseContext(cl_context c) {
+    static const auto fn = resolve_icd<decltype(&::clReleaseContext)>("clReleaseContext");
+    return fn ? fn(c) : CL_INVALID_CONTEXT;
+}
+cl_command_queue host_clCreateCommandQueue(cl_context c, cl_device_id d, cl_command_queue_properties p, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clCreateCommandQueue)>("clCreateCommandQueue");
+    if (fn) return fn(c, d, p, err);
+    if (err) *err = CL_INVALID_CONTEXT;
+    return nullptr;
+}
+cl_int host_clReleaseCommandQueue(cl_command_queue q) {
+    static const auto fn = resolve_icd<decltype(&::clReleaseCommandQueue)>("clReleaseCommandQueue");
+    return fn ? fn(q) : CL_INVALID_COMMAND_QUEUE;
+}
+cl_mem host_clCreateBuffer(cl_context c, cl_mem_flags f, size_t sz, void *ptr, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clCreateBuffer)>("clCreateBuffer");
+    if (fn) return fn(c, f, sz, ptr, err);
+    if (err) *err = CL_INVALID_CONTEXT;
+    return nullptr;
+}
+cl_int host_clReleaseMemObject(cl_mem m) {
+    static const auto fn = resolve_icd<decltype(&::clReleaseMemObject)>("clReleaseMemObject");
+    return fn ? fn(m) : CL_INVALID_MEM_OBJECT;
+}
+cl_program host_clCreateProgramWithSource(cl_context c, cl_uint n, const char **s, const size_t *l, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clCreateProgramWithSource)>("clCreateProgramWithSource");
+    if (fn) return fn(c, n, s, l, err);
+    if (err) *err = CL_INVALID_CONTEXT;
+    return nullptr;
+}
+cl_int host_clBuildProgram(cl_program p, cl_uint n, const cl_device_id *d, const char *o,
+                           void (*cb)(cl_program, void *), void *u) {
+    static const auto fn = resolve_icd<decltype(&::clBuildProgram)>("clBuildProgram");
+    return fn ? fn(p, n, d, o, cb, u) : CL_INVALID_PROGRAM;
+}
+cl_int host_clGetProgramBuildInfo(cl_program p, cl_device_id d, cl_program_build_info k, size_t sz, void *v, size_t *ret) {
+    static const auto fn = resolve_icd<decltype(&::clGetProgramBuildInfo)>("clGetProgramBuildInfo");
+    return fn ? fn(p, d, k, sz, v, ret) : CL_INVALID_PROGRAM;
+}
+cl_int host_clReleaseProgram(cl_program p) {
+    static const auto fn = resolve_icd<decltype(&::clReleaseProgram)>("clReleaseProgram");
+    return fn ? fn(p) : CL_INVALID_PROGRAM;
+}
+cl_kernel host_clCreateKernel(cl_program p, const char *name, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clCreateKernel)>("clCreateKernel");
+    if (fn) return fn(p, name, err);
+    if (err) *err = CL_INVALID_PROGRAM;
+    return nullptr;
+}
+cl_int host_clSetKernelArg(cl_kernel k, cl_uint idx, size_t sz, const void *v) {
+    static const auto fn = resolve_icd<decltype(&::clSetKernelArg)>("clSetKernelArg");
+    return fn ? fn(k, idx, sz, v) : CL_INVALID_KERNEL;
+}
+cl_int host_clGetKernelWorkGroupInfo(cl_kernel k, cl_device_id d, cl_kernel_work_group_info p, size_t sz, void *v, size_t *ret) {
+    static const auto fn = resolve_icd<decltype(&::clGetKernelWorkGroupInfo)>("clGetKernelWorkGroupInfo");
+    return fn ? fn(k, d, p, sz, v, ret) : CL_INVALID_KERNEL;
+}
+cl_int host_clReleaseKernel(cl_kernel k) {
+    static const auto fn = resolve_icd<decltype(&::clReleaseKernel)>("clReleaseKernel");
+    return fn ? fn(k) : CL_INVALID_KERNEL;
+}
+cl_int host_clGetSupportedImageFormats(cl_context c, cl_mem_flags f, cl_mem_object_type t, cl_uint n, cl_image_format *fmt, cl_uint *ret) {
+    static const auto fn = resolve_icd<decltype(&::clGetSupportedImageFormats)>("clGetSupportedImageFormats");
+    return fn ? fn(c, f, t, n, fmt, ret) : CL_INVALID_CONTEXT;
+}
+cl_int host_clEnqueueReadBuffer(cl_command_queue q, cl_mem b, cl_bool blk, size_t off, size_t sz, void *p, cl_uint nw, const cl_event *w, cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueReadBuffer)>("clEnqueueReadBuffer");
+    return fn ? fn(q, b, blk, off, sz, p, nw, w, e) : CL_INVALID_COMMAND_QUEUE;
+}
+cl_int host_clEnqueueWriteBuffer(cl_command_queue q, cl_mem b, cl_bool blk, size_t off, size_t sz, const void *p, cl_uint nw, const cl_event *w, cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueWriteBuffer)>("clEnqueueWriteBuffer");
+    return fn ? fn(q, b, blk, off, sz, p, nw, w, e) : CL_INVALID_COMMAND_QUEUE;
+}
+void *host_clEnqueueMapBuffer(cl_command_queue q, cl_mem b, cl_bool blk, cl_map_flags f, size_t off, size_t sz, cl_uint nw, const cl_event *w, cl_event *e, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueMapBuffer)>("clEnqueueMapBuffer");
+    if (fn) return fn(q, b, blk, f, off, sz, nw, w, e, err);
+    if (err) *err = CL_INVALID_COMMAND_QUEUE;
+    return nullptr;
+}
+cl_int host_clEnqueueReadImage(cl_command_queue q, cl_mem i, cl_bool blk, const size_t *orig, const size_t *reg, size_t rp, size_t sp, void *p, cl_uint nw, const cl_event *w, cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueReadImage)>("clEnqueueReadImage");
+    return fn ? fn(q, i, blk, orig, reg, rp, sp, p, nw, w, e) : CL_INVALID_COMMAND_QUEUE;
+}
+cl_int host_clEnqueueWriteImage(cl_command_queue q, cl_mem i, cl_bool blk, const size_t *orig, const size_t *reg, size_t rp, size_t sp, const void *p, cl_uint nw, const cl_event *w, cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueWriteImage)>("clEnqueueWriteImage");
+    return fn ? fn(q, i, blk, orig, reg, rp, sp, p, nw, w, e) : CL_INVALID_COMMAND_QUEUE;
+}
+void *host_clEnqueueMapImage(cl_command_queue q, cl_mem i, cl_bool blk, cl_map_flags f, const size_t *orig, const size_t *reg, size_t *rp, size_t *sp, cl_uint nw, const cl_event *w, cl_event *e, cl_int *err) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueMapImage)>("clEnqueueMapImage");
+    if (fn) return fn(q, i, blk, f, orig, reg, rp, sp, nw, w, e, err);
+    if (err) *err = CL_INVALID_COMMAND_QUEUE;
+    return nullptr;
+}
+cl_int host_clEnqueueUnmapMemObject(cl_command_queue q, cl_mem m, void *p, cl_uint nw, const cl_event *w, cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueUnmapMemObject)>("clEnqueueUnmapMemObject");
+    return fn ? fn(q, m, p, nw, w, e) : CL_INVALID_COMMAND_QUEUE;
+}
+cl_int host_clEnqueueNDRangeKernel(cl_command_queue q, cl_kernel k, cl_uint dim, const size_t *off, const size_t *g, const size_t *l, cl_uint nw, const cl_event *w, cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clEnqueueNDRangeKernel)>("clEnqueueNDRangeKernel");
+    return fn ? fn(q, k, dim, off, g, l, nw, w, e) : CL_INVALID_COMMAND_QUEUE;
+}
+cl_int host_clFinish(cl_command_queue q) {
+    static const auto fn = resolve_icd<decltype(&::clFinish)>("clFinish");
+    return fn ? fn(q) : CL_INVALID_COMMAND_QUEUE;
+}
+cl_int host_clWaitForEvents(cl_uint n, const cl_event *e) {
+    static const auto fn = resolve_icd<decltype(&::clWaitForEvents)>("clWaitForEvents");
+    return fn ? fn(n, e) : CL_INVALID_EVENT;
+}
+cl_int host_clReleaseEvent(cl_event e) {
+    static const auto fn = resolve_icd<decltype(&::clReleaseEvent)>("clReleaseEvent");
+    return fn ? fn(e) : CL_INVALID_EVENT;
 }
 } // namespace
 

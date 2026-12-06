@@ -2,6 +2,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
@@ -21,4 +22,14 @@ int main(void){int good=1,checks=0;unsigned names=0;
  good=good&&inet_pton(30,"::ffff:192.0.2.9",bytes)==1&&bytes[10]==255&&bytes[11]==255&&bytes[12]==192&&bytes[15]==9;checks++;
  memset(bytes,0xa5,sizeof(bytes));memcpy(saved,bytes,sizeof(bytes));errno=0;good=good&&inet_pton(55,"::1",bytes)==-1&&errno==EAFNOSUPPORT&&!memcmp(bytes,saved,16);checks++;
  unsigned char zero[16]={0};good=good&&!memcmp(&in6addr_any,zero,16);checks++;
+ struct in_addr loopback;
+ good=good&&inet_pton(AF_INET,"127.0.0.1",&loopback)==1;
+ struct hostent *local=good?gethostbyaddr(&loopback,sizeof(loopback),AF_INET):NULL;
+ good=good&&local&&local->h_name&&local->h_length==4&&local->h_addrtype==AF_INET&&
+     local->h_addr_list&&local->h_addr&&!memcmp(local->h_addr,&loopback,sizeof(loopback));checks++;
+ good=good&&!gethostbyaddr(&loopback,1,AF_INET)&&h_errno==NO_RECOVERY&&hstrerror(h_errno)[0];checks++;
+ struct protoent *protocol=getprotobyname("tcp");
+ good=good&&protocol&&protocol->p_proto==IPPROTO_TCP;checks++;
+ protocol=getprotobynumber(IPPROTO_UDP);
+ good=good&&protocol&&protocol->p_name&&!strcmp(protocol->p_name,"udp");checks++;
  printf("{\"case\":\"interfaces_and_address_data\",\"checks\":%d,\"interface_count\":%u,\"pass\":%d}\n",checks,names,good);return good?0:1;}

@@ -5,9 +5,12 @@
 // one-argument form or the real three-argument SA_SIGINFO form with a Darwin
 // siginfo_t and ucontext_t built from the kernel's actual frame.
 #include "signals.hpp"
+#include "darwin_signal_abi.hpp"
+#include "darwin_errno.hpp"
+#if !defined(__OHOS__)
 #include "../launcher/syscall_dispatch.hpp"
 #include "../system/threads.hpp"
-#include "../launcher/supervisor.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,11 +25,7 @@
 namespace mine {
 extern thread_local int guest_errno;
 namespace {
-constexpr std::array<int, 32> signal_map = {
-    0,       SIGHUP,  SIGINT,    SIGQUIT, SIGILL,   SIGTRAP, SIGABRT, -1,
-    SIGFPE,  SIGKILL, SIGBUS,    SIGSEGV, SIGSYS,   SIGPIPE, SIGALRM, SIGTERM,
-    SIGURG,  SIGSTOP, SIGTSTP,   SIGCONT, SIGCHLD,  SIGTTIN, SIGTTOU, SIGIO,
-    SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGWINCH, -1,      SIGUSR1, SIGUSR2};
+constexpr auto &signal_map = darwin_signal_map;
 using Handler = void (*)(int);
 using InfoHandler = void (*)(int, void *, void *);
 std::array<std::atomic<Handler>, 32> handlers{};
@@ -71,6 +70,7 @@ struct DarwinStack {
     int32_t reserved;
 };
 static_assert(sizeof(DarwinStack) == 24);
+#if !defined(__OHOS__)
 struct DarwinThreadState64 {
     uint64_t rax, rbx, rcx, rdx, rdi, rsi, rbp, rsp;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
@@ -137,13 +137,14 @@ uint8_t *native_avx_frame(ucontext_t *frame) {
     std::memcpy(&endMagic, bytes + software.xstate_size, sizeof endMagic);
     return !compacted && endMagic == FP_XSTATE_MAGIC2 ? bytes : nullptr;
 }
+#endif
 struct DarwinUContext {
     int32_t uc_onstack;
     uint32_t uc_sigmask;
     DarwinStack uc_stack;
     DarwinUContext *uc_link;
     uint64_t uc_mcsize;
-    DarwinMContext64 *uc_mcontext;
+    void *uc_mcontext;
 };
 static_assert(sizeof(DarwinUContext) == 56);
 static_assert(offsetof(DarwinUContext, uc_stack) == 8);
@@ -226,6 +227,7 @@ void build_siginfo(int native, const siginfo_t *source, GuestSignalInfo &out) {
         break;
     }
 }
+#if !defined(__OHOS__)
 void build_mcontext(const ucontext_t *frame, DarwinMContext64 &out) {
     if (!frame)
         return;
@@ -383,11 +385,91 @@ void guest_action(int native, siginfo_t *info, void *context) {
     }
     errno = saved;
 }
+#else
+fpsimd_context *find_fpsimd(mcontext_t &native) {
+    auto *cursor = reinterpret_cast<unsigned char *>(native.__reserved);
+    const auto *end = cursor + sizeof(native.__reserved);
+    while (size_t(end - cursor) >= sizeof(_aarch64_ctx)) {
+        auto *header = reinterpret_cast<_aarch64_ctx *>(cursor);
+        if (header->size < 16 || (header->size & 15) || header->size > size_t(end - cursor)) break;
+        if (header->magic == FPSIMD_MAGIC && header->size >= sizeof(fpsimd_context))
+            return reinterpret_cast<fpsimd_context *>(header);
+        cursor += header->size;
+    }
+    return nullptr;
+}
+
+void guest_action(int native, siginfo_t *info, void *context) {
+    const int saved = errno;
+    const int guest = guest_signal_number(native);
+    if (guest <= 0 || guest >= 32) return;
+    const auto entry = handlers[guest].load(std::memory_order_acquire);
+    if (reinterpret_cast<uintptr_t>(entry) <= 1) return;
+    if (!(registered_flags[guest].load(std::memory_order_relaxed) & 0x40)) {
+        entry(guest);
+        errno = saved;
+        return;
+    }
+    auto &frame = *static_cast<ucontext_t *>(context);
+    auto &cpu = frame.uc_mcontext;
+    Arm64SignalContext machine{};
+    auto &registers = machine.ss;
+    machine.es.fault = cpu.fault_address;
+    std::copy_n(cpu.regs, registers.x.size(), registers.x.begin());
+    registers.fp = cpu.regs[29];
+    registers.lr = cpu.regs[30];
+    registers.sp = cpu.sp;
+    registers.pc = cpu.pc;
+    registers.cpsr = uint32_t(cpu.pstate);
+    auto *fp = find_fpsimd(cpu);
+    if (fp) {
+        std::memcpy(machine.ns.v.data(), fp->vregs, sizeof(fp->vregs));
+        machine.ns.fpsr = fp->fpsr;
+        machine.ns.fpcr = fp->fpcr;
+    }
+    GuestSignalInfo signalInfo;
+    build_siginfo(native, info, signalInfo);
+    DarwinUContext guestContext{};
+    guestContext.uc_onstack = (frame.uc_stack.ss_flags & SS_ONSTACK) != 0;
+    guestContext.uc_sigmask = guest_set(frame.uc_sigmask);
+    const uint32_t previousMask = guestContext.uc_sigmask;
+    guestContext.uc_stack = {frame.uc_stack.ss_sp, frame.uc_stack.ss_size,
+        (guestContext.uc_onstack ? 1 : 0) | (frame.uc_stack.ss_flags & SS_DISABLE ? 4 : 0), 0};
+    guestContext.uc_mcsize = sizeof(machine);
+    guestContext.uc_mcontext = &machine;
+    reinterpret_cast<InfoHandler>(entry)(guest, &signalInfo, &guestContext);
+    std::copy(registers.x.begin(), registers.x.end(), cpu.regs);
+    cpu.regs[29] = registers.fp;
+    cpu.regs[30] = registers.lr;
+    cpu.sp = registers.sp;
+    cpu.pc = registers.pc;
+    constexpr uint64_t flagsMask = 0xf0000000;
+    cpu.pstate = (cpu.pstate & ~flagsMask) | (registers.cpsr & flagsMask);
+    if (fp) {
+        std::memcpy(fp->vregs, machine.ns.v.data(), sizeof(fp->vregs));
+        fp->fpsr = machine.ns.fpsr;
+        fp->fpcr = machine.ns.fpcr;
+    }
+    const uint32_t changed = previousMask ^ guestContext.uc_sigmask;
+    for (int number = 1; number < 32; ++number) {
+        const int signum = native_signal_number(number);
+        const uint32_t bit = 1u << (number - 1);
+        if ((changed & bit) && signum > 0 && signum != SIGTRAP) {
+            if (guestContext.uc_sigmask & bit) sigaddset(&frame.uc_sigmask, signum);
+            else sigdelset(&frame.uc_sigmask, signum);
+        }
+    }
+    errno = saved;
+}
+#endif
 int signal_action_impl(int signal, const GuestSignalAction *action, GuestSignalAction *old,
                        Handler delivery, bool darwin_frames, GuestSignalCapture capture = nullptr) {
     int native = native_signal_number(signal);
+#if defined(__OHOS__)
+    if (native == SIGTRAP) return fail(ENOTSUP);
+#endif
     if (native <= 0)
-        return fail(signal == 7 || signal == 29 ? ENOTSUP : EINVAL);
+        return fail(signal == 7 ? ENOTSUP : EINVAL);
     GuestSignalAction value = action ? *action : GuestSignalAction{};
     if (action) {
         const int accepted = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 |
@@ -402,6 +484,11 @@ int signal_action_impl(int signal, const GuestSignalAction *action, GuestSignalA
         // has. Accepting it is a no-op, not a claim that 32-bit frames exist.
         if ((value.flags & 0x0040) && !darwin_frames && !capture)
             return fail(ENOTSUP);
+        // The Linux carrier terminates by default. The kernel's one-shot
+        // reset would restore that disposition instead of Darwin's ignore.
+        if (signal == darwin_info_signal && (value.flags & 4) &&
+            reinterpret_cast<uintptr_t>(value.handler) > 1)
+            return fail(ENOTSUP);
         if (reinterpret_cast<uintptr_t>(value.handler) > 1 && !darwin_frames && value.flags & 0x0001)
             return fail(ENOTSUP);
     }
@@ -414,6 +501,8 @@ int signal_action_impl(int signal, const GuestSignalAction *action, GuestSignalA
             next.sa_sigaction = darwin_frames ? guest_action : capture;
         else
             next.sa_handler = guest_handler ? delivery : value.handler;
+        if (signal == darwin_info_signal && value.handler == SIG_DFL)
+            next.sa_handler = SIG_IGN;
         next.sa_mask = native_signal_set(value.mask);
         if (guest_handler && (darwin_frames || capture))
             next.sa_flags |= SA_SIGINFO;
@@ -450,6 +539,8 @@ int signal_action_impl(int signal, const GuestSignalAction *action, GuestSignalA
                 old->handler = ours ? handlers[signal].load(std::memory_order_acquire)
                                     : (darwin_frames ? reinterpret_cast<Handler>(previous.sa_sigaction)
                                                      : previous.sa_handler);
+                if (signal == darwin_info_signal && previous.sa_handler == SIG_IGN)
+                    old->handler = handlers[signal].load(std::memory_order_acquire);
                 old->mask = guest_set(previous.sa_mask);
                 old->flags = ours ? registered_flags[signal].load(std::memory_order_relaxed)
                                   : ((previous.sa_flags & SA_RESTART) ? 0x0002 : 0) |
@@ -505,13 +596,21 @@ int host_signal_suspend(const uint32_t *mask) {
 int host_signal_kill(int pid, int signal) {
     int native = pid == ::getpid() ? native_signal_number(signal) : canonical_signal_number(signal);
     if (native < 0)
-        return fail(signal == 7 || signal == 29 ? ENOTSUP : EINVAL);
+        return fail(signal == 7 ? ENOTSUP : EINVAL);
     int result = ::kill(pid, native);
     if (result < 0)
         fail();
     return result;
 }
 } // namespace
+int initialize_guest_signals() {
+    struct sigaction action{};
+    if (::sigaction(darwin_info_carrier, nullptr, &action)) return errno;
+    if (action.sa_handler != SIG_DFL) return 0;
+    sigemptyset(&action.sa_mask);
+    action.sa_handler = SIG_IGN;
+    return ::sigaction(darwin_info_carrier, &action, nullptr) ? errno : 0;
+}
 int canonical_signal_number(int signal) {
     return signal >= 0 && signal < 32 ? signal_map[signal] : -1;
 }
@@ -519,11 +618,15 @@ int native_signal_number(int signal) {
     // Native14/13 expose logical Native31; the arena alone owns carrier16.
     // Inclusive SUD does not rewrite native sigprocmask. Guest signal 12 must
     // block the carrier (SIGSTKFLT) so the dispatch signal (SIGSYS) stays up.
+#if !defined(__OHOS__)
     if(sud_enabled() && signal==12)return sud_inclusive()?SIGSTKFLT:SIGSYS;
+#endif
     return canonical_signal_number(signal);
 }
 int guest_signal_number(int signal) {
+#if !defined(__OHOS__)
     if(sud_enabled() && (signal==SIGSYS || signal==SIGSTKFLT))return 12;
+#endif
     for (int i = 1; i < 32; ++i)
         if (signal_map[i] == signal)
             return i;
@@ -532,9 +635,13 @@ int guest_signal_number(int signal) {
 sigset_t native_signal_set(uint32_t mask) {
     sigset_t result;
     sigemptyset(&result);
-    for (int i = 1; i < 32; ++i)
-        if ((mask & (uint32_t(1) << (i - 1))) && native_signal_number(i) > 0)
-            sigaddset(&result, native_signal_number(i));
+    for (int i = 1; i < 32; ++i) {
+        const int signal = native_signal_number(i);
+#if defined(__OHOS__)
+        if (signal == SIGTRAP) continue;
+#endif
+        if ((mask & (uint32_t(1) << (i - 1))) && signal > 0) sigaddset(&result, signal);
+    }
     return result;
 }
 int guest_signal_mask(int how, const uint32_t *mask, uint32_t *old) {
@@ -544,6 +651,13 @@ int guest_signal_pending(uint32_t *out) { return host_signal_pending(out); }
 int guest_signal_wait(uint32_t mask, int *received, int cancelFd) {
     if (!received) return darwin_errno(EFAULT);
     sigset_t physical = native_signal_set(mask);
+#if defined(__OHOS__)
+    if (cancelFd >= 0) return darwin_errno(ENOTSUP);
+    int native = 0;
+    const int error = sigwait(&physical, &native);
+    if (!error) *received = guest_signal_number(native);
+    return darwin_errno(error);
+#else
     if (sud_enabled() && !sud_inclusive() && sigismember(&physical, SIGSYS)) {
         // signalfd accepts physical signal numbers, unlike SUD's projected
         // rt_sigprocmask. The guest's SIGSYS is carried by SIGSTKFLT.
@@ -582,6 +696,7 @@ int guest_signal_wait(uint32_t mask, int *received, int cancelFd) {
         if (size < 0 && (errno == EAGAIN || errno == EINTR)) continue;
         return darwin_errno(size < 0 ? errno : EIO);
     }
+#endif
 }
 int guest_signal_suspend(const uint32_t *mask) { return host_signal_suspend(mask); }
 int guest_signal_kill(int pid, int signal) { return host_signal_kill(pid, signal); }

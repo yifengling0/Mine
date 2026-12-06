@@ -624,8 +624,16 @@ static void clearArrayStorage(MineArrayStorage *storage) {
 
 // Entries stay in insertion order for enumeration. Hash buckets contain
 // entry indices plus one, with zero denoting an empty probing slot.
+static NSUInteger dictionaryBucket(NSUInteger hash, NSUInteger mask) {
+    // NSNumber and NSDate can carry all their entropy in the upper bits.
+    // Fold those bits into the index before masking to a power of two.
+    uint64_t mixed = hash;
+    mixed = (mixed ^ (mixed >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    mixed = (mixed ^ (mixed >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return (mixed ^ (mixed >> 31)) & mask;
+}
 static NSUInteger dictionarySlot(const MineDictionaryStorage *storage, id key, NSUInteger hash) {
-    NSUInteger mask = storage->bucketCapacity - 1, slot = hash & mask;
+    NSUInteger mask = storage->bucketCapacity - 1, slot = dictionaryBucket(hash, mask);
     while (storage->buckets[slot]) {
         Pair *entry = &storage->entries[storage->buckets[slot] - 1];
         if (entry->hash == hash && (entry->key == key || [entry->key isEqual:key])) break;
@@ -635,7 +643,7 @@ static NSUInteger dictionarySlot(const MineDictionaryStorage *storage, id key, N
 }
 static void indexDictionaryEntry(MineDictionaryStorage *storage, NSUInteger index) {
     NSUInteger mask = storage->bucketCapacity - 1;
-    NSUInteger slot = storage->entries[index].hash & mask;
+    NSUInteger slot = dictionaryBucket(storage->entries[index].hash, mask);
     while (storage->buckets[slot]) slot = (slot + 1) & mask;
     storage->buckets[slot] = index + 1;
 }
@@ -778,6 +786,21 @@ static void clearDictionaryStorage(MineDictionaryStorage *storage) {
     }
     return self;
 }
+- (instancetype)initWithObjects:(NSArray *)objects forKeys:(NSArray *)keys {
+    if ((self = [super init])) {
+        @try {
+            NSUInteger count = objects.count;
+            if (count != keys.count)
+                mineRaise(NSInvalidArgumentException, @"Different numbers of keys and values");
+            for (NSUInteger i = 0; i < count; i++)
+                [self mineStoreValue:objects[i] key:keys[i]];
+        } @catch (id exception) {
+            [self release];
+            @throw;
+        }
+    }
+    return self;
+}
 - (instancetype)initWithDictionary:(NSDictionary *)d {
     if ((self = [super init])) {
         @try {
@@ -813,6 +836,40 @@ static void clearDictionaryStorage(MineDictionaryStorage *storage) {
 }
 - (NSArray *)allValues {
     return [self mineList:NO];
+}
+- (NSArray *)allKeysForObject:(id)anObject {
+    NSMutableArray *keys = [NSMutableArray array];
+    for (id key in self) {
+        if ([[self objectForKey:key] isEqual:anObject]) [keys addObject:key];
+    }
+    return [[keys copy] autorelease];
+}
+- (NSArray *)objectsForKeys:(NSArray *)keys notFoundMarker:(id)marker {
+    expectObject(marker);
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:keys.count];
+    for (id key in keys) {
+        id value = [self objectForKey:key];
+        [result addObject:value ?: marker];
+    }
+    return [[result copy] autorelease];
+}
+- (NSArray *)keysSortedByValueUsingComparator:(NSComparator)cmptr {
+    if (!cmptr) mineRaise(NSInvalidArgumentException, @"Missing comparator");
+    return [[self allKeys] sortedArrayUsingComparator:^NSComparisonResult(id k1, id k2) {
+        return cmptr([self objectForKey:k1], [self objectForKey:k2]);
+    }];
+}
+- (NSArray *)keysSortedByValueWithOptions:(NSSortOptions)opts usingComparator:(NSComparator)cmptr {
+    (void)opts;
+    return [self keysSortedByValueUsingComparator:cmptr];
+}
+- (NSArray *)keysSortedByValueUsingSelector:(SEL)comparator {
+    if (!comparator) mineRaise(NSInvalidArgumentException, @"Missing selector");
+    return [[self allKeys] sortedArrayUsingComparator:^NSComparisonResult(id k1, id k2) {
+        id v1 = [self objectForKey:k1];
+        id v2 = [self objectForKey:k2];
+        return ((NSComparisonResult(*)(id, SEL, id))objc_msgSend)(v1, comparator, v2);
+    }];
 }
 - (void)getObjects:(id[])objects andKeys:(id[])keys count:(NSUInteger)count {
     NSUInteger filled = 0;

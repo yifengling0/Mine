@@ -25,9 +25,11 @@ void *mine_hosting_surface_create(void *, MineHostingCallbacks);
 typedef unsigned long (*MineHostingDropHandler)(void *, unsigned, double, double, void *);
 typedef void *(*MineHostingMenuHandler)(void *, double, double);
 typedef void *(*MineHostingDragHandler)(void *, double, double);
+typedef int (*MineHostingCommandHandler)(void *, const char *, int);
 void mine_hosting_surface_drag_handler(void *, MineHostingDragHandler);
 void mine_hosting_surface_menu_handler(void *, MineHostingMenuHandler);
 void mine_hosting_surface_drop_handler(void *, MineHostingDropHandler);
+void mine_hosting_surface_command_handler(void *, MineHostingCommandHandler);
 void mine_hosting_surface_release(void *);
 void mine_hosting_surface_invalidate(void *);
 void mine_hosting_surface_snapshot(void *, uint32_t *, unsigned, unsigned);
@@ -44,8 +46,17 @@ typedef struct {
     double spacing;
     int truncation, alignment;
 } MineHostingTextLayout;
-void *mine_hosting_font(const char *, double, double, int, int);
-void mine_hosting_append_text(void *, const char *, size_t, void *, double, double, double, double);
+void *mine_hosting_font(const char *, double, double, int, int, int);
+typedef struct {
+    double red, green, blue, alpha;
+    int isSet;
+} MineHostingTextColor;
+typedef struct {
+    MineHostingTextColor foreground, background, underlineColor, strikethroughColor;
+    uint32_t underline, strikethrough;
+    double spacing, baselineOffset;
+} MineHostingTextRunStyle;
+void mine_hosting_append_text(void *, const char *, size_t, void *, const MineHostingTextRunStyle *);
 void *mine_hosting_text_layout(void *, void *, double, MineHostingTextLayout);
 void mine_hosting_text_layout_size(void *, double *, double *);
 void mine_hosting_text_layout_baselines(void *, double *, double *);
@@ -55,7 +66,7 @@ void mine_hosting_measure_text(const char *, size_t, double, double, double *, d
 void mine_hosting_draw_text(const char *, size_t, double, double, double, double, double);
 void mine_hosting_draw_text_rgba(const char *, size_t, double, double, double, double, double, double, double, double, double);
 void mine_hosting_draw_button(double, double, double, double, int, double, double, double, double, double);
-void mine_hosting_draw_switch(double, double, int, double, double, double, double);
+void mine_hosting_draw_switch(double, double, double, int, double, double, double, double);
 void mine_hosting_draw_focus(double, double, double, double);
 void mine_hosting_request_focus(void *, int);
 void mine_hosting_fill_rect(double, double, double, double, double, double, double, double);

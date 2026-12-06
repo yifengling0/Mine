@@ -2,9 +2,14 @@
 #pragma once
 #import <AppKit/NSEvent.h>
 #import <AppKit/NSWindow.h>
-@class NSApplication, NSMenu, NSImage;
+@class NSApplication, NSMenu, NSMenuItem, NSImage, NSDockTile, NSPasteboard;
+@protocol NSUserInterfaceItemSearching;
 typedef NS_ENUM(NSUInteger,NSApplicationTerminateReply) {
     NSTerminateCancel=0, NSTerminateNow=1, NSTerminateLater=2
+};
+typedef NS_ENUM(NSUInteger, NSRequestUserAttentionType) {
+    NSCriticalRequest = 0,
+    NSInformationalRequest = 10,
 };
 typedef NSUInteger NSApplicationPresentationOptions;
 typedef NS_OPTIONS(NSInteger, NSWindowListOptions) {
@@ -35,6 +40,8 @@ enum {
 #define NSApplicationPresentationOptionsSupported \
     (NSApplicationPresentationFullScreen | NSApplicationPresentationDefault)
 FOUNDATION_EXPORT NSApplication *NSApp;
+typedef NSUInteger NSApplicationOcclusionState;
+enum { NSApplicationOcclusionStateVisible = 1UL << 1 };
 FOUNDATION_EXPORT NSRunLoopMode const NSEventTrackingRunLoopMode;
 FOUNDATION_EXPORT NSRunLoopMode const NSModalPanelRunLoopMode;
 FOUNDATION_EXPORT NSNotificationName const NSApplicationWillFinishLaunchingNotification;
@@ -49,8 +56,14 @@ FOUNDATION_EXPORT NSNotificationName const NSApplicationWillHideNotification;
 FOUNDATION_EXPORT NSNotificationName const NSApplicationDidHideNotification;
 FOUNDATION_EXPORT NSNotificationName const NSApplicationWillUnhideNotification;
 FOUNDATION_EXPORT NSNotificationName const NSApplicationDidUnhideNotification;
-FOUNDATION_EXPORT int NSApplicationMain(int argc, const char *argv[]);
+FOUNDATION_EXPORT NSNotificationName const NSApplicationDidChangeOcclusionStateNotification;
+FOUNDATION_EXPORT int NSApplicationMain(int argc, const char *argv[])
+    __attribute__((swift_name("mineApplicationMain(_:_:)")));
 FOUNDATION_EXPORT BOOL NSApplicationLoad(void);
+typedef NSString *NSServiceProviderName;
+FOUNDATION_EXPORT void NSRegisterServicesProvider(id _Nullable provider, NSServiceProviderName name);
+FOUNDATION_EXPORT void NSUnregisterServicesProvider(NSServiceProviderName name);
+FOUNDATION_EXPORT BOOL NSPerformService(NSString *itemName, NSPasteboard * _Nullable pasteboard);
 @protocol NSApplicationDelegate <NSObject>
 @optional
 - (void)applicationWillFinishLaunching:(NSNotification *)note;
@@ -60,6 +73,9 @@ FOUNDATION_EXPORT BOOL NSApplicationLoad(void);
 - (void)applicationWillResignActive:(NSNotification *)note;
 - (void)applicationDidResignActive:(NSNotification *)note;
 - (void)applicationWillTerminate:(NSNotification *)note;
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls;
+- (void)application:(NSApplication *)application openFiles:(NSArray<NSString *> *)filenames;
+- (BOOL)application:(NSApplication *)application openFile:(NSString *)filename;
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender;
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender;
 @end
@@ -71,14 +87,19 @@ FOUNDATION_EXPORT BOOL NSApplicationLoad(void);
 @property(retain) NSMenu *mainMenu;
 @property(nonatomic, retain) NSMenu *windowsMenu;
 @property(nonatomic, retain) NSMenu *servicesMenu;
+@property(retain, nullable) id servicesProvider;
 @property(retain, nullable) NSMenu *helpMenu;
 @property(retain, null_resettable) NSImage *applicationIconImage;
+@property(readonly) NSDockTile *dockTile;
+- (void)registerUserInterfaceItemSearchHandler:(id<NSUserInterfaceItemSearching>)handler;
+- (void)unregisterUserInterfaceItemSearchHandler:(id<NSUserInterfaceItemSearching>)handler;
 - (void)addWindowsItem:(NSWindow *)window title:(NSString *)title filename:(BOOL)filename;
 - (void)changeWindowsItem:(NSWindow *)window title:(NSString *)title filename:(BOOL)filename;
 - (void)removeWindowsItem:(NSWindow *)window;
 - (void)updateWindowsItem:(NSWindow *)window;
 @property(readonly, getter=isRunning) BOOL running;
 @property(readonly, getter=isActive) BOOL active;
+@property(readonly) NSApplicationOcclusionState occlusionState;
 @property(readonly, getter=isHidden) BOOL hidden;
 - (void)hide:(id)sender;
 - (void)unhide:(id)sender;
@@ -98,6 +119,9 @@ FOUNDATION_EXPORT BOOL NSApplicationLoad(void);
 - (NSWindow *)windowWithWindowNumber:(NSInteger)number;
 - (void)finishLaunching;
 - (void)activateIgnoringOtherApps:(BOOL)ignoreOtherApps;
+- (void)deactivate;
+- (NSInteger)requestUserAttention:(NSRequestUserAttentionType)requestType;
+- (void)cancelUserAttentionRequest:(NSInteger)request;
 - (void)run;
 - (void)stop:(id)sender;
 - (void)terminate:(id)sender;
@@ -112,6 +136,7 @@ FOUNDATION_EXPORT BOOL NSApplicationLoad(void);
 - (BOOL)sendAction:(SEL)action to:(id)target from:(id)sender;
 - (id)targetForAction:(SEL)action;
 - (id)targetForAction:(SEL)action to:(id)target from:(id)sender;
+- (BOOL)validateMenuItem:(NSMenuItem *)item;
 - (void)updateWindows;
 @end
 typedef struct _NSModalSession *NSModalSession;

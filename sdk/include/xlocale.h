@@ -10,6 +10,7 @@
 extern "C" {
 #endif
 int ___mb_cur_max_l(locale_t);
+int __maskrune_l(int, unsigned long, locale_t);
 #define MB_CUR_MAX_L(locale) ___mb_cur_max_l(locale)
 #define MINE_CTYPE_LOCALE(name) int name##_l(int, locale_t);
 MINE_CTYPE_LOCALE(isalnum)

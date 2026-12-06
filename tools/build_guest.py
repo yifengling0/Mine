@@ -21,10 +21,32 @@ from build_frameworks import build_frameworks
 from build_curl import build_curl
 from build_lcms import build_lcms
 from build_security import verify_security_source
+from build_sysvipc import prepare_sysvipc, SYSVIPC_INSTALL_NAME, SYSVIPC_LINK_OPTIONS
 from guest_versions import SDK_VERSION, X86_DEPLOYMENT_TARGET, with_macos_deployment
 from prepare_vision_detector import recipe_for as vision_recipe_for, stage_detector
 
 ROOT = Path(__file__).resolve().parents[1]
+
+APPLE_READPASSPHRASE = "gen/FreeBSD/readpassphrase.c"
+
+
+def stage_readpassphrase(source, output):
+    text = (source / APPLE_READPASSPHRASE).read_text()
+    private_headers = {"xlocale_private.h", "namespace.h", "un-namespace.h", "libc_private.h",
+                       "paths.h", "pwd.h"}
+    lines = [line for line in text.splitlines()
+             if not (match := re.fullmatch(r'#include [<"]([^>"]+)[>"]', line))
+             or match[1] not in private_headers]
+    replacements = {"_open": "open", "_read": "read", "_write": "write", "_close": "close",
+                    "_sigaction": "sigaction"}
+    text = "\n".join(lines).replace("\tlocale_t loc = __current_locale();\n", "")
+    text = re.sub(r"\b_(?:open|read|write|close|sigaction)\b", lambda match: replacements[match[0]], text)
+    text = re.sub(r"\b(isalpha|tolower|toupper)_l\(ch, loc\)", r"\1((unsigned char)ch)", text)
+    staged = ('#include <stdlib.h>\n#define _PATH_TTY "/dev/tty"\n'
+              '#define _PASSWORD_LEN 128\n#define _POSIX_VDISABLE 255\n' + text + "\n")
+    if not output.is_file() or output.read_text() != staged:
+        output.write_text(staged)
+    return output
 
 def file_digest(path, hashes):
     try:
@@ -170,6 +192,7 @@ def main():
     p.add_argument('--soundanalysis-cxx', default='c++')
     p.add_argument('--soundanalysis-inputs', type=Path)
     p.add_argument('--stage-swift-frameworks', action='store_true')
+    p.add_argument('--swift-network', action='store_true')
     p.add_argument('--stage-swift-coreml', action='store_true')
     args = p.parse_args()
     # Record when this build started. The stamp mtime is set to this instant at
@@ -386,13 +409,21 @@ def main():
         "install-name: '/usr/lib/mine/libHost.dylib'\nexports:\n  - archs: [ x86_64 ]\n    symbols: [ "
         + ', '.join('_' + s for s in login_hosts) + ' ]\n...\n')
     tbd = obj / 'libHost.tbd'
-    tbd.write_text('--- !tapi-tbd-v3\narchs: [ x86_64 ]\nplatform: macosx\n'
-                   "install-name: '/usr/lib/mine/libHost.dylib'\nexports:\n"
-                   '  - archs: [ x86_64 ]\n    symbols: [ dyld_stub_binder, ' + ', '.join('_' + s for s in host_symbols) + ' ]\n...\n')
-    system = runtime / 'libSystem.B.dylib'
+    tbd_text = ('--- !tapi-tbd-v3\narchs: [ x86_64 ]\nplatform: macosx\n'
+                "install-name: '/usr/lib/mine/libHost.dylib'\nexports:\n"
+                '  - archs: [ x86_64 ]\n    symbols: [ dyld_stub_binder, ' + ', '.join('_' + s for s in host_symbols) + ' ]\n...\n')
+    tbd.write_text(tbd_text)
+    mine_runtime_tbd = runtime / 'mine/libHost.tbd'
+    mine_runtime_tbd.parent.mkdir(parents=True, exist_ok=True)
+    mine_runtime_tbd.write_text(tbd_text)
+    system_destination = runtime / 'libSystem.B.dylib'
+    # Several reduced images break the libSystem, dispatch and Objective-C
+    # link cycle. Keep them on the linker's object search path until the
+    # complete umbrella has every re-export.
+    system = obj / system_destination.name
     system_alias = runtime / 'libSystem.dylib'
     if not system_alias.exists() and not system_alias.is_symlink():
-        system_alias.symlink_to(system.name)
+        system_alias.symlink_to(system_destination.name)
     math_flags = list(math_recipe['flags'])
     for directory in math_recipe['include_directories']:
         math_flags += ['-I', str(math_source / directory)]
@@ -402,7 +433,7 @@ def main():
     math_objects = [str(compile_file(math_source / file, 'math-' + file.replace('/', '-'),
                                     math_internal_flags)) for file in math_recipe['sources']]
     darwin_math_flags = [flag for flag in math_flags if flag != '-fvisibility=hidden']
-    for local_math in ('darwin_fenv', 'darwin_exp10', 'darwin_vector'):
+    for local_math in ('darwin_fenv', 'darwin_exp10', 'darwin_vector', 'darwin_long_double'):
         math_objects.append(str(compile_file(ROOT / ('src/runtime/math/' + local_math + '.c'),
                                             'math-' + local_math, darwin_math_flags)))
     math_runtime = build / math_recipe['output']
@@ -415,7 +446,8 @@ def main():
     crash_client = obj / 'libCrashReporterClient.a'
     crash_client.unlink(missing_ok=True)
     run([args.archiver, '--format=darwin', 'rcsD', str(crash_client), str(crash_object)])
-    system_objects = [str(compile_file(source, 'system-' + source.stem))
+    system_objects = [str(compile_file(source, 'system-' + source.stem,
+                                       extra=['-fblocks'] if source.name in ('word_compat.c', 'glob.c') else []))
                       for source in system_sources if source.name != 'backtrace.c']
     for name in ('setjmp-x86_64', 'stack-probe-x86_64'):
         system_objects.append(str(compile_file(ROOT / ('src/system/' + name + '.S'), 'system-' + name)))
@@ -431,11 +463,24 @@ def main():
                     flags += ['-D' + n + '=mine_bsd_' + n for n in
                               ('random', 'srandom', 'srandomdev', 'initstate', 'setstate')]
             system_objects.append(str(compile_file(source/file, component['name'] + '-' + Path(file).name, flags)))
+    compat = ROOT / 'src/runtime/bsd'
+    for file in errors_recipe['network_sources']:
+        flags = ['-I', str(compat), '-I', str(errors_source / 'fbsdcompat'),
+                 '-include', str(compat / 'bsd_compat.h')]
+        system_objects.append(str(compile_file(errors_source / file, 'system-' + Path(file).stem, extra=flags)))
+    system_objects.append(str(compile_file(
+        errors_source / errors_recipe['string_hash_source'], 'system-strhash',
+        extra=[*errors_recipe['string_hash_flags'], '-I', str(errors_source / 'include'),
+               '-include', str(compat / 'bsd_compat.h')])))
+    passphrase = stage_readpassphrase(errors_source, obj / 'apple-readpassphrase.c')
+    system_objects.append(str(compile_file(passphrase, 'apple-readpassphrase')))
     from build_cups import regex_inputs, cups_inputs
     regex_sources, regex_flags = regex_inputs(ROOT, cxx_source.parent)
     system_objects += [str(compile_file(path, 'system-regex-' + path.stem, list(map(str,regex_flags)))) for path in regex_sources]
     system_link = linker + ['-no_fixup_chains', '-dylib', '-install_name', '/usr/lib/libSystem.B.dylib',
                            '-alias', '_getopt', '_getopt$UNIX2003',
+                           *[argument for name in ('open', 'read', 'children', 'set', 'close')
+                             for argument in ('-alias', '_fts_' + name, '_fts_' + name + '$INODE64')],
                            *system_objects, str(crash_client), '-reexport_library', str(tbd),
                            '-reexport_library', str(math_runtime), '-o', str(system)]
     # Bootstrap the API dependency, then build libunwind and the umbrella reexport.
@@ -489,7 +534,9 @@ def main():
     run(linker + ['-no_fixup_chains', '-dylib', '-install_name', cxx_runtime_recipe['install_name'],
                   *cxx_objects, str(crash_client), str(system), '-reexport_library', str(abi),
                   '-o', str(cxx_library)])
-    icu_headers = ['-I', str(icu_source / 'icuSources/common'),
+    icu_headers = ['-iquote', str(icu_source / 'icuSources/common'),
+                   '-iquote', str(icu_source / 'icuSources/i18n'),
+                   '-I', str(icu_source / 'icuSources/common'),
                    '-I', str(icu_source / 'icuSources/i18n')]
     icu_objects = []
     for file in icu_recipe['sources']:
@@ -636,9 +683,18 @@ def main():
     run(linker + ['-no_fixup_chains', '-dylib', '-install_name', '/usr/lib/system/libsystem_trace.dylib',
         str(trace_object), str(asl_object), str(notify_object), str(objc_runtime), str(system),
         str(dispatch_runtime), str(blocks_runtime), str(unwind), '-o', str(trace_runtime)])
+    sysvipc_runtime = runtime / 'libmine_sysvipc.dylib'
+    sysvipc = compile_file(prepare_sysvipc(ROOT, obj), 'mine-hsl-sysvipc')
+    sysvipc_abi = compile_file(ROOT / 'src/runtime/sysvipc/darwin.c', 'mine-sysvipc-darwin')
+    run(linker + ['-syslibroot', str(build / 'runtime'), '-no_fixup_chains', '-no_implicit_dylibs', '-dylib',
+                  '-install_name', SYSVIPC_INSTALL_NAME, *SYSVIPC_LINK_OPTIONS,
+                  str(sysvipc), str(sysvipc_abi), str(system), '-o', str(sysvipc_runtime)])
     run(system_link + [str(backtrace_object), '-reexport_library', str(unwind),
         '-reexport_library', str(blocks_runtime), '-reexport_library', str(dispatch_runtime),
-        '-reexport_library', str(xpc_runtime), '-reexport_library', str(trace_runtime)])
+        '-reexport_library', str(xpc_runtime), '-reexport_library', str(trace_runtime),
+        '-reexport_library', str(sysvipc_runtime)])
+    system.replace(system_destination)
+    system = system_destination
     resolver_runtime = runtime / 'libresolv.9.dylib'
     resolver_object = compile_file(ROOT / 'src/libraries/resolver/resolver.c', 'resolver')
     run(linker + ['-syslibroot', str(build / 'runtime'), '-no_fixup_chains',
@@ -727,14 +783,17 @@ def main():
     library('objc_late_image', guest / 'objc_late_image.c')
     process_fixture = library('process_fixture', guest / 'process_fixture.c')
     diagnostics_fixture = library('diagnostics_fixture', guest / 'diagnostics_fixture.c', [str(crash_client)])
+    run(linker + ['-no_fixup_chains', '-bundle',
+        str(compile_file(guest / 'dyld_modules.c', 'dyld-module-fixture', extra=['-DMINE_MODULE_FIXTURE'])),
+        str(system), '-o', str(libraries / 'module-fixture.bundle')])
     for name in ('hello', 'linked', 'tls', 'callback', 'dynamic', 'dynamic_failure', 'export_prefix', 'weak', 'errors', 'direct', 'unknown_syscall', 'exit', 'images', 'reexport_main', 'synchronization', 'thread_exit',
                  'thread_lifecycle', 'thread_keys', 'main_thread_exit', 'thread_once',
                  'thread_attributes', 'thread_cancel', 'poll_cancel', 'poll_interrupt', 'poll_limit', 'network_interfaces', 'network_ifaddrs', 'network_select', 'network_select_unlimited', 'dns_configuration', 'thread_rwlock', 'condition_notification', 'media_posix', 'varargs',
-                 'dynamic_noload', 'cxx_c_support', 'locale', 'rune_mask', 'playlist_strings', 'osatomic_add', 'nrand48', 'multibyte', 'filesystem', 'directory_rewind',
-                 'streams', 'stdio_lifecycle', 'locale_format', 'stdio_scan', 'stdio_tempnam', 'popen_close', 'system_command', 'runtime_support', 'calendar_timegm', 'socket_error', 'socket_messages', 'catalog', 'unfair_lock', 'allocation',
+                 'dynamic_noload', 'dyld_modules', 'cxx_c_support', 'locale', 'rune_mask', 'playlist_strings', 'osatomic_add', 'nrand48', 'multibyte', 'filesystem', 'directory_rewind',
+                 'streams', 'stdio_lifecycle', 'locale_format', 'stdio_scan', 'stdio_tempnam', 'file_acl', 'popen_close', 'system_command', 'runtime_support', 'calendar_timegm', 'socket_error', 'socket_messages', 'catalog', 'unfair_lock', 'allocation',
                  'mach_threads', 'mach_vm', 'mach_semaphores', 'vm_remap', 'dyld_metadata', 'dyld_visibility',
                  'objc_notifications', 'objc_notify_late', 'blocks', 'block_trampolines',
-                 'process_runtime', 'resource_limits', 'thread_names', 'diagnostics_runtime', 'signals_semaphores',
+                 'process_runtime', 'resource_limits', 'thread_names', 'diagnostics_runtime', 'asl_query', 'signals_semaphores',
                  'objc_blocks_late', 'math_runtime', 'math_finite', 'math_ldexpl', 'math_llround', 'math_exp10', 'setjmp_runtime', 'timezone_runtime',
                  'cf_system_support', 'accounts_runtime', 'process_wait', 'pdf_signals'):
         src = ROOT / 'tests/loader/guest' / (name + '.c')
@@ -750,7 +809,7 @@ def main():
         if name == 'setjmp_runtime':
             imports = [str(compile_file(guest / 'setjmp_registers.S', 'setjmp-registers'))]
         options = ['-undefined', 'dynamic_lookup'] if name == 'weak' else []
-        compile_flags = {'objc_blocks_late': ['-fblocks'], 'dns_configuration': ['-fblocks', '-I', str(dispatch_source)], 'process_wait': ['-fstack-protector-all'], 'math_ldexpl': ['-ffp-model=strict']}
+        compile_flags = {'objc_blocks_late': ['-fblocks'], 'media_posix': ['-fblocks'], 'dns_configuration': ['-fblocks', '-I', str(dispatch_source)], 'process_wait': ['-fstack-protector-all'], 'math_ldexpl': ['-ffp-model=strict']}
         run(linker + ['-no_fixup_chains', '-e', '_main', '-rpath', '@loader_path/libraries',
                       str(compile_file(src, extra=compile_flags.get(name, []))),
                       str(system), *imports, *options, '-o', str(probes / name)])
@@ -876,7 +935,8 @@ def main():
         soundanalysis={'python': args.soundanalysis_python, 'ffmpeg_prefix': args.soundanalysis_ffmpeg_prefix,
                        'cxx': args.soundanalysis_cxx, 'inputs': args.soundanalysis_inputs},
         zlib_source=compression_sources['zlib'][0], lcms=(lcms_include, lcms_archive), libxml2_source=libxml2_source,
-        stage_swift_frameworks=args.stage_swift_frameworks, stage_coreml=args.stage_swift_coreml)
+        stage_swift_frameworks=args.stage_swift_frameworks, stage_coreml=args.stage_swift_coreml,
+        swift_network=args.swift_network)
     vision_recipe = vision_recipe_for(ROOT)
     vision_detector = stage_detector(ROOT, build, build/'runtime/System/Library/Frameworks/Vision.framework/Versions/A',
                                      vision_recipe, ROOT/'.cache/downloads'/vision_recipe['archive'])
@@ -1020,6 +1080,7 @@ def main():
     # build stays newer than it. CMake touches guest.stamp after we return;
     # writing the start time here makes that touch unnecessary and correct.
     stamp = build / 'guest.stamp'
+    stamp.touch()
     os.utime(stamp, ns=(build_started_ns, build_started_ns))
     print(f'Reused {reused_objects} guest objects with unchanged inputs.', flush=True)
 

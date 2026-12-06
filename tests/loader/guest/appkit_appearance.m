@@ -38,6 +38,34 @@ static NSColor *decodedComponents(NSInteger space,NSData *bytes) {
     coder.values=@{@"NSColorSpace":@(space),(space==1 || space==2) ? @"NSRGB" : @"NSWhite":bytes};
     return [[[NSColor alloc] initWithCoder:coder] autorelease];
 }
+static void colorLists(void) {
+    NSColorList *list = [[[NSColorList alloc] initWithName:@"Probe colors"] autorelease];
+    NSColorList *system = [NSColorList colorListNamed:@"System"];
+    CHECK(system && !system.isEditable && [system.allKeys containsObject:@"labelColor"]);
+    CHECK([system colorWithKey:@"labelColor"] == NSColor.labelColor);
+    __block unsigned changes = 0;
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:NSColorListDidChangeNotification
+        object:list queue:nil usingBlock:^(NSNotification *notification) {
+            if (notification.object == list) changes++;
+        }];
+    [list setColor:NSColor.labelColor forKey:@"Label"];
+    [list setColor:[NSColor colorWithSRGBRed:.25 green:.5 blue:.75 alpha:.8] forKey:@"Accent"];
+    [list insertColor:NSColor.labelColor key:@"Label" atIndex:1];
+    [list removeColorWithKey:@"Absent"];
+    CHECK((changes == 3 && [list.allKeys isEqual:@[@"Accent", @"Label"]]));
+    NSError *error = nil;
+    NSData *encoded = [NSKeyedArchiver archivedDataWithRootObject:list requiringSecureCoding:YES error:&error];
+    CHECK(encoded && !error);
+    NSColorList *decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:NSColorList.class fromData:encoded error:&error];
+    CHECK(decoded && !error && [decoded.name isEqual:@"Probe colors"] && [decoded.allKeys isEqual:list.allKeys]);
+    NSColor *accent = [decoded colorWithKey:@"Accent"];
+    CHECK(accent && fabs(accent.redComponent - .25) < 1e-6 && fabs(accent.alphaComponent - .8) < 1e-6);
+    CHECK([[[decoded colorWithKey:@"Label"] colorNameComponent] isEqual:@"labelColor"]);
+    [list removeColorWithKey:@"Label"];
+    CHECK(changes == 4 && ![list colorWithKey:@"Label"]);
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+}
+
 static void archivedComponentColors(void) {
     // Independent archived fields, including all eleven unsupported RGB/gray
     // records observed by static NIBArchive decoding. No NSColor writer is used.
@@ -194,14 +222,38 @@ static void semanticColors(void) {
     uint32_t lightPixel=paintSemantic(source,[NSAppearance appearanceNamed:NSAppearanceNameAqua]);
     CHECK((dark>>24)==255 && (lightPixel>>24)==255 && ((dark>>16)&255)<((lightPixel>>16)&255));
 }
+static void dynamicColors(void) {
+    NSAppearance *light = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    NSAppearance *dark = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    NSColor *color;
+    @autoreleasepool {
+        NSColor *accent = NSColor.redColor;
+        color = [[NSColor colorWithName:@"Accent" dynamicProvider:^NSColor *(NSAppearance *appearance) {
+            return appearance == dark ? NSColor.blueColor : accent;
+        }] retain];
+    }
+    CHECK([color.colorNameComponent isEqual:@"Accent"]);
+    [light performAsCurrentDrawingAppearance:^{ sameComponents(color, NSColor.redColor); }];
+    [dark performAsCurrentDrawingAppearance:^{
+        NSColor *transparent = [color colorWithAlphaComponent:.5];
+        CHECK(transparent.blueComponent == 1 && transparent.alphaComponent == .5);
+        CHECK(CGColorGetComponents(color.CGColor)[2] == 1);
+    }];
+    [color release];
+}
+
 int main(void) {
     @autoreleasepool {
         NSApplication *app=NSApplication.sharedApplication;
         CHECK([app.effectiveAppearance.name isEqual:NSAppearanceNameAqua]);
         semanticColors();
+        dynamicColors();
         archivedComponentColors();
+        colorLists();
         rgbConvenienceColors();
         CHECK(![NSAppearance appearanceNamed:@"unknown"] && ![NSAppearance appearanceNamed:nil]);
+        CHECK([NSAppearance appearanceNamed:NSAppearanceNameAqua]==app.effectiveAppearance);
+        CHECK(![app.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua]]);
         NSAppearance *dark=[NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
         CHECK((dark.allowsVibrancy && [[dark bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua]));
         NSWindow *window=[[[NSWindow alloc] init] autorelease];window.releasedWhenClosed=NO;
@@ -213,6 +265,8 @@ int main(void) {
         child.appearance=nil;CHECK(child.effectiveAppearance==dark);app.appearance=nil;
         NSVisualEffectView *view=[[[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,8,4)] autorelease];
         view.material=NSVisualEffectMaterialDark;view.state=NSVisualEffectStateActive;
+        uint32_t *opaque=paint(view);CHECK((opaque[0]>>24)==255 && opaque[0]==opaque[31]);
+        view.blendingMode=NSVisualEffectBlendingModeWithinWindow;
         uint32_t *pixels=paint(view);CHECK((pixels[0]>>24)==217 && pixels[0]==pixels[31]);
         unsigned darkChannel=(pixels[0]>>16)&255;view.material=NSVisualEffectMaterialLight;pixels=paint(view);
         CHECK(((pixels[0]>>16)&255)>darkChannel && (pixels[0]>>24)==217);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../bridge/ipc.hpp"
+#include "power_adapter.hpp"
 #include "../../sdk/include/mine/power_abi.h"
 #include "../../sdk/include/IOKit/IOReturn.h"
 #include <algorithm>
@@ -441,6 +442,7 @@ uintptr_t power_symbol(const std::string &name) {
     if(name=="_mine_host_power_activity")return reinterpret_cast<uintptr_t>(&activity);
     if(name=="_mine_host_power_time_remaining")return reinterpret_cast<uintptr_t>(&timeRemaining);
     if(name=="_mine_host_power_sources")return reinterpret_cast<uintptr_t>(&sources);
+    if(name=="_mine_host_power_external_adapter")return reinterpret_cast<uintptr_t>(&powerAdapterFromSysfs);
     if(name=="_mine_host_power_watch_open")return reinterpret_cast<uintptr_t>(&watchOpen);
     if(name=="_mine_host_power_watch_drain")return reinterpret_cast<uintptr_t>(&watchDrain);
     if(name=="_mine_host_power_sleep_open")return reinterpret_cast<uintptr_t>(&sleepOpen);

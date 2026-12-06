@@ -70,6 +70,7 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
     CTFontRef _coreTextFont;
     BOOL _ownsFace;
     BOOL _systemFont;
+    NSFontWeight _systemWeight;
     CGFloat _size;
     struct mine_font_info _font;
     BOOL _hasStrikeMetrics;
@@ -79,12 +80,18 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
     // the closest real face.
     NSFontTraitMask _syntheticTraits;
 }
++ (BOOL)supportsSecureCoding { return YES; }
 - (instancetype)initWithCoder:(NSCoder *)coder {
-    NSString *name = [coder decodeObjectForKey:@"NSName"];
+    if (!coder.allowsKeyedCoding) { [self release]; return nil; }
+    NSString *name = [coder decodeObjectOfClass:NSString.class forKey:@"NSName"];
     CGFloat size = [coder decodeDoubleForKey:@"NSSize"];
     NSFont *font = nil;
-    NSFontDescriptor *descriptor = [coder decodeObjectOfClass:NSFontDescriptor.class forKey:@"NSDescriptor"];
-    if (descriptor) font = [NSFont fontWithDescriptor:descriptor size:size];
+    if ([coder containsValueForKey:@"NSSystemFontWeight"])
+        font = [NSFont systemFontOfSize:size weight:[coder decodeDoubleForKey:@"NSSystemFontWeight"]];
+    if (!font) {
+        NSFontDescriptor *descriptor = [coder decodeObjectOfClass:NSFontDescriptor.class forKey:@"NSDescriptor"];
+        if (descriptor) font = [NSFont fontWithDescriptor:descriptor size:size];
+    }
     if (!font && [name isEqual:@".AppleSystemUIFontBold"])
         font = [NSFont boldSystemFontOfSize:size];
     else if (!font && [name isEqual:@".AppleSystemUIFont"])
@@ -95,6 +102,14 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
         font = [NSFont systemFontOfSize:size];
     [self release];
     return [font retain];
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    if (!coder.allowsKeyedCoding)
+        mineRaise(NSInvalidArchiveOperationException, @"Fonts require a keyed coder");
+    [coder encodeObject:self.fontName forKey:@"NSName"];
+    [coder encodeDouble:self.pointSize forKey:@"NSSize"];
+    if (_systemFont) [coder encodeDouble:_systemWeight forKey:@"NSSystemFontWeight"];
+    [coder encodeObject:self.fontDescriptor forKey:@"NSDescriptor"];
 }
 + (NSFont *)mineFont:(NSString *)family
                 size:(CGFloat)points
@@ -216,6 +231,14 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
 + (CGFloat)smallSystemFontSize {
     return 11;
 }
++ (CGFloat)systemFontSizeForControlSize:(NSControlSize)controlSize {
+    switch (controlSize) {
+    case NSControlSizeMini: return 9;
+    case NSControlSizeSmall: return self.smallSystemFontSize;
+    case NSControlSizeLarge: return 15;
+    default: return self.systemFontSize;
+    }
+}
 + (CGFloat)labelFontSize {
     return 10;
 }
@@ -249,6 +272,7 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
         if(!font->_face){[font release];return nil;}
         font->_ownsFace=YES;
         font->_systemFont=YES;
+        font->_systemWeight=weight;
         if(fonts.count>=128)[fonts removeAllObjects];
         fonts[key]=font;return [font autorelease];
     }
@@ -273,6 +297,9 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
 }
 + (NSFont *)titleBarFontOfSize:(CGFloat)n {
     return [self boldSystemFontOfSize:n];
+}
++ (NSFont *)toolTipsFontOfSize:(CGFloat)size {
+    return [self systemFontOfSize:size > 0 ? size : 11.0];
 }
 - (NSFontTraitMask)mineSyntheticTraits { return _syntheticTraits; }
 - (NSString *)fontName {
@@ -315,6 +342,12 @@ NSString *const NSFontAttributeName = @"NSFont", *const NSForegroundColorAttribu
 }
 - (CGFloat)descender {
     return _font.descent;
+}
+- (CGFloat)capHeight {
+    return CTFontGetCapHeight(self.mineCoreTextFont);
+}
+- (CGFloat)xHeight {
+    return CTFontGetXHeight(self.mineCoreTextFont);
 }
 - (CGFloat)leading {
     return _font.leading;
@@ -523,10 +556,41 @@ static NSRect drawingBounds(NSAttributedString *text, NSSize size, NSStringDrawi
     } @finally { free(origins); CFRelease(frame); }
     return result;
 }
+@implementation NSStringDrawingContext {
+    CGFloat _minimumScaleFactor;
+    CGFloat _actualScaleFactor;
+    NSRect _totalBounds;
+}
+@synthesize minimumScaleFactor = _minimumScaleFactor, actualScaleFactor = _actualScaleFactor, totalBounds = _totalBounds;
+- (instancetype)init {
+    if ((self = [super init])) _actualScaleFactor = 1.0;
+    return self;
+}
+- (void)mineSetTotalBounds:(NSRect)bounds { _totalBounds = bounds; _actualScaleFactor = 1.0; }
+- (id)copyWithZone:(NSZone *)zone {
+    NSStringDrawingContext *c = [[[self class] alloc] init];
+    c->_minimumScaleFactor = _minimumScaleFactor;
+    c->_actualScaleFactor = _actualScaleFactor;
+    c->_totalBounds = _totalBounds;
+    return c;
+}
+@end
 @implementation NSString (NSStringDrawing)
 - (NSRect)boundingRectWithSize:(NSSize)size options:(NSStringDrawingOptions)options attributes:(NSDictionary *)attrs {
     NSAttributedString *text=[[[NSAttributedString alloc] initWithString:self attributes:attrs] autorelease];
     return drawingBounds(text,size,options);
+}
+- (NSRect)boundingRectWithSize:(NSSize)size options:(NSStringDrawingOptions)options attributes:(NSDictionary *)attrs context:(NSStringDrawingContext *)context {
+    NSRect r = [self boundingRectWithSize:size options:options attributes:attrs];
+    if ([context isKindOfClass:NSStringDrawingContext.class]) [context mineSetTotalBounds:r];
+    return r;
+}
+- (void)drawWithRect:(NSRect)rect options:(NSStringDrawingOptions)options attributes:(NSDictionary *)attrs {
+    [self drawWithRect:rect options:options attributes:attrs context:nil];
+}
+- (void)drawWithRect:(NSRect)rect options:(NSStringDrawingOptions)options attributes:(NSDictionary *)attrs context:(NSStringDrawingContext *)context {
+    NSAttributedString *text = [[[NSAttributedString alloc] initWithString:self attributes:attrs] autorelease];
+    [text drawWithRect:rect options:options context:context];
 }
 - (NSSize)sizeWithAttributes:(NSDictionary *)attrs {
     NSFont *font = drawingFont(attrs);
@@ -581,6 +645,29 @@ static CGFloat attachmentPadding(NSTextAttachment *attachment) {
     CGFloat padding = attachment.lineLayoutPadding;
     return isfinite(padding) && padding > 0 ? padding : 0;
 }
+
+static void drawTextRule(CGFloat x, CGFloat y, CGFloat width, CGFloat thickness, NSUInteger pattern, NSColor *color) {
+    static const CGFloat lengths[][6] = {
+        {0}, {1, 2}, {4, 2}, {4, 2, 1, 2}, {4, 2, 1, 2, 1, 2}
+    };
+    static const NSInteger counts[] = {0, 2, 2, 4, 6};
+    if (pattern == 0 || pattern >= sizeof(counts)/sizeof(counts[0])) {
+        [color setFill];
+        NSRectFillUsingOperation(NSMakeRect(x,y-thickness/2,width,thickness),NSCompositeSourceOver);
+        return;
+    }
+    CGFloat dash[6];
+    NSInteger count = counts[pattern];
+    for (NSInteger i = 0; i < count; ++i) dash[i] = lengths[pattern][i]*thickness;
+    NSBezierPath *rule = [NSBezierPath bezierPath];
+    rule.lineWidth = thickness;
+    [rule setLineDash:dash count:count phase:0];
+    [rule moveToPoint:NSMakePoint(x,y)];
+    [rule lineToPoint:NSMakePoint(x+width,y)];
+    [color setStroke];
+    [rule stroke];
+}
+
 // Lay out complete lines first so runs of different sizes share one baseline.
 static NSSize attributedText(NSAttributedString *text, NSGraphicsContext *ctx, NSPoint origin,
                              BOOL fromTop, CGFloat available) {
@@ -662,12 +749,22 @@ static NSSize attributedText(NSAttributedString *text, NSGraphicsContext *ctx, N
                 point.y += total.height + ascent - font.ascender - shift;
             else
                 point.y += (fromTop ? -height : 0) - total.height + below + font.descender + shift;
+            NSString *runText = span.length == s.length ? s : [s substringWithRange:span];
+            NSColor *background = a[NSBackgroundColorAttributeName];
+            if (background) {
+                CGFloat width = measure(font,runText,nil,NSZeroPoint,nil,a);
+                CGFloat y = ctx.flipped ? origin.y+total.height : origin.y+(fromTop ? -height : 0)-total.height;
+                [ctx saveGraphicsState];
+                @try {
+                    [background setFill];
+                    NSRectFillUsingOperation(NSMakeRect(point.x,y,width,height),NSCompositeSourceOver);
+                } @finally { [ctx restoreGraphicsState]; }
+            }
             NSShadow *shadow = a[NSShadowAttributeName];
             if (ctx && shadow) [ctx saveGraphicsState];
             @try {
                 if (ctx && shadow) [shadow set];
                 NSColor *ink=a[NSForegroundColorAttributeName] ?: NSColor.blackColor;
-                NSString *runText=span.length==s.length ? s : [s substringWithRange:span];
                 CGFloat runWidth=measure(font,runText,ctx,point,ink,a);
                 if(ctx) {
                     NSUInteger underline=[a[NSUnderlineStyleAttributeName] unsignedIntegerValue];
@@ -682,14 +779,14 @@ static NSSize attributedText(NSAttributedString *text, NSGraphicsContext *ctx, N
                         if(type==2)thickness*=2;
                         if(!(thickness>0))continue;
                         CGFloat y=baseline+(ctx.flipped ? -position : position);
-                        NSColor *color=a[line ? NSStrikethroughColorAttributeName : @"NSUnderlineColor"] ?: ink;
+                        NSColor *color=a[line ? NSStrikethroughColorAttributeName : NSUnderlineColorAttributeName] ?: ink;
+                        NSUInteger pattern = (style >> 8) & 15;
                         [ctx saveGraphicsState];
                         @try {
-                            [color setFill];
                             if(type==9) {
-                                NSRectFill(NSMakeRect(point.x,y-1.5*thickness,runWidth,thickness));
-                                NSRectFill(NSMakeRect(point.x,y+.5*thickness,runWidth,thickness));
-                            } else NSRectFill(NSMakeRect(point.x,y-thickness/2,runWidth,thickness));
+                                drawTextRule(point.x,y-thickness,runWidth,thickness,pattern,color);
+                                drawTextRule(point.x,y+thickness,runWidth,thickness,pattern,color);
+                            } else drawTextRule(point.x,y,runWidth,thickness,pattern,color);
                         } @finally { [ctx restoreGraphicsState]; }
                     }
                 }
@@ -708,6 +805,11 @@ static NSSize attributedText(NSAttributedString *text, NSGraphicsContext *ctx, N
 @implementation NSAttributedString (NSAttributedStringDrawing)
 - (NSRect)boundingRectWithSize:(NSSize)size options:(NSStringDrawingOptions)options {
     return drawingBounds(self,size,options);
+}
+- (NSRect)boundingRectWithSize:(NSSize)size options:(NSStringDrawingOptions)options context:(NSStringDrawingContext *)context {
+    NSRect r = drawingBounds(self, size, options);
+    if ([context isKindOfClass:NSStringDrawingContext.class]) [context mineSetTotalBounds:r];
+    return r;
 }
 - (NSSize)size {
     return attributedText(self, nil, NSZeroPoint, NO, 0);
@@ -728,6 +830,30 @@ static NSSize attributedText(NSAttributedString *text, NSGraphicsContext *ctx, N
     } @finally {
         [c restoreGraphicsState];
     }
+}
+- (void)drawWithRect:(NSRect)rect options:(NSStringDrawingOptions)options {
+    [self drawWithRect:rect options:options context:nil];
+}
+- (void)drawWithRect:(NSRect)rect options:(NSStringDrawingOptions)options context:(NSStringDrawingContext *)context {
+    NSGraphicsContext *c = NSGraphicsContext.currentContext;
+    if (!c) return;
+    NSSize drawn = NSZeroSize;
+    [c saveGraphicsState];
+    @try {
+        if (options & NSStringDrawingUsesLineFragmentOrigin) {
+            if (rect.size.width > 0 && rect.size.height > 0) NSRectClip(rect);
+            CGFloat topY = c.flipped ? rect.origin.y : (rect.size.height > 0 ? NSMaxY(rect) : rect.origin.y);
+            drawn = attributedText(self, c, NSMakePoint(rect.origin.x, topY), YES, rect.size.width);
+        } else {
+            NSFont *font = self.length ? drawingFont([self attributesAtIndex:0 effectiveRange:NULL]) : [NSFont systemFontOfSize:0];
+            CGFloat originY = c.flipped ? (rect.origin.y - font.ascender) : (rect.origin.y - (font.leading - font.descender));
+            drawn = attributedText(self, c, NSMakePoint(rect.origin.x, originY), NO, rect.size.width);
+        }
+    } @finally {
+        [c restoreGraphicsState];
+    }
+    if ([context isKindOfClass:NSStringDrawingContext.class])
+        [context mineSetTotalBounds:NSMakeRect(0, 0, drawn.width, drawn.height)];
 }
 @end
 @implementation NSMutableAttributedString (NSScriptingTextSuite)

@@ -18,6 +18,7 @@ extern CGLError mine_host_cgl_parameter(CGLContextObj,CGLContextParameter,GLint 
 extern CGLError mine_host_cgl_drawable(CGLContextObj,int32_t,int32_t,int);
 extern void mine_host_cgl_use_layer_context(CGLContextObj);
 extern int mine_host_cgl_window(CGLContextObj,int64_t,int32_t,int32_t,int32_t,int32_t,int32_t,int);
+extern CGLError mine_host_cgl_display(CGLContextObj, CGLPixelFormatObj, uint32_t *);
 extern int mine_host_cgl_direct(CGLContextObj);
 extern int mine_host_cgl_present_stats(CGLContextObj,uint64_t *,uint64_t *);
 extern int mine_host_cgl_copy_frame(CGLContextObj,uint32_t *,size_t,int32_t *,int32_t *,uint64_t *);
@@ -44,6 +45,9 @@ CGLError mine_cgl_parameter(CGLContextObj c,CGLContextParameter p,GLint *v,int s
 CGLError mine_cgl_drawable(CGLContextObj c,int32_t w,int32_t h,int a) { return mine_host_cgl_drawable(c,w,h,a); }
 void mine_cgl_use_layer_context(CGLContextObj c) { mine_host_cgl_use_layer_context(c); }
 int mine_cgl_window(CGLContextObj c,int64_t n,int32_t x,int32_t y,int32_t w,int32_t h,int32_t s,int a) { return mine_host_cgl_window(c,n,x,y,w,h,s,a); }
+CGLError mine_cgl_display(CGLContextObj context, CGLPixelFormatObj format, uint32_t *display) {
+    return mine_host_cgl_display(context, format, display);
+}
 int mine_cgl_direct(CGLContextObj c) { return mine_host_cgl_direct(c); }
 int mine_cgl_present_stats(CGLContextObj c,uint64_t *s,uint64_t *r) { return mine_host_cgl_present_stats(c,s,r); }
 int mine_cgl_copy_frame(CGLContextObj c,uint32_t *pixels,size_t capacity,int32_t *w,int32_t *h,uint64_t *serial) { return mine_host_cgl_copy_frame(c,pixels,capacity,w,h,serial); }

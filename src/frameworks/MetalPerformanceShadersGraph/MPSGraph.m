@@ -139,6 +139,63 @@ static BOOL sizes(NSArray *values, NSUInteger count, NSUInteger minimum) {
     [super dealloc];
 }
 @end
+@implementation MPSGraphDepthwiseConvolution2DOpDescriptor
+- (instancetype)init {
+    if ((self=[super init])) _strideInX=_strideInY=_dilationRateInX=_dilationRateInY=_channelMultiplier=1;
+    return self;
+}
++ (instancetype)descriptorWithDataLayout:(MPSGraphTensorNamedDataLayout)dataLayout weightsLayout:(MPSGraphTensorNamedDataLayout)weightsLayout {
+    MPSGraphDepthwiseConvolution2DOpDescriptor *d=[[[self alloc] init] autorelease];
+    d.dataLayout=dataLayout; d.weightsLayout=weightsLayout;
+    return d;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    MPSGraphDepthwiseConvolution2DOpDescriptor *v=[[[self class] allocWithZone:zone] init];
+    v.strideInX=_strideInX; v.strideInY=_strideInY; v.dilationRateInX=_dilationRateInX; v.dilationRateInY=_dilationRateInY;
+    v.paddingLeft=_paddingLeft; v.paddingRight=_paddingRight; v.paddingTop=_paddingTop; v.paddingBottom=_paddingBottom;
+    v.paddingStyle=_paddingStyle; v.dataLayout=_dataLayout; v.weightsLayout=_weightsLayout; v.channelMultiplier=_channelMultiplier;
+    return v;
+}
+@end
+@implementation MPSGraphPooling2DOpDescriptor
+- (instancetype)init {
+    if ((self=[super init])) _kernelWidth=_kernelHeight=_strideInX=_strideInY=_dilationRateInX=_dilationRateInY=1;
+    return self;
+}
++ (instancetype)descriptorWithKernelWidth:(NSUInteger)kw kernelHeight:(NSUInteger)kh
+    strideInX:(NSUInteger)sx strideInY:(NSUInteger)sy
+    dilationRateInX:(NSUInteger)dx dilationRateInY:(NSUInteger)dy
+    paddingLeft:(NSUInteger)pl paddingRight:(NSUInteger)pr
+    paddingTop:(NSUInteger)pt paddingBottom:(NSUInteger)pb
+    paddingStyle:(MPSGraphPaddingStyle)style dataLayout:(MPSGraphTensorNamedDataLayout)layout {
+    MPSGraphPooling2DOpDescriptor *v=[[[self alloc] init] autorelease];
+    v.kernelWidth=kw; v.kernelHeight=kh; v.strideInX=sx; v.strideInY=sy;
+    v.dilationRateInX=dx; v.dilationRateInY=dy;
+    v.paddingLeft=pl; v.paddingRight=pr; v.paddingTop=pt; v.paddingBottom=pb;
+    v.paddingStyle=style; v.dataLayout=layout;
+    return v;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    MPSGraphPooling2DOpDescriptor *v=[[[self class] allocWithZone:zone] init];
+    v.kernelWidth=_kernelWidth; v.kernelHeight=_kernelHeight; v.strideInX=_strideInX; v.strideInY=_strideInY;
+    v.dilationRateInX=_dilationRateInX; v.dilationRateInY=_dilationRateInY;
+    v.paddingLeft=_paddingLeft; v.paddingRight=_paddingRight; v.paddingTop=_paddingTop; v.paddingBottom=_paddingBottom;
+    v.paddingStyle=_paddingStyle; v.dataLayout=_dataLayout; v.ceilMode=_ceilMode; v.includeZeroPadToAverage=_includeZeroPadToAverage;
+    return v;
+}
+@end
+@implementation MPSGraphExecutionDescriptor
+- (id)copyWithZone:(NSZone *)zone {
+    MPSGraphExecutionDescriptor *v=[[[self class] allocWithZone:zone] init];
+    v.scheduledHandler=_scheduledHandler; v.completionHandler=_completionHandler;
+    v.waitUntilCompleted=_waitUntilCompleted; v.compilationDescriptor=_compilationDescriptor;
+    return v;
+}
+- (void)dealloc {
+    [_scheduledHandler release]; [_completionHandler release]; [_compilationDescriptor release];
+    [super dealloc];
+}
+@end
 
 typedef enum { Feed, Constant, ReLU, Sigmoid, MaxPool, Convolution, Cast, Alias, Add, Multiply, Reshape, SwapAxes, MatMul } NodeKind;
 typedef struct {

@@ -32,45 +32,210 @@ public struct ScrollView<Content: View>: PrimitiveView {
 public protocol ListStyle {}
 @frozen public struct PlainListStyle: ListStyle { public init() {} }
 @frozen public struct DefaultListStyle: ListStyle { public init() {} }
+public struct BorderedListStyle: ListStyle {
+    fileprivate let alternates: Bool
+    public init() { self.init(alternatesRowBackgrounds: false) }
+    public init(alternatesRowBackgrounds: Bool) { alternates = alternatesRowBackgrounds }
+}
+public struct SidebarListStyle: ListStyle { public init() {} }
+
+public enum SidebarRowSize: Hashable, Sendable {
+    case small, medium, large
+
+    fileprivate var rowHeight: CGFloat {
+        switch self {
+        case .small: return 23
+        case .medium: return 28
+        case .large: return 34
+        }
+    }
+}
+
+public struct AlternatingRowBackgroundBehavior: Hashable, Sendable {
+    private let setting: Bool?
+    public static let automatic = Self(setting: nil)
+    public static let enabled = Self(setting: true)
+    public static let disabled = Self(setting: false)
+
+    func applies(styleDefault: Bool) -> Bool { setting ?? styleDefault }
+}
 extension ListStyle where Self == PlainListStyle {
     public static var plain: Self { PlainListStyle() }
 }
 extension ListStyle where Self == DefaultListStyle {
     public static var automatic: Self { DefaultListStyle() }
 }
-private enum PlainListKey: EnvironmentKey { static let defaultValue = false }
+extension ListStyle where Self == BorderedListStyle {
+    public static var bordered: Self { .init() }
+    public static func bordered(alternatesRowBackgrounds: Bool) -> Self {
+        .init(alternatesRowBackgrounds: alternatesRowBackgrounds)
+    }
+}
+extension ListStyle where Self == SidebarListStyle {
+    public static var sidebar: Self { .init() }
+}
+
+private enum ListAppearance {
+    case automatic, plain, bordered(alternates: Bool), sidebar
+}
+private enum ListAppearanceKey: EnvironmentKey { static let defaultValue = ListAppearance.automatic }
+private enum SidebarRowSizeKey: EnvironmentKey { static let defaultValue = SidebarRowSize.medium }
+private enum MinimumListRowHeightKey: EnvironmentKey { static let defaultValue: CGFloat = 18 }
+private enum AlternatingRowsKey: EnvironmentKey { static let defaultValue = AlternatingRowBackgroundBehavior.automatic }
+
 extension EnvironmentValues {
-    fileprivate var usesPlainList: Bool {
-        get { self[PlainListKey.self] }
-        set { self[PlainListKey.self] = newValue }
+    fileprivate var listAppearance: ListAppearance {
+        get { self[ListAppearanceKey.self] }
+        set { self[ListAppearanceKey.self] = newValue }
+    }
+    public var sidebarRowSize: SidebarRowSize {
+        get { self[SidebarRowSizeKey.self] }
+        set { self[SidebarRowSizeKey.self] = newValue }
+    }
+    public var defaultMinListRowHeight: CGFloat {
+        get { self[MinimumListRowHeightKey.self] }
+        set { self[MinimumListRowHeightKey.self] = newValue.isFinite ? max(0, newValue) : 18 }
+    }
+    var alternatingRowBackgroundBehavior: AlternatingRowBackgroundBehavior {
+        get { self[AlternatingRowsKey.self] }
+        set { self[AlternatingRowsKey.self] = newValue }
     }
 }
 extension View {
     nonisolated public func listStyle<Style: ListStyle>(_ style: Style) -> some View {
-        environment(\.usesPlainList, style is PlainListStyle)
+        let appearance: ListAppearance
+        switch style {
+        case is PlainListStyle: appearance = .plain
+        case let bordered as BorderedListStyle: appearance = .bordered(alternates: bordered.alternates)
+        case is SidebarListStyle: appearance = .sidebar
+        default: appearance = .automatic
+        }
+        return modifier(_EnvironmentKeyWritingModifier(keyPath: \.listAppearance, value: appearance))
+    }
+
+    nonisolated public func alternatingRowBackgrounds(_ behavior: AlternatingRowBackgroundBehavior = .enabled) -> some View {
+        modifier(_EnvironmentKeyWritingModifier(keyPath: \.alternatingRowBackgroundBehavior, value: behavior))
+    }
+}
+
+struct CollectionSelection<ID: Hashable> {
+    let contains: (ID) -> Bool
+    let select: (ID) -> Void
+    let values: () -> Set<ID>
+
+    init(_ binding: Binding<ID>) {
+        contains = { binding.wrappedValue == $0 }
+        select = { binding.wrappedValue = $0 }
+        values = { [binding.wrappedValue] }
+    }
+
+    init(_ binding: Binding<ID?>) {
+        contains = { binding.wrappedValue == $0 }
+        select = { binding.wrappedValue = $0 }
+        values = { binding.wrappedValue.map { [$0] } ?? [] }
+    }
+
+    init(_ binding: Binding<Set<ID>>) {
+        contains = { binding.wrappedValue.contains($0) }
+        values = { binding.wrappedValue }
+        select = { id in
+            if NSEvent.modifierFlags() & Int(NSEventModifierFlagCommand) == 0 {
+                binding.wrappedValue = [id]
+            } else {
+                var values = binding.wrappedValue
+                if values.remove(id) == nil { values.insert(id) }
+                binding.wrappedValue = values
+            }
+        }
     }
 }
 
 public struct List<SelectionValue: Hashable, Content: View>: PrimitiveView {
     var content: Content
+    private var selection: CollectionSelection<SelectionValue>?
+
+    @_disfavoredOverload nonisolated public init(selection: Binding<SelectionValue>, @ViewBuilder content: () -> Content) {
+        self.content = content()
+        self.selection = CollectionSelection(selection)
+    }
+
+    nonisolated public init(selection: Binding<SelectionValue?>?, @ViewBuilder content: () -> Content) {
+        self.content = content()
+        self.selection = selection.map(CollectionSelection.init)
+    }
+
+    nonisolated public init(selection: Binding<Set<SelectionValue>>?, @ViewBuilder content: () -> Content) {
+        self.content = content()
+        self.selection = selection.map(CollectionSelection.init)
+    }
 
     nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+        let context = inputs.context
+        let environment = context.environment
+        let selection = view.value.value.selection
         let nodes = Content._makeViewList(view: view[\.content], inputs: .init(base:
-            .init(context: inputs.context, path: inputs.path + "/list-rows"))).nodes
-        let horizontalInset: CGFloat = inputs.context.environment.usesPlainList ? 0 : 8
+            .init(context: context, path: inputs.path + "/list-rows"))).nodes
+        let horizontalInset: CGFloat
+        let minimum: CGFloat
+        let bordered: Bool, sidebar: Bool, styleAlternates: Bool
+        switch environment.listAppearance {
+        case .automatic:
+            (horizontalInset, minimum, bordered, sidebar, styleAlternates) =
+                (8, environment.defaultMinListRowHeight, false, false, false)
+        case .plain:
+            (horizontalInset, minimum, bordered, sidebar, styleAlternates) =
+                (0, environment.defaultMinListRowHeight, false, false, false)
+        case .bordered(let alternates):
+            (horizontalInset, minimum, bordered, sidebar, styleAlternates) =
+                (8, environment.defaultMinListRowHeight, true, false, alternates)
+        case .sidebar:
+            (horizontalInset, minimum, bordered, sidebar, styleAlternates) =
+                (12, max(environment.defaultMinListRowHeight, environment.sidebarRowSize.rowHeight), false, true, false)
+        }
+        let alternating = environment.alternatingRowBackgroundBehavior.applies(styleDefault: styleAlternates)
+        let ink = environment.tintColor ?? .accentColor
         let rows = nodes.enumerated().map { index, row in
-            var inset = LayoutNode(.padding(EdgeInsets(top: 5, leading: horizontalInset, bottom: 5, trailing: horizontalInset)), children: [row])
+            let padding = LayoutNode(.padding(EdgeInsets(top: 5, leading: horizontalInset, bottom: 5, trailing: horizontalInset)), children: [row])
+            var inset = LayoutNode(.custom { _, proposal, direction in
+                let size = padding.measure(width: proposal.width, height: nil, direction: direction)
+                let height = max(size.height, minimum)
+                padding.frame.origin = CGPoint(x: 0, y: (height - size.height) / 2)
+                return CGSize(width: max(size.width, proposal.width ?? 0), height: height)
+            }, children: [padding])
             if let background = row.viewTraits[ObjectIdentifier(ListRowBackgroundTraitKey.self)] as? AnyView {
                 let path = inputs.path + "/row-background" + String(index)
-                let decoration = AnyView._makeView(view: inputs.context.source(background, path: path),
-                                                   inputs: .init(context: inputs.context, path: path)).node
+                let decoration = AnyView._makeView(view: context.source(background, path: path),
+                                                   inputs: .init(context: context, path: path)).node
                 inset = LayoutNode(.secondaryLayer(.center, true), children: [decoration, inset])
+            } else if alternating && !index.isMultiple(of: 2) {
+                let stripe = LayoutNode(.color(0.5, 0.5, 0.5, 0.08))
+                inset = LayoutNode(.secondaryLayer(.center, true), children: [stripe, inset])
+            }
+            if let selection, !row.accessibility.added.contains(.isHeader),
+               let id = selectionID(row) {
+                if selection.contains(id) {
+                    let highlight = LayoutNode(.color(ink.red, ink.green, ink.blue, 0.22))
+                    inset = LayoutNode(.secondaryLayer(.center, false), children: [inset, highlight])
+                }
+                let path = inputs.path + "/row-selection/\(index)"
+                let activate = { [weak context] in
+                    selection.select(id)
+                    context?.notify?()
+                }
+                let button = ButtonPresentation(path: path, action: activate, inset: .zero, bezel: false,
+                                                border: .automatic, repeats: false)
+                inset = LayoutNode(.button(button), children: [inset])
+                inset.enabled = row.enabled && environment.isEnabled
+                inset.focusTarget = FocusTarget(path: path, enabled: inset.enabled, activate: activate)
             }
             inset.collectionIdentity = row.collectionIdentity
+            if let id = selectionID(row), !row.accessibility.added.contains(.isHeader) {
+                environment.collectionMenu?.attach(to: inset, id: id, selection: selection, environment: environment)
+            }
             let next = index + 1 < nodes.count ? nodes[index+1].sectionStart : nil
             let top = index == 0 && row.sectionStart == .visible
             let bottom = (row.sectionEnd == .visible || next == .visible) ||
-                (index < nodes.count-1 && row.sectionEnd != .hidden && next != .hidden)
+                (!sidebar && index < nodes.count-1 && row.sectionEnd != .hidden && next != .hidden)
             if top { inset = LayoutNode(.stack(.leading,0),children:[LayoutNode(.divider),inset]) }
             guard bottom else { return inset }
             let divider = LayoutNode(.divider)
@@ -84,8 +249,21 @@ public struct List<SelectionValue: Hashable, Content: View>: PrimitiveView {
                 return CGSize(width: size.width, height: size.height + 1)
             }, children: [inset, divider])
         }
-        return .init(inputs.context.scrollView(path: inputs.path).node(nodes: rows, axes: .vertical,
-            showsIndicators: true, spacing: 0, direction: inputs.context.environment.layoutDirection))
+        let direction = environment.layoutDirection
+        let scroll = context.scrollView(path: inputs.path).node(nodes: rows, axes: .vertical,
+            showsIndicators: true, spacing: 0, direction: direction,
+            contextMenuProvider: environment.collectionMenu.map { menu in { menu.render([], environment) } })
+        guard bordered else { return .init(scroll) }
+        let outline = _StrokedShape(shape: Rectangle().inset(by: 0.5), style: StrokeStyle())
+        let presentation = ShapePresentation(outline, fill: .init(), color: Color.gray.opacity(0.45), direction: direction)
+        return .init(LayoutNode(.secondaryLayer(.center, false), children: [scroll, LayoutNode(.vectorShape(presentation))]))
+    }
+
+    private nonisolated static func selectionID(_ row: LayoutNode) -> SelectionValue? {
+        let tag = row.viewTraits[ObjectIdentifier(TagValueTraitKey<SelectionValue>.self)]
+            as? TagValueTraitKey<SelectionValue>.Value
+        if case .tagged(let value) = tag { return value }
+        return row.collectionIdentity?.base as? SelectionValue
     }
 }
 
@@ -147,10 +325,14 @@ extension Section where Parent == Text, Content: View, Footer == EmptyView {
 private struct ScrollBody: PrimitiveView {
     let nodes: [LayoutNode]
     let spacing: Double
+    var contextMenuProvider: (() -> NSMenu?)? = nil
 
     nonisolated static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
         let value = view.value.value
-        return .init(LayoutNode(.stack(.leading, value.spacing), children: value.nodes))
+        let node = LayoutNode(.stack(.leading, value.spacing), children: value.nodes)
+        node.contextMenuProvider = value.contextMenuProvider
+        node.contextMenuOutsideContent = value.contextMenuProvider
+        return .init(node)
     }
 }
 
@@ -204,13 +386,13 @@ package final class MountedScrollView: MountedRecord {
     }
 
     func node(nodes: [LayoutNode], axes: Axis.Set, showsIndicators: Bool, spacing: Double,
-              direction: LayoutDirection) -> LayoutNode {
+              direction: LayoutDirection, contextMenuProvider: (() -> NSMenu?)? = nil) -> LayoutNode {
         rows = nodes
         let settings = scrollSettings
         if let clip = scroll.contentView as? HostingElasticClip { clip.settings = settings; clip.axes = axes }
         scroll.hasVerticalScroller = _cocoaBool(axes.contains(.vertical) && settings.verticalIndicator.shows(showsIndicators))
         scroll.hasHorizontalScroller = _cocoaBool(axes.contains(.horizontal) && settings.horizontalIndicator.shows(showsIndicators))
-        document.rootView = ScrollBody(nodes: nodes, spacing: spacing)
+        document.rootView = ScrollBody(nodes: nodes, spacing: spacing, contextMenuProvider: contextMenuProvider)
         document.environment.layoutDirection = direction
         let scrollNode = LayoutNode(.platform(scroll, { [weak self, document, scroll] proposal in
             let natural = document.layout(width: axes.contains(.horizontal) ? nil : proposal.width,
@@ -241,11 +423,17 @@ package final class MountedScrollView: MountedRecord {
                     return copy
                 }
             },
-            mouse: { [weak scroll, document] point, phase in
+            mouse: { [weak scroll, document] point, phase, modifiers, clickCount in
                 guard let scroll else { return }
                 let local = CGPoint(x: point.x - scroll.frame.minX + scroll.contentView.bounds.origin.x,
                                     y: point.y - scroll.frame.minY + scroll.contentView.bounds.origin.y)
-                document.sendMouse(x: local.x, y: local.y, phase: phase)
+                document.mouse(x: local.x, y: local.y, phase: phase, modifiers: modifiers, clickCount: clickCount)
+            },
+            menu: { [weak scroll, document] point, rect in
+                guard let clip = scroll?.contentView else { return nil }
+                let local = CGPoint(x: point.x - rect.minX + clip.bounds.minX,
+                                    y: point.y - rect.minY + clip.bounds.minY)
+                return document.contextMenu(at: local)
             })
         return scrollNode
     }

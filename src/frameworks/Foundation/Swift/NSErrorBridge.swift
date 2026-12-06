@@ -40,6 +40,44 @@ internal enum _GenericObjCError : Error {
 // A cached instance of the above in order to save on the conversion to Error.
 private let _nilObjCError: Error = _GenericObjCError.nilError
 
+private final class RecoveryAttempter: NSObject {
+  private let original: any RecoverableError
+
+  init(_ original: any RecoverableError) {
+    self.original = original
+    super.init()
+  }
+
+  @objc(attemptRecoveryFromError:optionIndex:)
+  func attemptRecovery(from error: NSError, optionIndex: Int) -> Bool {
+    original.attemptRecovery(optionIndex: optionIndex)
+  }
+}
+
+public func _getErrorDefaultUserInfo<T: Error>(_ error: T) -> AnyObject? {
+  var values = (error as? CustomNSError)?.errorUserInfo ?? [:]
+  if let localized = error as? LocalizedError {
+    if let description = localized.errorDescription {
+      values[NSLocalizedDescriptionKey as String] = description
+    }
+    if let reason = localized.failureReason {
+      values[NSLocalizedFailureReasonErrorKey as String] = reason
+    }
+    if let suggestion = localized.recoverySuggestion {
+      values[NSLocalizedRecoverySuggestionErrorKey as String] = suggestion
+    }
+    if let anchor = localized.helpAnchor {
+      values[NSHelpAnchorErrorKey as String] = anchor
+    }
+  }
+  if let recoverable = error as? RecoverableError {
+    values[NSLocalizedRecoveryOptionsErrorKey as String] = recoverable.recoveryOptions
+    values[NSRecoveryAttempterErrorKey as String] = RecoveryAttempter(recoverable)
+  }
+  return values.isEmpty ? nil : mineStringDictionary(values)
+}
+
+
 public // COMPILER_INTRINSIC
 func _convertNSErrorToError(_ error: NSError?) -> Error {
   if let error = error {
@@ -58,7 +96,7 @@ func _convertErrorToNSError(_ error: Error) -> NSError {
   }
   if let custom = error as? CustomNSError {
     return NSError(domain: type(of: custom).errorDomain, code: custom.errorCode,
-                   userInfo: mineStringDictionary(custom.errorUserInfo))
+                   userInfo: _getErrorDefaultUserInfo(error) as? NSDictionary)
   }
   return unsafeDowncast(_bridgeErrorToNSError(error), to: NSError.self)
 }

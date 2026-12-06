@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: MIT
-option(MINE_BUILD_SWIFT_CONCURRENCY "Build the locked official Swift concurrency runtime" OFF)
-option(MINE_BUILD_SWIFTUI "Build the bounded source SwiftUI AppKit hosting profile" OFF)
 if(MINE_BUILD_SWIFTUI AND NOT MINE_BUILD_SWIFT_FOUNDATION)
   message(FATAL_ERROR "MINE_BUILD_SWIFTUI requires MINE_BUILD_SWIFT_FOUNDATION=ON")
 endif()
@@ -39,6 +37,9 @@ if(MINE_BUILD_SWIFT_CONCURRENCY OR MINE_BUILD_SWIFTUI)
   endif()
 endif()
 
+# The overlays use the concurrency target above, and hosting consumes the overlays.
+include(cmake/swift_uniformtypeidentifiers.cmake)
+
 if(MINE_BUILD_SWIFTUI)
   set(MINE_COMPUTE_SOURCE_ARCHIVE "${CMAKE_SOURCE_DIR}/.cache/downloads/Compute-ef29bc336a16cee2091eb30b0a3aef606d2163d9.tar.gz"
       CACHE FILEPATH "Offline locked MIT Compute source archive")
@@ -53,6 +54,11 @@ if(MINE_BUILD_SWIFTUI)
     set(SWIFTUI_UTI_ARG --swift-uti)
     set(SWIFTUI_UTI_DEPS "${MINE_SWIFT_UTI_MODULE}" "${MINE_SWIFT_UTI_RUNTIME}")
     set(SWIFTUI_UTI_TARGET mine_swift_uniformtypeidentifiers)
+  endif()
+  if(TARGET mine_swift_coretransferable)
+    set(SWIFTUI_TRANSFER_ARG --swift-transferable)
+    set(SWIFTUI_TRANSFER_DEPS "${transfer_module}" "${transfer_image}")
+    set(SWIFTUI_TRANSFER_TARGET mine_swift_coretransferable)
   endif()
   set(SWIFTUI_SDK "${SWIFTUI_BUILD}/sdk/include/ComputeCxx")
   if(TARGET mine_swift_combine)
@@ -75,20 +81,23 @@ if(MINE_BUILD_SWIFTUI)
   add_custom_command(OUTPUT ${SWIFTUI_OUTPUTS}
     BYPRODUCTS "${SWIFTUI_BUNDLE}/SwiftUI" "${SWIFTUI_BUNDLE}/Versions/Current"
     COMMAND "${Python3_EXECUTABLE}" "${SWIFTUI_BUILDER}" hosting --build "${SWIFTUI_BUILD}"
-      ${SWIFTUI_BUILD_ARGS} ${SWIFTUI_UTI_ARG} --compute-archive "${MINE_COMPUTE_SOURCE_ARCHIVE}"
+      ${SWIFTUI_BUILD_ARGS} ${SWIFTUI_UTI_ARG} ${SWIFTUI_TRANSFER_ARG} --compute-archive "${MINE_COMPUTE_SOURCE_ARCHIVE}"
       --mbedtls-source "${MINE_MBEDTLS_SOURCE}" --zlib-source "${MINE_ZLIB_SOURCE}"
     DEPENDS ${SWIFTUI_BUILD_DEPS} "${SWIFT_CONCURRENCY_RECORD}" "${SWIFT_CONCURRENCY_IMAGE}"
       "${SWIFT_CONCURRENCY_MODULE}" "${MINE_SWIFT_FOUNDATION_BUILD}/final-record.json"
       "${MINE_SWIFT_COREGRAPHICS_MODULE}" "${MINE_SWIFT_OBJECTIVEC_MODULE}"
+      "${SWIFT_APPKIT_IMAGE}" "${SWIFT_APPKIT_MODULE}"
       "${CMAKE_BINARY_DIR}/runtime/System/Library/Frameworks/Combine.framework/Versions/A/Combine"
       "${MINE_SWIFT_BUILD}/resource/macosx/Combine.swiftmodule"
       "${MINE_DTS_IMAGE}" "${MINE_DTS_MODULE}"
-      ${SWIFTUI_SOURCES} ${SWIFTUI_UTI_DEPS} ${SWIFTUI_COREDATA_DEPS} "${MINE_COMPUTE_SOURCE_ARCHIVE}" third_party/patches/swiftui-compute-platform.patch
+      ${SWIFTUI_SOURCES} ${SWIFTUI_UTI_DEPS} ${SWIFTUI_TRANSFER_DEPS} ${SWIFTUI_COREDATA_DEPS}
+      "${MINE_COMPUTE_SOURCE_ARCHIVE}" third_party/patches/swiftui-compute-platform.patch
       "${MINE_MBEDTLS_SOURCE}/library/sha1.c" "${MINE_MBEDTLS_SOURCE}/library/platform_util.c"
       "${MINE_MBEDTLS_SOURCE}/include/mbedtls/sha1.h" "${MINE_ZLIB_SOURCE}/zlib.h"
     VERBATIM)
   add_custom_target(mine_swiftui ALL DEPENDS ${SWIFTUI_OUTPUTS})
-  add_dependencies(mine_swiftui mine_swift_foundation mine_swift_concurrency mine_swift_developer_tools_support ${SWIFTUI_COMBINE_TARGET} ${SWIFTUI_UTI_TARGET})
+  add_dependencies(mine_swiftui mine_swift_foundation mine_swift_concurrency mine_swift_developer_tools_support
+    mine_swift_appkit ${SWIFTUI_COMBINE_TARGET} ${SWIFTUI_UTI_TARGET} ${SWIFTUI_TRANSFER_TARGET})
   install(DIRECTORY "${SWIFTUI_SDK}/" DESTINATION share/mine/sdk/include/ComputeCxx COMPONENT SwiftRuntime)
   install(FILES third_party/swiftui-hosting.lock.json "${SWIFTUI_RECORD}" "${SWIFTUI_BUILD}/commands.json"
       DESTINATION share/mine/upstream/swiftui COMPONENT SwiftRuntime)

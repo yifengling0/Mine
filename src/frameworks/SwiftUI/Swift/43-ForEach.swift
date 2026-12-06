@@ -6,7 +6,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content> {
     public var content: (Data.Element) -> Content
     private var key: KeyPath<Data.Element, ID>
 
-    fileprivate init(_ data: Data, key: KeyPath<Data.Element, ID>, content: @escaping (Data.Element) -> Content) {
+    init(_ data: Data, key: KeyPath<Data.Element, ID>, content: @escaping (Data.Element) -> Content) {
         self.data = data
         self.key = key
         self.content = content
@@ -15,7 +15,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content> {
 
 // Keep a child's path attached to its Hashable identity while the list is mounted.
 // Dictionaries compare actual values, so equal hashes or descriptions never merge rows.
-private final class ListIdentityRecord<ID: Hashable>: MountedRecord {
+final class ListIdentityRecord<ID: Hashable>: MountedRecord {
     struct Occurrence: Hashable {
         let value: ID
         let ordinal: Int

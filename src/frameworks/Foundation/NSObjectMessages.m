@@ -2,12 +2,15 @@
 #import "FoundationPrivate.h"
 #import <Foundation/NSMethodSignature.h>
 #import <Foundation/NSInvocation.h>
+#import <Foundation/NSNumber.h>
 #import <Foundation/NSKeyValueCoding.h>
 #import "MineKeyValue.h"
 #import <Foundation/NSValue.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #import "MineInvocationABI.h"
 
@@ -53,6 +56,46 @@ _Static_assert(offsetof(MineForwardFrame,integerResult)==192,"Forward assembly r
 #else
 typedef struct MineInvocationFrame MineForwardFrame;
 #endif
+
+static BOOL optionalUIMessage(id receiver, Class cls, SEL selector, MineForwardFrame *frame, BOOL stret) {
+    const char *setting = getenv("MINE_OBJC_COMPAT_FALLBACK");
+    if (!selector || stret || !setting || strcmp(setting, "1") || class_isMetaClass(cls)) return NO;
+
+    // Calls reach here without a method signature. Admit only named, reviewed
+    // scalar contracts. Selector spelling alone cannot determine the return ABI.
+    static const char *const selectors[] = {
+        "accessibilityFocusedUIElement", "isAccessibilityRequired", "setAccessibilityRequired:",
+    };
+    const char *name = sel_getName(selector);
+    unsigned entry = 0;
+    while (entry < sizeof(selectors) / sizeof(*selectors) && strcmp(name, selectors[entry])) ++entry;
+    if (entry == sizeof(selectors) / sizeof(*selectors)) return NO;
+    BOOL ui = NO;
+    for (Class base = cls; base; base = class_getSuperclass(base)) {
+        const char *type = class_getName(base);
+        if (!strcmp(type, "NSView") || !strcmp(type, "NSWindow") ||
+            !strcmp(type, "NSCell") || !strcmp(type, "NSAccessibilityElement")) {
+            ui = YES;
+            break;
+        }
+    }
+    if (!ui || method_getImplementation(class_getInstanceMethod(cls, @selector(doesNotRecognizeSelector:))) !=
+               (IMP)rejectMessage) return NO;
+
+    static char requiredKey;
+    if (entry == 2)
+        objc_setAssociatedObject(receiver, &requiredKey, frame->integers[2] & 0xff ? @YES : nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    memset(frame->integerResult, 0, sizeof(frame->integerResult));
+    memset(frame->vectorResult, 0, sizeof(frame->vectorResult));
+    if (entry == 1) frame->integerResult[0] = objc_getAssociatedObject(receiver, &requiredKey) != nil;
+    static unsigned logged;
+    unsigned bit = 1U << entry;
+    if (!(__atomic_fetch_or(&logged, bit, __ATOMIC_RELAXED) & bit))
+        fprintf(stderr, "mine: optional Objective-C message %s on %s\n", name, class_getName(cls));
+    return YES;
+}
+
 __attribute__((visibility("hidden"))) id mineCocoaDispatch(id receiver, SEL selector, MineForwardFrame *frame,
                                                             const void *stack, BOOL stret) {
     Class cls = object_getClass(receiver);
@@ -117,6 +160,7 @@ __attribute__((visibility("hidden"))) id mineCocoaDispatch(id receiver, SEL sele
             return nil;
         }
     }
+    if (!observedKey && optionalUIMessage(receiver, cls, selector, frame, stret)) return nil;
     SEL reject = @selector(doesNotRecognizeSelector:);
     if (selector != reject && class_getInstanceMethod(cls, reject))
         ((void (*)(id, SEL, SEL))objc_msgSend)(receiver, reject, selector);

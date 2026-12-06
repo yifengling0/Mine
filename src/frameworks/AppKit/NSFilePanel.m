@@ -2,6 +2,7 @@
 #import "../Foundation/FoundationPrivate.h"
 #import "AppKitPrivate.h"
 #import <CoreServices/UTType.h>
+#include <Block.h>
 @interface NSSavePanel () <NSTableViewDataSource,NSTextFieldDelegate> {
     NSArray *_selection, *_entries;
     NSTableView *_table;
@@ -11,11 +12,13 @@
     NSArray *_tagNames;
     BOOL _showsTagField;
     NSString *_hiddenSuffix;
-    BOOL _presenting;
+    BOOL _presenting, _modeless;
+    void (^_modelessCompletion)(NSModalResponse);
 }
 - (NSArray *)mineSelection;
 - (void)mineLayoutTagField;
 - (void)mineTagsChanged:(id)sender;
+- (void)mineEndModelessPanel:(NSModalResponse)response;
 @end
 static NSButton *button(NSView *parent, NSString *title, NSRect frame, id target, SEL action) {
     NSButton *b = [NSButton buttonWithTitle:title target:target action:action];
@@ -365,6 +368,35 @@ static NSButton *button(NSView *parent, NSString *title, NSRect frame, id target
         _presenting = NO;
     }
 }
+- (void)beginWithCompletionHandler:(void (^)(NSModalResponse))handler {
+    [self minePrepare];
+    _modeless = YES;
+    _modelessCompletion = Block_copy(handler);
+    [self retain];
+    @try {
+        [self makeKeyAndOrderFront:nil];
+    } @catch (id exception) {
+        [self mineEndModelessPanel:NSModalResponseAbort];
+        @throw;
+    }
+    if (_modeless && !self.visible) [self mineEndModelessPanel:NSModalResponseAbort];
+}
+- (void)mineEndModelessPanel:(NSModalResponse)response {
+    void (^handler)(NSModalResponse) = _modelessCompletion;
+    _modelessCompletion = nil;
+    _modeless = NO;
+    @try {
+        @try {
+            [self orderOut:nil];
+        } @finally {
+            _presenting = NO;
+        }
+        if (handler) handler(response);
+    } @finally {
+        if (handler) Block_release(handler);
+        [self release];
+    }
+}
 - (void)beginSheetModalForWindow:(NSWindow *)parent
                completionHandler:(void (^)(NSModalResponse))handler {
     if (!parent)
@@ -383,12 +415,14 @@ static NSButton *button(NSView *parent, NSString *title, NSRect frame, id target
     }
 }
 - (void)mineFinish:(NSArray *)urls {
-    if (!_presenting)
+    if (!_presenting || (!_modeless && !self.sheetParent && NSApp.modalWindow != self))
         return;
     [_selection release];
     _selection = [urls copy];
     NSModalResponse response = urls ? NSModalResponseOK : NSModalResponseCancel;
-    if (self.sheetParent)
+    if (_modeless)
+        [self mineEndModelessPanel:response];
+    else if (self.sheetParent)
         [self.sheetParent endSheet:self returnCode:response];
     else
         [NSApp stopModalWithCode:response];
@@ -401,6 +435,10 @@ static NSButton *button(NSView *parent, NSString *title, NSRect frame, id target
         [self cancel:sender];
     else
         [super performClose:sender];
+}
+- (void)close {
+    if (_modeless) [self cancel:nil];
+    else [super close];
 }
 - (void)ok:(id)sender {
     if (!_presenting || ![self makeFirstResponder:nil])

@@ -53,6 +53,31 @@ static void unique(NSMutableArray *items, id value) {
 static NSString *tag(NSString *language) {
     return [[language stringByReplacingOccurrencesOfString:@"_" withString:@"-"] lowercaseString];
 }
+
+static NSArray *matchingLocalizations(NSArray *available, NSArray *preferences) {
+    NSMutableArray *matches = [NSMutableArray array];
+    for (NSString *preference in preferences) {
+        NSString *candidate = tag(preference);
+        while (candidate.length) {
+            for (NSString *actual in available)
+                if ([tag(actual) isEqual:candidate])
+                    unique(matches, actual);
+            if (matches.count) return matches;
+            NSRange dash = [candidate rangeOfString:@"-" options:NSBackwardsSearch | NSLiteralSearch];
+            if (dash.location == NSNotFound) {
+                NSString *prefix = [candidate stringByAppendingString:@"-"];
+                for (NSString *actual in available)
+                    if ([tag(actual) hasPrefix:prefix])
+                        unique(matches, actual);
+                break;
+            }
+            candidate = [candidate substringToIndex:dash.location];
+        }
+        if (matches.count) break;
+    }
+    return matches;
+}
+
 @implementation NSBundle {
     NSString *_bundlePath, *_contents, *_resourcePath, *_mainImage;
     NSDictionary *_infoDictionary;
@@ -222,6 +247,18 @@ static NSString *tag(NSString *language) {
         return _mainImage;
     NSString *name = [_infoDictionary objectForKey:@"CFBundleExecutable"]
                          ?: _bundlePath.lastPathComponent.stringByDeletingPathExtension;
+    // A framework image is mapped by dyld. A readable dylib can be loaded
+    // with execute protection even when the file has no execute permission.
+    if ([_bundlePath.pathExtension isEqualToString:@"framework"]) {
+        for (NSString *base in @[append(_bundlePath, @"Versions/Current"), _contents]) {
+            NSString *image = append(base, name);
+            BOOL isDirectory = NO;
+            if ([NSFileManager.defaultManager fileExistsAtPath:image isDirectory:&isDirectory] && !isDirectory)
+                return image;
+        }
+        if ([_bundlePath hasPrefix:@"/System/Library/"])
+            return append(_bundlePath, name);
+    }
     return [self pathForAuxiliaryExecutable:name];
 }
 - (NSURL *)executableURL {
@@ -275,31 +312,9 @@ static NSString *tag(NSString *language) {
                                   forPreferences:[NSLocale preferredLanguages]];
 }
 + (NSArray *)preferredLocalizationsFromArray:(NSArray *)available forPreferences:(NSArray *)prefs {
-    NSMutableArray *out = [NSMutableArray array];
-    for (NSString *pref in prefs) {
-        NSString *candidate = tag(pref);
-        while (candidate.length) {
-            for (NSString *actual in available)
-                if ([tag(actual) isEqual:candidate])
-                    unique(out, actual);
-            if (out.count)
-                return [[out copy] autorelease];
-            NSRange dash = [candidate rangeOfString:@"-"
-                                            options:NSBackwardsSearch | NSLiteralSearch];
-            if (dash.location == NSNotFound) {
-                for (NSString *actual in available)
-                    if ([tag(actual) hasPrefix:[candidate stringByAppendingString:@"-"]])
-                        unique(out, actual);
-                break;
-            }
-            candidate = [candidate substringToIndex:dash.location];
-        }
-        if (out.count)
-            break;
-    }
-    if (!out.count && available.count)
-        [out addObject:available.firstObject];
-    return [[out copy] autorelease];
+    NSArray *matches = matchingLocalizations(available, prefs);
+    if (!matches.count && available.count) return @[available.firstObject];
+    return [[matches copy] autorelease];
 }
 - (NSArray *)preferredLocalizations {
     NSArray *preferences = [NSLocale preferredLanguages];
@@ -399,19 +414,21 @@ static NSString *tag(NSString *language) {
     NSString *p = [self pathForResource:name ofType:ext inDirectory:sub];
     return p ? [NSURL fileURLWithPath:p] : nil;
 }
-- (NSDictionary *)mineTable:(NSString *)name {
-    NSString *p = [self pathForResource:name ofType:@"strings"];
-    if (!p)
+- (NSDictionary *)mineTableAtPath:(NSString *)path {
+    if (!path)
         return nil;
     @synchronized(_strings) {
-        NSDictionary *found = [_strings objectForKey:p];
+        NSDictionary *found = [_strings objectForKey:path];
         if (!found) {
-            found = plistAt(p);
+            found = plistAt(path);
             if (found)
-                [_strings setObject:found forKey:p];
+                [_strings setObject:found forKey:path];
         }
         return found;
     }
+}
+- (NSDictionary *)mineTable:(NSString *)name {
+    return [self mineTableAtPath:[self pathForResource:name ofType:@"strings"]];
 }
 - (NSDictionary *)localizedInfoDictionary {
     return [self mineTable:@"InfoPlist"];
@@ -423,6 +440,28 @@ static NSString *tag(NSString *language) {
                               value:(NSString *)value
                               table:(NSString *)table {
     return [self mineLocalizedStringForKey:key value:value table:table];
+}
+- (NSString *)localizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table
+                      localizations:(NSArray<NSString *> *)localizations {
+    if (!key) return value ?: @"";
+    NSString *name = table.length ? table : @"Localizable";
+    if (localizations.count) {
+        NSArray *available = self.localizations;
+        NSString *language = [matchingLocalizations(available, localizations) firstObject];
+        if (!language.length) language = self.developmentLocalization;
+        if (!language.length && [available containsObject:@"Base"]) language = @"Base";
+        if (language.length) {
+            NSString *rules = [self pathForResource:name ofType:@"stringsdict" inDirectory:nil forLocalization:language];
+            NSString *strings = [self pathForResource:name ofType:@"strings" inDirectory:nil forLocalization:language];
+            NSString *localized = [self mineLocalizedStringForKey:key rulesPath:rules stringsPath:strings];
+            if (localized) return localized;
+        }
+    }
+    NSString *base = append(_resourcePath, name);
+    NSString *localized = [self mineLocalizedStringForKey:key
+        rulesPath:[base stringByAppendingPathExtension:@"stringsdict"]
+        stringsPath:[base stringByAppendingPathExtension:@"strings"]];
+    return localized ?: (value.length ? value : key);
 }
 - (BOOL)isLoaded {
     if (self == [NSBundle mainBundle])

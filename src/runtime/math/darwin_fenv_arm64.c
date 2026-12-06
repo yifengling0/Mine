@@ -5,6 +5,10 @@
 const fenv_t _FE_DFL_ENV = {0, 0};
 const fenv_t _FE_DFL_DISABLE_DENORMS_ENV = {0, __fpcr_flush_to_zero};
 
+int __fpclassifyf(float value) { return fpclassify(value); }
+int __isfinited(double value) { return isfinite(value); }
+int ilogbf(float value) { return ilogb(value); }
+
 static inline uint64_t readStatus(void) {
     uint64_t value;
     __asm__ volatile("mrs %0, fpsr" : "=r"(value));
@@ -71,5 +75,6 @@ double sqrt(double value) {
     return value;
 }
 long double ldexpl(long double value, int power) { return scalbnl(value, power); }
+int __fpclassifyd(double value) { return fpclassify(value); }
 struct __double2 __sincos_stret(double angle) { return (struct __double2){sin(angle), cos(angle)}; }
 struct __float2 __sincosf_stret(float angle) { return (struct __float2){sinf(angle), cosf(angle)}; }

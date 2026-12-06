@@ -37,6 +37,7 @@ struct WaylandGLWindow {
 };
 void wayland_note_application_launch();
 void wayland_close_window(int64_t);
+uint32_t wayland_window_output(int64_t);
 wl_display *wayland_display_for_adapter();
 wl_display *wayland_gl_display();
 void wayland_request_presentation(wl_surface *, int64_t window, const char *route);

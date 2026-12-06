@@ -19,6 +19,7 @@ CFAbsoluteTime CFAbsoluteTimeGetCurrent(void);
 CFDateRef CFDateCreate(CFAllocatorRef allocator,CFAbsoluteTime at);
 CFAbsoluteTime CFDateGetAbsoluteTime(CFDateRef date);
 CFTimeInterval CFDateGetTimeIntervalSinceDate(CFDateRef date, CFDateRef earlier);
+CFTimeInterval CFTimeZoneGetSecondsFromGMT(CFTimeZoneRef, CFAbsoluteTime);
 CFGregorianUnits CFAbsoluteTimeGetDifferenceAsGregorianUnits(CFAbsoluteTime,CFAbsoluteTime,CFTimeZoneRef,CFOptionFlags);
 #ifdef __cplusplus
 }

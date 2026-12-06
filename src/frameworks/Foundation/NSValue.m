@@ -374,6 +374,7 @@ const char *NSGetSizeAndAlignment(const char *type, NSUInteger *size, NSUInteger
 TYPED_VALUE(valueWithPoint, pointValue, NSPoint)
 TYPED_VALUE(valueWithSize, sizeValue, NSSize)
 TYPED_VALUE(valueWithRect, rectValue, NSRect)
+TYPED_VALUE(valueWithEdgeInsets, edgeInsetsValue, NSEdgeInsets)
 TYPED_VALUE(valueWithRange, rangeValue, NSRange)
 TYPED_VALUE(valueWithNonretainedObject, nonretainedObjectValue, id)
 + (NSValue *)valueWithPointer:(const void *)p {

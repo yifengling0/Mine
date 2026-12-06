@@ -10,6 +10,8 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <pwd.h>
+#include <unistd.h>
 static _Thread_local int storeError;
 static BOOL systemAllocator(CFAllocatorRef a) {
     return !a || a==kCFAllocatorDefault || a==kCFAllocatorSystemDefault || a==CFAllocatorGetDefault();
@@ -57,6 +59,26 @@ CFDictionaryRef SCDynamicStoreCopyProxies(SCDynamicStoreRef session) {
     }
     CFDictionaryRef values=CFNetworkCopySystemProxySettings();
     storeError=values?kSCStatusOK:kSCStatusFailed;return values;
+}
+
+CFStringRef SCDynamicStoreCopyConsoleUser(SCDynamicStoreRef session, uid_t *uid, gid_t *gid) {
+    if (session && ![(id)session isKindOfClass:MineSCDynamicStore.class]) {
+        storeError = kSCStatusInvalidArgument;
+        return NULL;
+    }
+    // Each Mine desktop belongs to the runtime's local account.
+    struct passwd *account = getpwuid(getuid());
+    if (!account) {
+        storeError = kSCStatusNoKey;
+        return NULL;
+    }
+    CFStringRef name = CFStringCreateWithCString(NULL, account->pw_name, kCFStringEncodingUTF8);
+    storeError = name ? kSCStatusOK : kSCStatusFailed;
+    if (name) {
+        if (uid) *uid = account->pw_uid;
+        if (gid) *gid = account->pw_gid;
+    }
+    return name;
 }
 SCDynamicStoreRef SCDynamicStoreCreate(CFAllocatorRef allocator,CFStringRef name,
                                        SCDynamicStoreCallBack callback,SCDynamicStoreContext *context) {
@@ -303,5 +325,25 @@ CFTypeRef SCDynamicStoreCopyValue(SCDynamicStoreRef session,CFStringRef key) {
             values[@"Router"]=[NSString stringWithUTF8String:text];
         }
         storeError=kSCStatusOK;return (CFTypeRef)[values copy];
+    }
+}
+CFArrayRef SCDynamicStoreCopyKeyList(SCDynamicStoreRef session, CFStringRef pattern) {
+    if ((session && ![(id)session isKindOfClass:MineSCDynamicStore.class]) || ![(id)pattern isKindOfClass:NSString.class]) {
+        storeError = kSCStatusInvalidArgument;
+        return NULL;
+    }
+    @autoreleasepool {
+        NSMutableArray *keys = [NSMutableArray array];
+        NSDictionary *all = interfaceSnapshot();
+        NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:(NSString *)pattern options:0 error:nil];
+        NSArray *candidates = @[@"State:/Network/Global/IPv4", @"State:/Network/Global/DNS", @"State:/Network/Global/Proxies"];
+        NSMutableSet *pool = [NSMutableSet setWithArray:candidates];
+        if (all) [pool addObjectsFromArray:[all allKeys]];
+        for (NSString *k in pool) {
+            if (!regex || [regex firstMatchInString:k options:0 range:NSMakeRange(0, k.length)])
+                [keys addObject:k];
+        }
+        storeError = kSCStatusOK;
+        return (CFArrayRef)[keys copy];
     }
 }

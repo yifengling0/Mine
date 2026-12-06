@@ -88,6 +88,7 @@ GtkWidget *mine_web_window(gboolean *accelerated) {
 }
 void mine_web_configure(WebKitSettings *settings,uint32_t options,gboolean accelerated) {
     webkit_settings_set_enable_javascript(settings,!(options & MINE_WEB_DISABLE_JAVASCRIPT));
+    webkit_settings_set_enable_fullscreen(settings, !(options & MINE_WEB_DISABLE_FULLSCREEN));
     webkit_settings_set_auto_load_images(settings,!(options & MINE_WEB_DISABLE_IMAGES));
     webkit_settings_set_javascript_can_open_windows_automatically(settings,!(options & MINE_WEB_DISABLE_SCRIPT_WINDOWS));
     webkit_settings_set_hardware_acceleration_policy(settings, accelerated ?

@@ -84,6 +84,12 @@ vImage_Error vImageConvert_Planar16FtoPlanarF(const vImage_Buffer *,const vImage
 vImage_Error vImageConvert_PlanarFtoPlanar16F(const vImage_Buffer *,const vImage_Buffer *,vImage_Flags);
 vImage_Error vImageConvert_ChunkyToPlanar8(const void *[],const vImage_Buffer *[],unsigned,size_t,
                                           vImagePixelCount,vImagePixelCount,size_t,vImage_Flags);
+vImage_Error vImageConvert_PlanarToChunky8(const vImage_Buffer *[],void *[],unsigned,size_t,
+                                          vImagePixelCount,vImagePixelCount,size_t,vImage_Flags);
+vImage_Error vImageConvert_ChunkyToPlanarF(const void *[],const vImage_Buffer *[],unsigned,size_t,
+                                          vImagePixelCount,vImagePixelCount,size_t,vImage_Flags);
+vImage_Error vImageConvert_PlanarToChunkyF(const vImage_Buffer *[],void *[],unsigned,size_t,
+                                          vImagePixelCount,vImagePixelCount,size_t,vImage_Flags);
 vImage_Error vImageConvolve_Planar8(const vImage_Buffer *,const vImage_Buffer *,void *,vImagePixelCount,
                                   vImagePixelCount,const int16_t *,uint32_t,uint32_t,int32_t,Pixel_8,vImage_Flags);
 vImage_Error vImageBoxConvolve_Planar8(const vImage_Buffer *,const vImage_Buffer *,void *,vImagePixelCount,

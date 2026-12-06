@@ -14,6 +14,11 @@ static NSArray *documentTypeDeclarations(void) {
 }
 @implementation NSDocumentController {
     NSMutableArray<NSDocument *> *_documents;
+    NSTimeInterval _autosavingDelay;
+}
+- (NSError *)willPresentError:(NSError *)error { return error; }
+- (BOOL)presentError:(NSError *)error {
+    return [NSApplication.sharedApplication presentError:[self willPresentError:error]];
 }
 - (instancetype)init {
     if ((self = [super init])) {
@@ -188,6 +193,101 @@ static NSArray *documentTypeDeclarations(void) {
     }
     return document;
 }
+- (void)openDocumentWithContentsOfURL:(NSURL *)url
+                              display:(BOOL)display
+                    completionHandler:(void (^)(NSDocument *, BOOL, NSError *))completionHandler {
+    NSDocument *existing=[self documentForURL:url];
+    if(existing) {
+        if(display)[existing showWindows];
+        if(completionHandler)completionHandler(existing,YES,nil);
+        return;
+    }
+    NSError *error=nil;
+    NSString *type=[self typeForContentsOfURL:url error:&error];
+    NSDocument *document=type ? [self makeDocumentWithContentsOfURL:url ofType:type error:&error] : nil;
+    if(document) {
+        [self addDocument:document];
+        @try {
+            if(display) {
+                [document makeWindowControllers];
+                [document showWindows];
+            }
+        } @catch(id exception) {
+            [self removeDocument:document];
+            @throw;
+        }
+        [self noteNewRecentDocumentURL:url];
+    }
+    if(completionHandler)completionHandler(document,NO,error);
+}
+- (void)reopenDocumentForURL:(NSURL *)url
+           withContentsOfURL:(NSURL *)contentsURL
+                     display:(BOOL)display
+           completionHandler:(void (^)(NSDocument *, BOOL, NSError *))completionHandler {
+    NSDocument *existing=[self documentForURL:url];
+    if(existing) {
+        if(display)[existing showWindows];
+        if(completionHandler)completionHandler(existing,YES,nil);
+        return;
+    }
+    NSError *error=nil;
+    NSString *type=[self typeForContentsOfURL:contentsURL error:&error];
+    NSDocument *document=type ? [self makeDocumentForURL:url withContentsOfURL:contentsURL ofType:type error:&error] : nil;
+    if(document) {
+        [self addDocument:document];
+        @try {
+            if(display) {
+                [document makeWindowControllers];
+                [document showWindows];
+            }
+        } @catch(id exception) {
+            [self removeDocument:document];
+            @throw;
+        }
+    }
+    if(completionHandler)completionHandler(document,NO,error);
+}
+- (NSDocument *)makeUntitledDocumentOfType:(NSString *)type error:(NSError **)error {
+    if(error)*error=nil;
+    Class documentClass=[self documentClassForType:type];
+    if(!documentClass) {
+        if(error)*error=unsupportedDocumentOperation(256,nil,@"The application has no document class for this type.");
+        return nil;
+    }
+    return [[[documentClass alloc] initWithType:type error:error] autorelease];
+}
+- (NSDocument *)openUntitledDocumentAndDisplay:(BOOL)display error:(NSError **)error {
+    if(error)*error=nil;
+    NSString *type=self.defaultType;
+    NSDocument *document=type ? [self makeUntitledDocumentOfType:type error:error] : nil;
+    if(!document)return nil;
+    [self addDocument:document];
+    @try {
+        if(display) {
+            [document makeWindowControllers];
+            [document showWindows];
+        }
+    } @catch(id exception) {
+        [self removeDocument:document];
+        @throw;
+    }
+    return document;
+}
+- (void)newDocument:(id)sender { (void)sender; [self openUntitledDocumentAndDisplay:YES error:NULL]; }
+- (NSTimeInterval)autosavingDelay { return _autosavingDelay; }
+- (void)setAutosavingDelay:(NSTimeInterval)delay { _autosavingDelay=delay; }
+- (NSArray<NSString *> *)documentClassNames {
+    NSMutableArray *names=[NSMutableArray array];
+    for(NSDictionary *entry in documentTypeDeclarations()) {
+        if(![entry isKindOfClass:NSDictionary.class])continue;
+        NSString *cls=entry[@"NSDocumentClass"];
+        if([cls isKindOfClass:NSString.class] && cls.length && ![names containsObject:cls])
+            [names addObject:cls];
+    }
+    return [[names copy] autorelease];
+}
+- (NSString *)displayNameForType:(NSString *)typeName { return typeName; }
+- (NSString *)currentDirectory { return NSFileManager.defaultManager.currentDirectoryPath; }
 - (BOOL)reopenDocumentForURL:(NSURL *)url withContentsOfURL:(NSURL *)contentsURL error:(NSError **)error {
     if (error) *error=nil;
     NSDocument *document=[self documentForURL:url];
@@ -262,6 +362,7 @@ static NSError *unsupportedDocumentOperation(NSInteger code,NSURL *url,NSString 
 
 @implementation NSDocument {
     NSMutableArray<NSWindowController *> *_controllers;
+    NSPrintInfo *_printInfo;
     NSString *_displayName;
     NSInteger _changes;
     BOOL _hasUndoManager;
@@ -305,6 +406,12 @@ static NSError *unsupportedDocumentOperation(NSInteger code,NSURL *url,NSString 
     for (NSWindowController *controller in self.windowControllers) [controller synchronizeWindowTitleWithDocumentName];
 }
 - (NSString *)displayName { return _displayName ?: _fileURL.lastPathComponent ?: @"Untitled"; }
+- (NSPrintInfo *)printInfo { return _printInfo ?: NSPrintInfo.sharedPrintInfo; }
+- (void)setPrintInfo:(NSPrintInfo *)info {
+    NSPrintInfo *copy = [info copy];
+    [_printInfo release];
+    _printInfo = copy;
+}
 - (void)setDisplayName:(NSString *)name {
     NSString *copy=[name copy];[_displayName release];_displayName=copy;
     for (NSWindowController *controller in self.windowControllers) [controller synchronizeWindowTitleWithDocumentName];
@@ -473,6 +580,7 @@ static NSError *unsupportedDocumentOperation(NSInteger code,NSURL *url,NSString 
 - (void)dealloc {
     for (NSWindowController *controller in _controllers) if (controller.document==self) controller.document=nil;
     [_controllers release];[_fileURL release];[_fileType release];[_displayName release];[_undoManager release];
+    [_printInfo release];
     [_fileModificationDate release];[_autosavedContentsFileURL release];
     [super dealloc];
 }

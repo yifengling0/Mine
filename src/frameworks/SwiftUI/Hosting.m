@@ -7,6 +7,8 @@
 #import "../AppKit/MineCanvas.h"
 #import "../AppKit/MineTextLineBreaks.h"
 #include <math.h>
+#include <objc/runtime.h>
+#include <string.h>
 @interface NSObject (MineHostingShader)
 - (const struct mine_color_program *)mineColorProgram;
 @end
@@ -30,6 +32,7 @@ static NSHashTable *liveHostingViews;
     MineHostingDropHandler _dropHandler;
     MineHostingMenuHandler _menuHandler;
     MineHostingDragHandler _dragHandler;
+    MineHostingCommandHandler _commandHandler;
     NSPoint _dragStart;
     NSUInteger _dragGeneration;
     BOOL _mouseHeld,_dragAttempted;
@@ -56,6 +59,23 @@ static NSHashTable *liveHostingViews;
     if (_callbacks.focus) _callbacks.focus(_context,0);
     return YES;
 }
+- (BOOL)mineHasCommand:(SEL)selector execute:(BOOL)execute {
+    return _commandHandler && selector && _commandHandler(_context, sel_getName(selector), execute);
+}
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self mineHasCommand:selector execute:NO];
+}
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
+    NSMethodSignature *signature = [super methodSignatureForSelector:selector];
+    if (signature || ![self mineHasCommand:selector execute:NO]) return signature;
+    const char *name = sel_getName(selector);
+    return [NSMethodSignature signatureWithObjCTypes:strchr(name, ':') ? "v@:@" : "v@:"];
+}
+- (void)forwardInvocation:(NSInvocation *)invocation {
+    if (![self mineHasCommand:invocation.selector execute:YES])
+        [super forwardInvocation:invocation];
+}
+- (void)mineSetCommandHandler:(MineHostingCommandHandler)handler { _commandHandler = handler; }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (_callbacks.key && _callbacks.key(_context, event.keyCode, event.modifierFlags,
                                          event.charactersIgnoringModifiers.UTF8String, self.window.firstResponder == self))
@@ -304,6 +324,9 @@ void mine_hosting_surface_menu_handler(void *surface,MineHostingMenuHandler hand
 void mine_hosting_surface_drop_handler(void *surface, MineHostingDropHandler handler) {
     [(MineHostingSurface *)surface mineSetDropHandler:handler];
 }
+void mine_hosting_surface_command_handler(void *surface, MineHostingCommandHandler handler) {
+    [(MineHostingSurface *)surface mineSetCommandHandler:handler];
+}
 void mine_hosting_surface_release(void *surface){[(id)surface release];}
 void mine_hosting_surface_invalidate(void *surface){[(NSView *)surface setNeedsDisplay:YES];}
 void mine_hosting_surface_snapshot(void *surface,uint32_t *pixels,unsigned width,unsigned height) {
@@ -362,12 +385,12 @@ void mine_hosting_set_appearance(void *surface, int scheme) {
         (scheme ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
 }
 
-void *mine_hosting_font(const char *name, double size, double weight, int design, int digits) {
+void *mine_hosting_font(const char *name, double size, double weight, int design, int digits, int italic) {
     NSString *family = name ? [NSString stringWithUTF8String:name] : nil;
-    if (!family && !design && !digits)
+    if (!family && !design && !digits && italic <= 0)
         return [[NSFont systemFontOfSize:size weight:weight] retain];
     static NSMutableDictionary *cache;
-    NSArray *key = @[family ?: @"", @(size), @(weight), @(design), @(digits)];
+    NSArray *key = @[family ?: @"", @(size), @(weight), @(design), @(digits), @(italic)];
     @synchronized(MineHostingSurface.class) {
         NSFont *cached = cache[key];
         if (cached) return [cached retain];
@@ -390,6 +413,11 @@ void *mine_hosting_font(const char *name, double size, double weight, int design
                 @{NSFontTraitsAttribute:@{NSFontWeightTrait:@(weight)}}];
             font = [NSFont fontWithDescriptor:descriptor size:size] ?: font;
         }
+        if (italic >= 0 && font) {
+            NSFontManager *manager = NSFontManager.sharedFontManager;
+            font = (italic ? [manager convertFont:font toHaveTrait:NSItalicFontMask] :
+                             [manager convertFont:font toNotHaveTrait:NSItalicFontMask]) ?: font;
+        }
         if (digits && font) {
             NSFontDescriptor *descriptor = font.fontDescriptor;
             NSArray *previous = [descriptor objectForKey:NSFontFeatureSettingsAttribute];
@@ -409,15 +437,31 @@ void *mine_hosting_font(const char *name, double size, double weight, int design
     }
 }
 
+static void setTextColor(NSMutableDictionary *attributes, NSString *key, MineHostingTextColor color) {
+    if (color.isSet)
+        attributes[key] = [NSColor colorWithSRGBRed:color.red green:color.green blue:color.blue alpha:color.alpha];
+}
+
 void mine_hosting_append_text(void *owner, const char *bytes, size_t length, void *font,
-                              double r, double g, double b, double a) {
+                              const MineHostingTextRunStyle *style) {
     NSString *string = [[[NSString alloc] initWithBytes:bytes length:length
                                                encoding:NSUTF8StringEncoding] autorelease];
     if (!string.length || !font) return;
-    NSColor *color = r < 0 ? nil : [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
-    NSDictionary *attributes = color ?
-        @{NSFontAttributeName:(id)font, NSForegroundColorAttributeName:color} :
-        @{NSFontAttributeName:(id)font};
+    NSMutableDictionary *attributes = [NSMutableDictionary dictionaryWithObject:(id)font forKey:NSFontAttributeName];
+    setTextColor(attributes, NSForegroundColorAttributeName, style->foreground);
+    setTextColor(attributes, NSBackgroundColorAttributeName, style->background);
+    if (style->underline) {
+        attributes[NSUnderlineStyleAttributeName] = @(style->underline);
+        setTextColor(attributes, NSUnderlineColorAttributeName, style->underlineColor);
+    }
+    if (style->strikethrough) {
+        attributes[NSStrikethroughStyleAttributeName] = @(style->strikethrough);
+        setTextColor(attributes, NSStrikethroughColorAttributeName, style->strikethroughColor);
+    }
+    if (style->spacing && isfinite(style->spacing))
+        attributes[NSKernAttributeName] = @(style->spacing);
+    if (style->baselineOffset && isfinite(style->baselineOffset))
+        attributes[NSBaselineOffsetAttributeName] = @(style->baselineOffset);
     NSAttributedString *run = [[[NSAttributedString alloc] initWithString:string attributes:attributes] autorelease];
     [(NSMutableAttributedString *)owner appendAttributedString:run];
 }
@@ -515,9 +559,11 @@ void *mine_hosting_text_layout(void *owner, void *baseFont, double width, MineHo
         NSSize size = part.length ? part.size : NSMakeSize(0,ceil(font.ascender-font.descender+font.leading));
         __block CGFloat ascent = part.length ? 0 : font.ascender;
         if (part.length) {
-            [part enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0,part.length)
-                              options:0 usingBlock:^(NSFont *runFont, NSRange range, BOOL *stop) {
-                ascent = MAX(ascent,(runFont ?: font).ascender);
+            [part enumerateAttributesInRange:NSMakeRange(0,part.length)
+                                     options:0 usingBlock:^(NSDictionary *attributes, NSRange range, BOOL *stop) {
+                NSFont *runFont = attributes[NSFontAttributeName] ?: font;
+                CGFloat shift = [attributes[NSBaselineOffsetAttributeName] doubleValue];
+                ascent = MAX(ascent, runFont.ascender + shift);
             }];
         }
         if (result->lines.count) result->measured.height += result->spacing;
@@ -573,6 +619,16 @@ void mine_hosting_text_layout_draw(void *layout, double x, double y, double widt
                     [styled addAttribute:NSForegroundColorAttributeName
                                     value:[ink colorWithAlphaComponent:ink.alphaComponent*opacity] range:range];
                 }];
+                if (opacity != 1) {
+                    for (NSString *key in @[NSBackgroundColorAttributeName, NSUnderlineColorAttributeName,
+                                             NSStrikethroughColorAttributeName]) {
+                        [line enumerateAttribute:key inRange:NSMakeRange(0,line.length)
+                                          options:0 usingBlock:^(NSColor *color, NSRange range, BOOL *stop) {
+                            if (color) [styled addAttribute:key
+                                value:[color colorWithAlphaComponent:color.alphaComponent*opacity] range:range];
+                        }];
+                    }
+                }
                 [styled drawInRect:NSMakeRect(left,y,width-(left-x),size.height)];
             }
             y += size.height + text->spacing;
@@ -613,13 +669,14 @@ void mine_hosting_draw_text_rgba(const char *bytes,size_t length,double x,double
 void mine_hosting_draw_text(const char *bytes,size_t length,double x,double y,double width,double height,double fontSize){
     mine_hosting_draw_text_rgba(bytes,length,x,y,width,height,fontSize,-1,-1,-1,1);
 }
-void mine_hosting_draw_switch(double x, double y, int on, double red, double green, double blue, double alpha) {
-    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, y, 32, 18) xRadius:9 yRadius:9];
+void mine_hosting_draw_switch(double x, double y, double scale, int on, double red, double green, double blue, double alpha) {
+    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, y, 32*scale, 18*scale)
+                                                         xRadius:9*scale yRadius:9*scale];
     NSColor *color = on ? [NSColor colorWithCalibratedRed:red green:green blue:blue alpha:alpha] :
                           [NSColor colorWithCalibratedWhite:0.56 alpha:alpha];
     [color setFill]; [track fill];
     [[NSColor colorWithCalibratedWhite:1 alpha:alpha] setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + (on ? 16 : 2), y + 2, 14, 14)] fill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + (on ? 16 : 2)*scale, y + 2*scale, 14*scale, 14*scale)] fill];
 }
 void mine_hosting_draw_button(double x,double y,double width,double height,int pressed,double radius,
                               double red,double green,double blue,double alpha){

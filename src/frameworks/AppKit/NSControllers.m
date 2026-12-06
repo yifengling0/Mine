@@ -6,6 +6,9 @@
 @implementation NSViewController {
     NSView *_view;
     NSArray *_top;
+    NSStoryboard *_storyboard;
+    NSURL *_storyboardViewNib;
+    NSDictionary *_storyboardViewObjects;
     NSMutableArray *_childControllers;
     __weak NSViewController *_parentController;
     BOOL _loading;
@@ -32,6 +35,22 @@
 }
 - (BOOL)isViewLoaded {
     return _view != nil;
+}
+- (void)mineSetStoryboard:(NSStoryboard *)storyboard viewNib:(NSURL *)url
+            externalObjects:(NSDictionary *)objects bundle:(NSBundle *)bundle {
+    [_storyboard release];
+    _storyboard = [storyboard retain];
+    [_storyboardViewNib release];
+    _storyboardViewNib = [url retain];
+    [_nibBundle release];
+    _nibBundle = [bundle retain];
+    NSMutableDictionary *external = [NSMutableDictionary dictionary];
+    for (NSString *key in objects) {
+        id object = objects[key];
+        external[key] = object == self ? NSNull.null : object;
+    }
+    [_storyboardViewObjects release];
+    _storyboardViewObjects = [external copy];
 }
 - (NSView *)view {
     if (!_view && !_loading) {
@@ -65,7 +84,18 @@
         return;
     }
     NSArray *top = nil;
-    BOOL ok = [bundle loadNibNamed:name owner:self topLevelObjects:&top];
+    BOOL ok;
+    if (_storyboardViewNib) {
+        NSMutableDictionary *external = [NSMutableDictionary dictionary];
+        for (NSString *key in _storyboardViewObjects) {
+            id object = _storyboardViewObjects[key];
+            external[key] = object == NSNull.null ? self : object;
+        }
+        NSNib *nib = [[[NSNib alloc] mineInitWithURL:_storyboardViewNib bundle:bundle] autorelease];
+        ok = [nib mineInstantiateWithOwner:self externalObjects:external topLevelObjects:&top];
+    } else {
+        ok = [bundle loadNibNamed:name owner:self topLevelObjects:&top];
+    }
     if (ok && !_view)
         for (id candidate in top)
             if ([candidate isKindOfClass:NSView.class]) {
@@ -129,6 +159,9 @@
     [_top release];
     [_nibName release];
     [_nibBundle release];
+    [_storyboardViewObjects release];
+    [_storyboardViewNib release];
+    [_storyboard release];
     [_representedObject release];
     [_title release];
     [super dealloc];
@@ -138,8 +171,13 @@
     NSWindow *_window;
     NSString *_path, *_windowFrameAutosaveName;
     NSArray *_top;
+    NSStoryboard *_storyboard;
     __weak id _owner, _document;
-    BOOL _loading, _ownsNib;
+    BOOL _loading, _ownsNib, _shouldCloseDocument;
+}
+- (void)mineSetStoryboard:(NSStoryboard *)storyboard {
+    [_storyboard release];
+    _storyboard = [storyboard retain];
 }
 - (instancetype)init {
     return [self initWithWindow:nil];
@@ -287,6 +325,19 @@
 - (void)setDocument:(id)doc {
     _document = doc;
 }
+- (void)setDocumentEdited:(BOOL)dirtyFlag {
+    if (_window) [_window setDocumentEdited:dirtyFlag];
+}
+- (BOOL)shouldCloseDocument {
+    return _shouldCloseDocument;
+}
+- (void)setShouldCloseDocument:(BOOL)flag {
+    _shouldCloseDocument = flag;
+}
+- (void)dismissController:(id)sender {
+    (void)sender;
+    [self close];
+}
 - (NSString *)windowTitleForDocumentDisplayName:(NSString *)s {
     return s;
 }
@@ -294,6 +345,10 @@
     if ([_document respondsToSelector:NSSelectorFromString(@"displayName")])
         self.window.title =
             [self windowTitleForDocumentDisplayName:[_document valueForKey:@"displayName"]];
+    if ([_document respondsToSelector:NSSelectorFromString(@"fileURL")]) {
+        NSURL *url = [_document valueForKey:@"fileURL"];
+        if ([url isKindOfClass:NSURL.class]) self.window.representedURL = url;
+    }
 }
 - (void)showWindow:(id)sender {
     [self.window makeKeyAndOrderFront:sender];
@@ -309,6 +364,7 @@
     [_windowFrameAutosaveName release];
     [_top release];
     [_windowNibName release];
+    [_storyboard release];
     [super dealloc];
 }
 @end

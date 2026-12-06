@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Reader for Darwin's network-order *nazgul* catalog format, not glibc's .cat ABI.
-#include "../launcher/supervisor.hpp"
+#include "darwin_errno.hpp"
 #include "locale.hpp"
+#ifdef __OHOS__
+#include "../platform/ohos/native_files.hpp"
+#else
 #include "process.hpp"
+#endif
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -10,6 +14,7 @@
 #include <fcntl.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,7 +23,21 @@
 
 namespace mine {
 extern thread_local int guest_errno;
+#ifdef __OHOS__
+namespace ohos {
+std::optional<std::string> guestEnvironmentValue(const char *name);
+}
+#endif
 namespace {
+std::optional<std::string> catalogEnvironment(const char *name) {
+#ifdef __OHOS__
+    return ohos::guestEnvironmentValue(name);
+#else
+    if (const auto *value = process_getenv(name)) return std::string(value);
+    return std::nullopt;
+#endif
+}
+
 struct Catalog {
     std::vector<unsigned char> bytes;
     std::map<uint64_t, size_t> messages;
@@ -75,7 +94,16 @@ struct Catalog {
 };
 Catalog *const invalid = reinterpret_cast<Catalog *>(-1);
 std::unique_ptr<Catalog> read_catalog(const std::string &path) {
-    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const char *filename = path.c_str();
+#ifdef __OHOS__
+    NamespacePath target(filename, AT_FDCWD, true, ohos::guestFileRoot());
+    if (target.error()) {
+        guest_errno = darwin_errno(target.error());
+        return nullptr;
+    }
+    filename = target.get();
+#endif
+    int fd = ::open(filename, O_RDONLY | O_CLOEXEC);
     if (fd == -1) {
         guest_errno = darwin_errno(errno);
         return nullptr;
@@ -128,8 +156,13 @@ Catalog *host_catopen(const char *name, int mode) {
         LocaleScope locale(current_locale_token());
         if (!locale)
             return invalid;
-        const char *selected = mode == 1 ? locale.category_name(6) : process_getenv("LANG");
-        std::string complete = selected && *selected ? selected : "C";
+        std::string complete;
+        if (mode == 1) {
+            if (const auto *name = locale.category_name(6)) complete = name;
+        } else {
+            complete = catalogEnvironment("LANG").value_or("");
+        }
+        if (complete.empty()) complete = "C";
         if (complete.find('/') != std::string::npos || complete == "." || complete == "..")
             complete = "C";
         std::string language = complete.substr(0, complete.find('@')), territory, encoding;
@@ -141,10 +174,8 @@ Catalog *host_catopen(const char *name, int mode) {
             territory = language.substr(underscore + 1);
             language.resize(underscore);
         }
-        const char *environment = process_getenv("NLSPATH");
-        std::string search = environment ? environment
-                                         : "/usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L:/usr/"
-                                           "local/share/nls/%L/%N.cat:/usr/local/share/nls/%N/%L";
+        const std::string search = catalogEnvironment("NLSPATH").value_or(
+            "/usr/share/nls/%L/%N.cat:/usr/share/nls/%N/%L:/usr/local/share/nls/%L/%N.cat:/usr/local/share/nls/%N/%L");
         int saved_error = guest_errno;
         for (size_t start = 0;;) {
             size_t end = search.find(':', start);

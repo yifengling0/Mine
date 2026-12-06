@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>
+#include <string>
+
+namespace mine {
+uintptr_t dispatch_backend_symbol(const std::string &);
+}
 
 namespace mine::dispatch_bridge {
 struct GuestTime { int64_t seconds, nanoseconds; };

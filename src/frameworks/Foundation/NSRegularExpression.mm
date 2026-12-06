@@ -3,6 +3,7 @@
  * No Apple closed-source implementation or binary is used. */
 #import <Foundation/NSRegularExpression.h>
 #import <Foundation/NSDictionary.h>
+#import <Foundation/NSURL.h>
 #import "FoundationPrivate.h"
 #include <unicode/uregex.h>
 #include <vector>
@@ -192,5 +193,96 @@ NSString *escape(NSString *s, BOOL pattern) {
     withTemplate:(NSString *)templ {
     NSMutableString *out=[[s mutableCopy] autorelease];
     [self replaceMatchesInString:out options:o range:r withTemplate:templ];return [[out copy] autorelease];
+}
+@end
+
+namespace {
+NSRange trimLink(NSString *text, NSRange range) {
+    NSUInteger end = NSMaxRange(range);
+    NSInteger parentheses = 0, brackets = 0;
+    for (NSUInteger index = range.location; index < end; ++index) {
+        switch ([text characterAtIndex:index]) {
+            case '(': ++parentheses; break;
+            case ')': --parentheses; break;
+            case '[': ++brackets; break;
+            case ']': --brackets; break;
+        }
+    }
+    while (end > range.location) {
+        unichar character = [text characterAtIndex:end - 1];
+        if (character == ')' && parentheses < 0) ++parentheses;
+        else if (character == ']' && brackets < 0) ++brackets;
+        else if (character != '.' && character != ',' && character != ';' && character != '!' &&
+                 character != '?' && character != ':' && character != 0x3002 && character != 0xff0c &&
+                 character != 0xff01 && character != 0xff1f) break;
+        --end;
+    }
+    return NSMakeRange(range.location, end - range.location);
+}
+
+NSURL *linkURL(NSString *candidate) {
+    if (!candidate.length) return nil;
+    NSString *lower = candidate.lowercaseString;
+    if ([lower hasPrefix:@"www."]) candidate = [@"http://" stringByAppendingString:candidate];
+    else if ([candidate rangeOfString:@"://"].location == NSNotFound)
+        return [NSURL URLWithString:[@"mailto:" stringByAppendingString:candidate]];
+    NSURL *url = [NSURL URLWithString:candidate];
+    return url.host.length ? url : nil;
+}
+
+BOOL validPhone(NSString *phone) {
+    NSUInteger digits = 0;
+    NSInteger parentheses = 0;
+    for (NSUInteger index = 0; index < phone.length; ++index) {
+        unichar character = [phone characterAtIndex:index];
+        if (character >= '0' && character <= '9') ++digits;
+        else if (character == '(') ++parentheses;
+        else if (character == ')' && --parentheses < 0) return NO;
+    }
+    return digits >= 7 && digits <= 15 && parentheses == 0;
+}
+}
+
+@implementation NSDataDetector
++ (NSDataDetector *)dataDetectorWithTypes:(NSTextCheckingType)types error:(NSError **)error {
+    return [[[self alloc] initWithTypes:types error:error] autorelease];
+}
+- (instancetype)initWithTypes:(NSTextCheckingType)types error:(NSError **)error {
+    const NSTextCheckingType supported = NSTextCheckingTypeLink | NSTextCheckingTypePhoneNumber;
+    if (!types || (types & ~supported)) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:2048
+            userInfo:@{NSLocalizedDescriptionKey:@"This data detector supports links and phone numbers."}];
+        [self release];
+        return nil;
+    }
+    // Separate captures identify the result kind while ICU preserves search order and UTF-16 offsets.
+    NSString *link = @"(?<![\\w@])(?:(?:(?:https?|ftp)://|www\\.)[^\\s<>\"\\x{3000}]+|"
+                      "[\\w.%+-]+@[\\p{L}0-9-]+(?:\\.[\\p{L}0-9-]+)+)";
+    NSString *phone = @"(?<![\\w.])(?:\\+?[0-9]|\\([0-9])(?:[0-9(). -]{5,23})[0-9](?![\\w.])";
+    NSString *pattern = [NSString stringWithFormat:@"(%@)|(%@)",
+        types & NSTextCheckingTypeLink ? link : @"(?!)", types & NSTextCheckingTypePhoneNumber ? phone : @"(?!)"];
+    if ((self = [super initWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:error]))
+        _checkingTypes = types;
+    return self;
+}
+- (void)enumerateMatchesInString:(NSString *)string options:(NSMatchingOptions)options range:(NSRange)range
+                      usingBlock:(void (^)(NSTextCheckingResult *, NSMatchingFlags, BOOL *))block {
+    if (!block) mineRaise(NSInvalidArgumentException, @"Matching requires a result block");
+    [super enumerateMatchesInString:string options:options range:range
+        usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+            if (!match) {
+                block(nil, flags, stop);
+                return;
+            }
+            if ([match rangeAtIndex:1].location != NSNotFound) {
+                NSRange linkRange = trimLink(string, match.range);
+                NSURL *url = linkURL([string substringWithRange:linkRange]);
+                if (url) block([NSTextCheckingResult linkCheckingResultWithRange:linkRange URL:url], flags, stop);
+            } else {
+                NSString *phone = [string substringWithRange:match.range];
+                if (validPhone(phone))
+                    block([NSTextCheckingResult phoneNumberCheckingResultWithRange:match.range phoneNumber:phone], flags, stop);
+            }
+        }];
 }
 @end

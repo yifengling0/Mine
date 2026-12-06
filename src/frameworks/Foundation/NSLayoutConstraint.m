@@ -68,10 +68,12 @@ static BOOL horizontal(NSLayoutAttribute a) {
                          attribute:(NSInteger)other
                         multiplier:(CGFloat)m
                           constant:(CGFloat)constant {
+    if (!b)
+        other = NSLayoutAttributeNotAnAttribute;
     if (!mine_layout_valid_item(a) || (b && !mine_layout_valid_item(b)) ||
         attribute < 1 || attribute > 12 || relation < -1 || relation > 1 || !isfinite(m) ||
         !isfinite(constant) ||
-        (b ? (other < 1 || other > 12) : (other != 0 || !dimension(attribute))) ||
+        (b ? (other < 1 || other > 12) : !dimension(attribute)) ||
         (b && (dimension(attribute) != dimension(other) ||
                (!dimension(attribute) && horizontal(attribute) != horizontal(other)))))
         mineRaise(NSInvalidArgumentException, @"Invalid layout constraint");
@@ -180,8 +182,26 @@ RELATION(constraintGreaterThanOrEqualToAnchor, 1)
 RELATION(constraintLessThanOrEqualToAnchor, -1)
 @end
 @implementation NSLayoutXAxisAnchor
+- (NSLayoutConstraint *)constraintEqualToSystemSpacingAfterAnchor:(NSLayoutXAxisAnchor *)anchor multiplier:(CGFloat)m {
+    return [self mineRelated:0 anchor:anchor multiplier:1 constant:8.0 * m];
+}
+- (NSLayoutConstraint *)constraintGreaterThanOrEqualToSystemSpacingAfterAnchor:(NSLayoutXAxisAnchor *)anchor multiplier:(CGFloat)m {
+    return [self mineRelated:1 anchor:anchor multiplier:1 constant:8.0 * m];
+}
+- (NSLayoutConstraint *)constraintLessThanOrEqualToSystemSpacingAfterAnchor:(NSLayoutXAxisAnchor *)anchor multiplier:(CGFloat)m {
+    return [self mineRelated:-1 anchor:anchor multiplier:1 constant:8.0 * m];
+}
 @end
 @implementation NSLayoutYAxisAnchor
+- (NSLayoutConstraint *)constraintEqualToSystemSpacingBelowAnchor:(NSLayoutYAxisAnchor *)anchor multiplier:(CGFloat)m {
+    return [self mineRelated:0 anchor:anchor multiplier:1 constant:8.0 * m];
+}
+- (NSLayoutConstraint *)constraintGreaterThanOrEqualToSystemSpacingBelowAnchor:(NSLayoutYAxisAnchor *)anchor multiplier:(CGFloat)m {
+    return [self mineRelated:1 anchor:anchor multiplier:1 constant:8.0 * m];
+}
+- (NSLayoutConstraint *)constraintLessThanOrEqualToSystemSpacingBelowAnchor:(NSLayoutYAxisAnchor *)anchor multiplier:(CGFloat)m {
+    return [self mineRelated:-1 anchor:anchor multiplier:1 constant:8.0 * m];
+}
 @end
 @implementation NSLayoutDimension
 #define DIM(dimensionMethod, constantMethod, rel)                                                  \
@@ -190,15 +210,16 @@ RELATION(constraintLessThanOrEqualToAnchor, -1)
     }                                                                                              \
     -(NSLayoutConstraint *)dimensionMethod : (NSLayoutDimension *)other multiplier : (CGFloat)m {  \
         return [self mineRelated:rel anchor:other multiplier:m constant:0];                        \
+    }                                                                                              \
+    -(NSLayoutConstraint *)dimensionMethod : (NSLayoutDimension *)other                            \
+                                multiplier : (CGFloat)m                                            \
+                                  constant : (CGFloat)c {                                          \
+        return [self mineRelated:rel anchor:other multiplier:m constant:c];                        \
     }
 DIM(constraintEqualToAnchor, constraintEqualToConstant, 0)
 DIM(constraintLessThanOrEqualToAnchor, constraintLessThanOrEqualToConstant, -1)
 DIM(constraintGreaterThanOrEqualToAnchor, constraintGreaterThanOrEqualToConstant, 1)
-- (NSLayoutConstraint *)constraintEqualToAnchor:(NSLayoutDimension *)other
-                                     multiplier:(CGFloat)m
-                                       constant:(CGFloat)c {
-    return [self mineRelated:0 anchor:other multiplier:m constant:c];
-}
+#undef DIM
 @end
 
 id mine_layout_installed_owner(NSLayoutConstraint *constraint) { return constraint->_installed; }

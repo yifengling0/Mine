@@ -23,6 +23,7 @@ static const char *argument(NSString *s) {
     dispatch_group_t _finished;
     BOOL _launched, _running;
     int _status, _signal;
+    NSQualityOfService _qualityOfService;
     void (^_completion)(NSTask *);
     NSString *_launchPath, *_currentDirectoryPath;
     NSArray *_arguments;
@@ -33,6 +34,7 @@ static const char *argument(NSString *s) {
     if ((self = [super init])) {
         _finished = dispatch_group_create();
         _arguments = [@[] copy];
+        _qualityOfService = NSQualityOfServiceDefault;
         _child = {0, 0, -1, -1};
     }
     return self;
@@ -40,6 +42,26 @@ static const char *argument(NSString *s) {
 - (void)mineConfigurable {
     if (_launched)
         mineRaise(NSInvalidArgumentException, @"Task has already launched");
+}
+- (NSQualityOfService)qualityOfService {
+    @synchronized(self) {
+        return _qualityOfService;
+    }
+}
+- (void)setQualityOfService:(NSQualityOfService)quality {
+    @synchronized(self) {
+        [self mineConfigurable];
+        switch (quality) {
+        case NSQualityOfServiceDefault:
+        case NSQualityOfServiceUserInteractive:
+        case NSQualityOfServiceUserInitiated:
+        case NSQualityOfServiceUtility:
+        case NSQualityOfServiceBackground:
+            _qualityOfService = quality;
+            return;
+        }
+        mineRaise(NSInvalidArgumentException, @"Invalid task quality of service");
+    }
 }
 #define TASK_PROP(T, get, Name, storage, method)                                                   \
     -(T)get {                                                                                      \
@@ -280,6 +302,12 @@ TASK_PROP(NSString *, launchPath, LaunchPath, _launchPath, copy)
 }
 - (void)interrupt {
     [self mineSignal:SIGINT];
+}
+- (BOOL)suspend {
+    return [self mineSignal:SIGSTOP];
+}
+- (BOOL)resume {
+    return [self mineSignal:SIGCONT];
 }
 - (void)dealloc {
     [_launchPath release];

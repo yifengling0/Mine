@@ -40,9 +40,25 @@ static NSUInteger contentReads,typedInitializers,windowMakes,windowShows;
 @interface LegacyNoteDocument : NSDocument @end
 @implementation LegacyNoteDocument @end
 
-int main(void) {
+int main(int argc, const char **argv) {
     @autoreleasepool {
         NSDocumentController *controller=NSDocumentController.sharedDocumentController;
+        if (argc == 2) {
+            NSString *path = [NSString stringWithUTF8String:argv[1]];
+            NSURL *url = [NSURL fileURLWithPath:path];
+            CHECK(setenv("MINE_OPEN_DOCUMENT", path.fileSystemRepresentation, 1) == 0);
+            [NSApplication.sharedApplication finishLaunching];
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+            while (![controller documentForURL:url] && deadline.timeIntervalSinceNow > 0)
+                [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:deadline];
+            PlainTextDocument *opened = (id)[controller documentForURL:url];
+            CHECK([opened isKindOfClass:PlainTextDocument.class] && controller.documents.count == 1);
+            CHECK([opened.loadedData isEqual:[NSData dataWithContentsOfURL:url]]);
+            CHECK(windowMakes == 1 && windowShows == 1);
+            [opened close];
+            puts("documents:launch opens the document through the declared controller");
+            return 0;
+        }
         for (NSString *type in @[@"public.data", @"public.plain-text", @"PUBLIC.PLAIN-TEXT",
                                  @"public.utf8-plain-text", @"org.mine.compat.note",
                                  @"org.mine.compat.detailed-note", @"Authored Note", @"Legacy Note",

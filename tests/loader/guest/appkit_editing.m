@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #import "cocoa_check.h"
 #import <AppKit/AppKit.h>
+#import "../../../src/frameworks/AppKit/AppKitPrivate.h"
 @interface EditDelegate : NSObject <NSTextFieldDelegate>
 @property int begin, change, end, actions;
 @end
@@ -68,12 +69,21 @@ int main(void) {
             field.delegate = delegate;
             field.target = delegate;
             field.action = @selector(commit:);
+            field.cell.tag = 12;
+            NSCell *other = [NSCell new];
+            [field selectCell:other];
+            CHECK(field.cell.state == NSControlStateValueOff && other.state == NSControlStateValueOff);
+            [field selectCell:field.cell];
+            CHECK(field.selectedCell == field.cell && field.selectedTag == 12);
+            CHECK(field.cell.state == NSControlStateValueOn && [field.stringValue isEqual:@"before"]);
             CHECK(![w fieldEditor:NO forObject:field]);
             [field selectText:nil];
             NSTextView *edit = (NSTextView *)field.currentEditor;
             CHECK(edit && w.firstResponder == edit && edit.selectedRange.length == 6 &&
                   delegate.begin == 1);
             [w sendEvent:key(w, 0, @"A", 0)];
+            [field selectCell:field.cell];
+            CHECK(w.firstResponder == edit && [edit.string isEqual:@"A"]);
             [w sendEvent:key(w, 0, @"🧪", 0)];
             CHECK([edit.string isEqual:@"A🧪"] && [field.stringValue isEqual:@"before"]);
             [w sendEvent:key(w, 51, @"\x7f", 0)];
@@ -97,6 +107,22 @@ int main(void) {
             NSTextField *label = [NSTextField wrappingLabelWithString:@"multiple lines"];
             CHECK(!label.editable && !label.selectable && label.wraps &&
                   label.intrinsicContentSize.width > 0);
+            NSTextFieldCell *labelCell = (NSTextFieldCell *)label.cell;
+            labelCell.scrollable = YES;
+            CHECK(labelCell.scrollable && !labelCell.wraps);
+            NSTextFieldCell *copy = [labelCell copy];
+            CHECK(copy.scrollable && !copy.wraps);
+            labelCell.wraps = YES;
+            CHECK(labelCell.wraps && !labelCell.scrollable);
+
+            NSTextField *title = [NSTextField labelWithString:@"Document title"];
+            title.frame = NSMakeRect(0, 0, 20, 20);
+            NSPoint titlePoint = [title convertPoint:NSMakePoint(7, 7) toView:nil];
+            CHECK(![title mineToolTipAtWindowPoint:titlePoint]);
+            title.allowsExpansionToolTips = YES;
+            CHECK([[title mineToolTipAtWindowPoint:titlePoint] isEqual:title.stringValue]);
+            [title sizeToFit];
+            CHECK(![title mineToolTipAtWindowPoint:titlePoint]);
             [w close];
         }
     } @catch (NSException *e) {

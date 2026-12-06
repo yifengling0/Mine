@@ -35,6 +35,8 @@ typedef enum __attribute__((enum_extensibility(open),swift_name("NSURLRequest.Ne
 @property(readonly) NSURLRequestCachePolicy cachePolicy;
 @property(readonly) NSURLRequestNetworkServiceType networkServiceType;
 @property(readonly) BOOL HTTPShouldHandleCookies;
+@property(readonly) BOOL HTTPShouldUsePipelining;
+@property(readonly) BOOL allowsCellularAccess;
 - (NSString *)valueForHTTPHeaderField:(NSString *)field;
 @end
 @interface NSMutableURLRequest : NSURLRequest
@@ -46,6 +48,8 @@ typedef enum __attribute__((enum_extensibility(open),swift_name("NSURLRequest.Ne
 @property NSURLRequestCachePolicy cachePolicy;
 @property NSURLRequestNetworkServiceType networkServiceType;
 @property BOOL HTTPShouldHandleCookies;
+@property BOOL HTTPShouldUsePipelining;
+@property BOOL allowsCellularAccess;
 - (void)setValue:(NSString *)value forHTTPHeaderField:(NSString *)field;
 - (void)addValue:(NSString *)value forHTTPHeaderField:(NSString *)field;
 @end

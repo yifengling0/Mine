@@ -61,6 +61,14 @@ NSString *const NSCollectionElementKindSectionFooter = @"NSCollectionElementKind
 - (void)mineSetCollectionView:(NSCollectionView *)view { _collection=view; }
 - (void)prepareLayout {}
 - (void)invalidateLayout { [_collection mineInvalidateCollectionLayout]; }
++ (Class)invalidationContextClass {
+    return NSClassFromString(@"NSCollectionViewLayoutInvalidationContext") ?: [NSObject class];
+}
+- (void)invalidateLayoutWithContext:(id)context { (void)context; [self invalidateLayout]; }
+- (id)invalidationContextForBoundsChange:(NSRect)newBounds {
+    (void)newBounds;
+    return [[[[[self class] invalidationContextClass] alloc] init] autorelease];
+}
 - (NSSize)collectionViewContentSize { return _collection.bounds.size; }
 - (NSArray *)layoutAttributesForElementsInRect:(NSRect)rect { return @[]; }
 - (NSCollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)path { return nil; }
@@ -247,7 +255,146 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
 - (BOOL)shouldInvalidateLayoutForBoundsChange:(NSRect)bounds {
     return [super shouldInvalidateLayoutForBoundsChange:bounds];
 }
++ (Class)invalidationContextClass {
+    return NSClassFromString(@"NSCollectionViewFlowLayoutInvalidationContext") ?: [super invalidationContextClass];
+}
 - (void)dealloc { [_attributes release]; [_byPath release]; [_supplementary release]; [super dealloc]; }
+@end
+
+namespace {
+struct GridSection {
+    CGFloat top, bottom;
+    NSInteger count;
+};
+
+CGFloat gridDimension(CGFloat value, CGFloat fallback) {
+    return value > 0 && std::isfinite(value) ? value : fallback;
+}
+
+NSInteger gridSlots(CGFloat extent, CGFloat item, CGFloat gap, NSInteger cap) {
+    const CGFloat count = std::floor((extent + gap) / (item + gap));
+    return count >= cap ? cap : std::max<NSInteger>(1, (NSInteger)count);
+}
+}
+
+@implementation NSCollectionViewGridLayout {
+    std::vector<GridSection> _grid;
+    NSSize _cell, _contentSize;
+    NSInteger _columns;
+    CGFloat _left, _columnStep, _rowStep;
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if ((self = [super initWithCoder:coder])) {
+        _minimumInteritemSpacing = [coder decodeDoubleForKey:@"NSMinimumInteritemSpacing"];
+        _minimumLineSpacing = [coder decodeDoubleForKey:@"NSMinimumLineSpacing"];
+        _minimumItemSize = [coder decodeSizeForKey:@"NSMinimumItemSize"];
+        _maximumItemSize = [coder decodeSizeForKey:@"NSMaximumItemSize"];
+        _maximumNumberOfRows = std::max<NSInteger>(0, [coder decodeIntegerForKey:@"NSMaximumNumberOfRows"]);
+        _maximumNumberOfColumns = std::max<NSInteger>(0, [coder decodeIntegerForKey:@"NSMaximumNumberOfColumns"]);
+        _margins = NSEdgeInsetsMake([coder decodeDoubleForKey:@"NSMarginTop"], [coder decodeDoubleForKey:@"NSMarginLeft"],
+            [coder decodeDoubleForKey:@"NSMarginBottom"], [coder decodeDoubleForKey:@"NSMarginRight"]);
+        _backgroundColors = [[coder decodeObjectForKey:@"NSBackgroundColors"] copy];
+    }
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [super encodeWithCoder:coder];
+    [coder encodeDouble:_minimumInteritemSpacing forKey:@"NSMinimumInteritemSpacing"];
+    [coder encodeDouble:_minimumLineSpacing forKey:@"NSMinimumLineSpacing"];
+    [coder encodeSize:_minimumItemSize forKey:@"NSMinimumItemSize"];
+    [coder encodeSize:_maximumItemSize forKey:@"NSMaximumItemSize"];
+    [coder encodeInteger:_maximumNumberOfRows forKey:@"NSMaximumNumberOfRows"];
+    [coder encodeInteger:_maximumNumberOfColumns forKey:@"NSMaximumNumberOfColumns"];
+    [coder encodeDouble:_margins.top forKey:@"NSMarginTop"];
+    [coder encodeDouble:_margins.left forKey:@"NSMarginLeft"];
+    [coder encodeDouble:_margins.bottom forKey:@"NSMarginBottom"];
+    [coder encodeDouble:_margins.right forKey:@"NSMarginRight"];
+    [coder encodeObject:_backgroundColors forKey:@"NSBackgroundColors"];
+}
+#define GRID_SET(type, property, ivar) \
+    - (void)set##property:(type)value { ivar = value; [self invalidateLayout]; }
+GRID_SET(NSEdgeInsets, Margins, _margins)
+GRID_SET(CGFloat, MinimumInteritemSpacing, _minimumInteritemSpacing)
+GRID_SET(CGFloat, MinimumLineSpacing, _minimumLineSpacing)
+GRID_SET(NSUInteger, MaximumNumberOfRows, _maximumNumberOfRows)
+GRID_SET(NSUInteger, MaximumNumberOfColumns, _maximumNumberOfColumns)
+GRID_SET(NSSize, MinimumItemSize, _minimumItemSize)
+GRID_SET(NSSize, MaximumItemSize, _maximumItemSize)
+#undef GRID_SET
+- (void)setBackgroundColors:(NSArray<NSColor *> *)colors {
+    if (_backgroundColors == colors) return;
+    [_backgroundColors release];
+    _backgroundColors = [colors copy];
+    [self.collectionView setNeedsDisplay:YES];
+}
+- (void)prepareLayout {
+    NSCollectionView *view = self.collectionView;
+    NSSize viewport = [view mineViewportSize];
+    NSSize prototype = view.itemPrototype.view.frame.size;
+    CGFloat horizontal = extent(_minimumInteritemSpacing), vertical = extent(_minimumLineSpacing);
+    CGFloat top = extent(_margins.top), bottom = extent(_margins.bottom), right = extent(_margins.right);
+    _left = extent(_margins.left);
+    CGFloat width = std::max<CGFloat>(0, extent(viewport.width) - (_left + right));
+    CGFloat height = std::max<CGFloat>(0, extent(viewport.height) - (top + bottom));
+    CGFloat minWidth = gridDimension(_minimumItemSize.width, gridDimension(prototype.width, 50));
+    CGFloat minHeight = gridDimension(_minimumItemSize.height, gridDimension(prototype.height, 50));
+    CGFloat maxWidth = std::max(minWidth, gridDimension(_maximumItemSize.width, prototype.width));
+    CGFloat maxHeight = std::max(minHeight, gridDimension(_maximumItemSize.height, prototype.height));
+    NSInteger columnCap = _maximumNumberOfColumns ? std::min<NSUInteger>(_maximumNumberOfColumns, NSIntegerMax) : NSIntegerMax;
+    NSInteger rowCap = _maximumNumberOfRows ? std::min<NSUInteger>(_maximumNumberOfRows, NSIntegerMax) : NSIntegerMax;
+    _columns = gridSlots(width, minWidth, horizontal, columnCap);
+    NSInteger visibleRows = gridSlots(height, minHeight, vertical, rowCap);
+    _cell.width = std::clamp((width + horizontal) / _columns - horizontal, minWidth, maxWidth);
+    _cell.height = std::clamp((height + vertical) / visibleRows - vertical, minHeight, maxHeight);
+    _columnStep = _columns > 1 ? std::max(_cell.width + horizontal, (width - _cell.width) / (_columns - 1)) : _cell.width;
+    _rowStep = _cell.height + vertical;
+    _grid.clear();
+    CGFloat y = top;
+    for (NSInteger section = 0; section < view.numberOfSections; ++section) {
+        NSInteger count = [view numberOfItemsInSection:section];
+        NSInteger rows = count / _columns + (count % _columns != 0);
+        CGFloat length = rows ? rows * _rowStep - vertical : 0;
+        _grid.push_back({y, y + length, count});
+        y += length + (rows ? vertical : 0);
+    }
+    if (y > top) y -= vertical;
+    _contentSize = NSMakeSize(std::max(extent(viewport.width), _left + _cell.width + right), y + bottom);
+}
+- (NSSize)collectionViewContentSize { return _contentSize; }
+- (NSCollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)path {
+    if (path.length < 2 || path.section < 0 || (NSUInteger)path.section >= _grid.size()) return nil;
+    const GridSection &section = _grid[path.section];
+    if (path.item < 0 || path.item >= section.count) return nil;
+    NSCollectionViewLayoutAttributes *attributes = [NSCollectionViewLayoutAttributes layoutAttributesForItemWithIndexPath:path];
+    attributes.frame = NSMakeRect(_left + (path.item % _columns) * _columnStep,
+        section.top + (path.item / _columns) * _rowStep, _cell.width, _cell.height);
+    return attributes;
+}
+- (NSArray<NSCollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(NSRect)rect {
+    NSMutableArray *result = [NSMutableArray array];
+    const CGFloat minimum = NSMinY(rect), maximum = NSMaxY(rect);
+    if (NSIsEmptyRect(rect) || !std::isfinite(minimum) || !std::isfinite(maximum) ||
+        !std::isfinite(NSMinX(rect)) || !std::isfinite(NSMaxX(rect))) return result;
+    auto section = std::lower_bound(_grid.begin(), _grid.end(), minimum,
+        [](const GridSection &entry, CGFloat y) { return entry.bottom <= y; });
+    for (; section != _grid.end() && section->top < maximum; ++section) {
+        NSInteger sectionIndex = section - _grid.begin();
+        NSInteger firstRow = (NSInteger)std::max<CGFloat>(0, std::floor((minimum - section->top) / _rowStep));
+        CGFloat firstColumn = std::max<CGFloat>(0, std::floor((NSMinX(rect) - _left) / _columnStep));
+        if (firstColumn >= _columns) continue;
+        for (NSInteger row = firstRow; row <= section->count / _columns && section->top + row * _rowStep < maximum; ++row) {
+            NSInteger start = row * _columns;
+            for (NSInteger column = (NSInteger)firstColumn; column < std::min(_columns, section->count - start); ++column) {
+                if (_left + column * _columnStep >= NSMaxX(rect)) break;
+                NSIndexPath *path = [NSIndexPath indexPathForItem:start + column inSection:sectionIndex];
+                NSCollectionViewLayoutAttributes *attributes = [self layoutAttributesForItemAtIndexPath:path];
+                if (NSIntersectsRect(attributes.frame, rect)) [result addObject:attributes];
+            }
+        }
+    }
+    return result;
+}
+- (void)dealloc { [_backgroundColors release]; [super dealloc]; }
 @end
 
 @interface NSCollectionViewItem ()
@@ -309,16 +456,31 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
     __weak id<NSCollectionViewDelegate> _delegate;
     NSCollectionViewLayout *_layout;
     NSMutableDictionary *_items,*_supplementaryViews,*_classes,*_nibs,*_pools;
+    NSMutableDictionary *_suppClasses,*_suppNibs,*_suppPools;
     NSSet *_selectionIndexPaths;
     NSArray *_content;
-    NSSize _viewport;
-    BOOL _layoutInvalid, _layingOut, _updatesPending;
+    NSView *_backgroundView;
+    NSSize _viewport, _minItemSize, _maxItemSize;
+    NSUInteger _maxNumberOfRows, _maxNumberOfColumns;
+    NSDragOperation _excludedLocalDragOperations, _externalDragOperations;
+    BOOL _layoutInvalid, _layingOut, _updatesPending, _backgroundViewScrollsWithContent;
     NSUInteger _batch;
+}
+- (void)setDraggingSourceOperationMask:(NSDragOperation)mask forLocal:(BOOL)local {
+    if (local) _excludedLocalDragOperations = ~mask;
+    else _externalDragOperations = mask;
+}
+- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)local {
+    return local ? ~_excludedLocalDragOperations : _externalDragOperations;
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return [self draggingSourceOperationMaskForLocal:context == NSDraggingContextWithinApplication];
 }
 - (instancetype)initWithFrame:(NSRect)rect {
     if ((self=[super initWithFrame:rect])) {
         _items=[NSMutableDictionary new]; _supplementaryViews=[NSMutableDictionary new];
         _classes=[NSMutableDictionary new]; _nibs=[NSMutableDictionary new]; _pools=[NSMutableDictionary new];
+        _suppClasses=[NSMutableDictionary new]; _suppNibs=[NSMutableDictionary new]; _suppPools=[NSMutableDictionary new];
         _selectionIndexPaths=[NSSet new]; _allowsEmptySelection=YES;
         self.collectionViewLayout=[[[NSCollectionViewFlowLayout alloc] init] autorelease];
     }
@@ -326,11 +488,24 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
 }
 - (instancetype)initWithCoder:(NSCoder *)coder {
     if ((self=[super initWithCoder:coder])) {
+        if (!_items) _items=[NSMutableDictionary new];
+        if (!_supplementaryViews) _supplementaryViews=[NSMutableDictionary new];
+        if (!_classes) _classes=[NSMutableDictionary new];
+        if (!_nibs) _nibs=[NSMutableDictionary new];
+        if (!_pools) _pools=[NSMutableDictionary new];
+        if (!_suppClasses) _suppClasses=[NSMutableDictionary new];
+        if (!_suppNibs) _suppNibs=[NSMutableDictionary new];
+        if (!_suppPools) _suppPools=[NSMutableDictionary new];
+        if (!_selectionIndexPaths) _selectionIndexPaths=[NSSet new];
         self.selectable=[coder decodeBoolForKey:@"NSSelectable"];
         self.allowsMultipleSelection=[coder decodeBoolForKey:@"NSAllowsMultipleSelection"];
         self.itemPrototype=[coder decodeObjectForKey:@"NSItemPrototype"];
         self.content=[coder decodeObjectForKey:@"NSContent"];
         self.backgroundColors=[coder decodeObjectForKey:@"NSBackgroundColors"];
+        if ([coder containsValueForKey:@"NSMinItemSize"]) _minItemSize=[coder decodeSizeForKey:@"NSMinItemSize"];
+        if ([coder containsValueForKey:@"NSMaxItemSize"]) _maxItemSize=[coder decodeSizeForKey:@"NSMaxItemSize"];
+        if ([coder containsValueForKey:@"NSMaxNumberOfRows"]) _maxNumberOfRows=(NSUInteger)[coder decodeIntegerForKey:@"NSMaxNumberOfRows"];
+        if ([coder containsValueForKey:@"NSMaxNumberOfColumns"]) _maxNumberOfColumns=(NSUInteger)[coder decodeIntegerForKey:@"NSMaxNumberOfColumns"];
         if ([coder containsValueForKey:@"NSAvoidsEmptySelection"])
             self.allowsEmptySelection=![coder decodeBoolForKey:@"NSAvoidsEmptySelection"];
         NSCollectionViewLayout *layout=[coder decodeObjectForKey:@"NSCollectionViewLayout"];
@@ -343,7 +518,16 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
     return self;
 }
 - (BOOL)isFlipped { return YES; }
-- (void)drawRect:(NSRect)rect { NSColor *background=_backgroundColors.firstObject; if (background) { [background setFill]; NSRectFill(rect); } }
+- (void)drawRect:(NSRect)rect {
+    NSArray *colors = [_layout isKindOfClass:NSCollectionViewGridLayout.class] ?
+        ((NSCollectionViewGridLayout *)_layout).backgroundColors : nil;
+    NSColor *background = (colors ?: _backgroundColors).firstObject;
+    if (background && background.alphaComponent > 0) {
+        [background setFill];
+        if (background.alphaComponent >= 1) NSRectFill(rect);
+        else NSRectFillUsingOperation(rect, NSCompositeSourceOver);
+    }
+}
 - (id<NSCollectionViewDataSource>)dataSource { return _dataSource; }
 - (void)setDataSource:(id<NSCollectionViewDataSource>)source { if (_dataSource!=source) { _dataSource=source; [self reloadData]; } }
 - (id<NSCollectionViewDelegate>)delegate { return _delegate; }
@@ -425,6 +609,47 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
     [self setSelectionIndexPaths:_selectionIndexPaths];
     [self mineInvalidateCollectionLayout];
 }
+- (NSCollectionViewItem *)newItemForRepresentedObject:(id)object {
+    Class type=_itemPrototype ? [_itemPrototype class] : MineCollectionItem.class;
+    NSCollectionViewItem *item=[[type alloc] initWithNibName:_itemPrototype.nibName bundle:_itemPrototype.nibBundle];
+    item.representedObject=object;
+    return item;
+}
+- (void)registerClass:(Class)cls forSupplementaryViewOfKind:(NSString *)kind withIdentifier:(NSString *)identifier {
+    if (!kind.length || !identifier.length) return;
+    NSArray *key=@[kind,identifier];
+    [_suppPools removeObjectForKey:key]; [_suppNibs removeObjectForKey:key];
+    if (cls) _suppClasses[key]=cls; else [_suppClasses removeObjectForKey:key];
+}
+- (void)registerNib:(NSNib *)nib forSupplementaryViewOfKind:(NSString *)kind withIdentifier:(NSString *)identifier {
+    if (!kind.length || !identifier.length) return;
+    NSArray *key=@[kind,identifier];
+    [_suppPools removeObjectForKey:key]; [_suppClasses removeObjectForKey:key];
+    if (nib) _suppNibs[key]=nib; else [_suppNibs removeObjectForKey:key];
+}
+- (NSView *)makeSupplementaryViewOfKind:(NSString *)kind withIdentifier:(NSString *)identifier forIndexPath:(NSIndexPath *)path {
+    (void)path;
+    if (!kind.length || !identifier.length) return nil;
+    NSArray *key=@[kind,identifier];
+    NSMutableArray *pool=_suppPools[key];
+    NSView *view=[[[pool lastObject] retain] autorelease];
+    if (view) { [pool removeLastObject]; return view; }
+    NSNib *nib=_suppNibs[key];
+    if (nib) {
+        NSArray *objects=nil;
+        [nib instantiateWithOwner:self topLevelObjects:&objects];
+        for (id object in objects) if ([object isKindOfClass:NSView.class]) { view=object; break; }
+    } else {
+        Class cls=_suppClasses[key];
+        if (cls) view=[[[cls alloc] initWithFrame:NSZeroRect] autorelease];
+    }
+    if (view) view.identifier=identifier;
+    return view;
+}
+- (void)reloadSections:(NSIndexSet *)sections { (void)sections; [self reloadData]; }
+- (void)insertSections:(NSIndexSet *)sections { (void)sections; [self reloadData]; }
+- (void)deleteSections:(NSIndexSet *)sections { (void)sections; [self reloadData]; }
+- (void)moveSection:(NSInteger)section toSection:(NSInteger)newSection { (void)section; (void)newSection; [self reloadData]; }
 - (void)reloadItemsAtIndexPaths:(NSSet *)paths { for (NSIndexPath *path in paths) [self mineRecycle:path]; [self mineInvalidateCollectionLayout]; }
 - (void)insertItemsAtIndexPaths:(NSSet *)paths { [self reloadData]; }
 - (void)deleteItemsAtIndexPaths:(NSSet *)paths { [self reloadData]; }
@@ -472,11 +697,7 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
                 NSCollectionViewItem *item=_items[path];
                 if (!item && [self mineValidPath:path]) {
                     if (_dataSource) item=[_dataSource collectionView:self itemForRepresentedObjectAtIndexPath:path];
-                    else {
-                        Class type=_itemPrototype ? [_itemPrototype class] : MineCollectionItem.class;
-                        item=[[[type alloc] initWithNibName:_itemPrototype.nibName bundle:_itemPrototype.nibBundle] autorelease];
-                        item.representedObject=_content[path.item];
-                    }
+                    else item=[[self newItemForRepresentedObject:_content[path.item]] autorelease];
                     if (![item isKindOfClass:NSCollectionViewItem.class] || !item.view) continue;
                     [item mineSetCollection:self]; item.selected=[_selectionIndexPaths containsObject:path]; _items[path]=item;
                     if ([_delegate respondsToSelector:@selector(collectionView:willDisplayItem:forRepresentedObjectAtIndexPath:)])
@@ -497,6 +718,105 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
         }
     } @finally { _layingOut=NO; }
 }
+- (NSSize)minItemSize { return _minItemSize; }
+- (void)setMinItemSize:(NSSize)size {
+    _minItemSize=size;
+    if (!_dataSource && size.width>0 && size.height>0 && [_layout isKindOfClass:NSCollectionViewFlowLayout.class])
+        ((NSCollectionViewFlowLayout *)_layout).itemSize=size;
+    [self mineInvalidateCollectionLayout];
+}
+- (NSSize)maxItemSize { return _maxItemSize; }
+- (void)setMaxItemSize:(NSSize)size { _maxItemSize=size; [self mineInvalidateCollectionLayout]; }
+- (NSUInteger)maxNumberOfRows { return _maxNumberOfRows; }
+- (void)setMaxNumberOfRows:(NSUInteger)rows { _maxNumberOfRows=rows; [self mineInvalidateCollectionLayout]; }
+- (NSUInteger)maxNumberOfColumns { return _maxNumberOfColumns; }
+- (void)setMaxNumberOfColumns:(NSUInteger)cols { _maxNumberOfColumns=cols; [self mineInvalidateCollectionLayout]; }
+- (NSView *)backgroundView { return _backgroundView; }
+- (void)setBackgroundView:(NSView *)view {
+    if (_backgroundView==view) return;
+    [_backgroundView removeFromSuperview];
+    [_backgroundView release];
+    _backgroundView=[view retain];
+    if (_backgroundView) {
+        _backgroundView.frame=self.bounds;
+        [self addSubview:_backgroundView positioned:NSWindowBelow relativeTo:nil];
+    }
+}
+- (BOOL)backgroundViewScrollsWithContent { return _backgroundViewScrollsWithContent; }
+- (void)setBackgroundViewScrollsWithContent:(BOOL)flag { _backgroundViewScrollsWithContent=!!flag; }
+- (NSCollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath) return nil;
+    if (!_layingOut && _layoutInvalid && _layout) {
+        _layingOut=YES;
+        @try { _layoutInvalid=NO; _viewport=[self mineViewportSize]; [_layout prepareLayout]; }
+        @finally { _layingOut=NO; }
+    }
+    return [_layout layoutAttributesForItemAtIndexPath:indexPath];
+}
+- (NSCollectionViewLayoutAttributes *)layoutAttributesForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)indexPath {
+    if (!kind || !indexPath) return nil;
+    if (!_layingOut && _layoutInvalid && _layout) {
+        _layingOut=YES;
+        @try { _layoutInvalid=NO; _viewport=[self mineViewportSize]; [_layout prepareLayout]; }
+        @finally { _layingOut=NO; }
+    }
+    return [_layout layoutAttributesForSupplementaryViewOfKind:kind atIndexPath:indexPath];
+}
+- (NSView *)supplementaryViewForElementKind:(NSString *)kind atIndexPath:(NSIndexPath *)path {
+    [self layoutSubtreeIfNeeded];
+    return kind && path ? _supplementaryViews[@[kind,path]] : nil;
+}
+- (NSArray *)visibleSupplementaryViewsOfKind:(NSString *)kind {
+    [self layoutSubtreeIfNeeded];
+    NSMutableArray *result=[NSMutableArray array];
+    for (NSArray *key in _supplementaryViews) if ([key[0] isEqual:kind]) [result addObject:_supplementaryViews[key]];
+    return result;
+}
+- (NSSet *)indexPathsForVisibleSupplementaryElementsOfKind:(NSString *)kind {
+    [self layoutSubtreeIfNeeded];
+    NSMutableSet *result=[NSMutableSet set];
+    for (NSArray *key in _supplementaryViews) if ([key[0] isEqual:kind]) [result addObject:key[1]];
+    return result;
+}
+- (NSRect)frameForItemAtIndex:(NSUInteger)index withNumberOfItems:(NSUInteger)numberOfItems {
+    if (!numberOfItems || index>=numberOfItems) return NSZeroRect;
+    NSInteger count=[self numberOfItemsInSection:0];
+    if (_layout && (NSInteger)numberOfItems==count) {
+        NSCollectionViewLayoutAttributes *entry=[self layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:(NSInteger)index inSection:0]];
+        if (entry) return entry.frame;
+    }
+    CGFloat itemW=_minItemSize.width>0 ? _minItemSize.width : (_maxItemSize.width>0 ? _maxItemSize.width : 50.0);
+    CGFloat itemH=_minItemSize.height>0 ? _minItemSize.height : (_maxItemSize.height>0 ? _maxItemSize.height : 50.0);
+    if ([_layout isKindOfClass:NSCollectionViewFlowLayout.class]) {
+        NSCollectionViewFlowLayout *flow=(NSCollectionViewFlowLayout *)_layout;
+        if (flow.itemSize.width>0) itemW=flow.itemSize.width;
+        if (flow.itemSize.height>0) itemH=flow.itemSize.height;
+    }
+    CGFloat availW=std::max<CGFloat>(itemW,[self mineViewportSize].width);
+    NSUInteger cols=std::max<NSUInteger>(1,(NSUInteger)std::floor(availW/std::max<CGFloat>(1.0,itemW)));
+    if (_maxNumberOfColumns>0 && cols>_maxNumberOfColumns) cols=_maxNumberOfColumns;
+    if (_maxNumberOfRows>0) {
+        NSUInteger minCols=(numberOfItems+_maxNumberOfRows-1)/_maxNumberOfRows;
+        if (cols<minCols && (!_maxNumberOfColumns || minCols<=_maxNumberOfColumns)) cols=minCols;
+    }
+    return NSMakeRect((index%cols)*itemW,(index/cols)*itemH,itemW,itemH);
+}
+- (NSRect)frameForItemAtIndex:(NSUInteger)index {
+    return [self frameForItemAtIndex:index withNumberOfItems:(NSUInteger)[self numberOfItemsInSection:0]];
+}
+- (NSCollectionViewItem *)itemAtIndex:(NSUInteger)index {
+    return [self itemAtIndexPath:[NSIndexPath indexPathForItem:(NSInteger)index inSection:0]];
+}
+- (void)selectAll:(id)sender {
+    (void)sender;
+    if (!_selectable) return;
+    NSMutableSet *all=[NSMutableSet set];
+    for (NSInteger s=0;s<self.numberOfSections;++s)
+        for (NSInteger i=0;i<[self numberOfItemsInSection:s];++i)
+            [all addObject:[NSIndexPath indexPathForItem:i inSection:s]];
+    self.selectionIndexPaths=all;
+}
+- (void)deselectAll:(id)sender { (void)sender; self.selectionIndexPaths=[NSSet set]; }
 - (NSArray *)visibleItems { [self layoutSubtreeIfNeeded]; return _items.allValues; }
 - (NSSet *)indexPathsForVisibleItems { [self layoutSubtreeIfNeeded]; return [NSSet setWithArray:_items.allKeys]; }
 - (NSCollectionViewItem *)itemAtIndexPath:(NSIndexPath *)path { [self layoutSubtreeIfNeeded]; return path ? _items[path] : nil; }
@@ -591,7 +911,8 @@ FLOW_SET(BOOL,SectionFootersPinToVisibleBounds,_sectionFootersPinToVisibleBounds
 - (void)dealloc {
     [_layout mineSetCollectionView:nil]; [_layout release];
     [_items release]; [_supplementaryViews release]; [_classes release]; [_nibs release]; [_pools release];
-    [_selectionIndexPaths release]; [_content release]; [_backgroundColors release]; [_itemPrototype release];
+    [_suppClasses release]; [_suppNibs release]; [_suppPools release];
+    [_selectionIndexPaths release]; [_content release]; [_backgroundColors release]; [_itemPrototype release]; [_backgroundView release];
     [super dealloc];
 }
 @end

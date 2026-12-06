@@ -18,7 +18,17 @@ int main(void) {
             isEqual:@"a%20/%C3%A9%3F"]);
         CHECK([@"%FF" stringByRemovingPercentEncoding] == nil &&
               [@"%2" stringByRemovingPercentEncoding] == nil);
+        CHECK([[@"中+%E9%20x" stringByReplacingPercentEscapesUsingEncoding:NSISOLatin1StringEncoding]
+               isEqual:@"中+é x"]);
+        CHECK([[@"café /" stringByAddingPercentEscapesUsingEncoding:NSISOLatin1StringEncoding]
+               isEqual:@"caf%E9%20/"]);
+        CHECK([@"%3中" stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] == nil);
         NSURL *base = [NSURL URLWithString:@"http://u:p@example.test:8010/a/b/c?old"];
+        NSData *relativeData = [@"../%E4%B8%AD?q=%26" dataUsingEncoding:NSUTF8StringEncoding];
+        NSURL *dataURL = [NSURL URLWithDataRepresentation:relativeData relativeToURL:base];
+        CHECK([dataURL.absoluteString isEqual:@"http://u:p@example.test:8010/a/%E4%B8%AD?q=%26"]);
+        CHECK(dataURL.baseURL == base && [dataURL.dataRepresentation isEqual:relativeData]);
+        CHECK(![NSURL URLWithDataRepresentation:[NSData dataWithBytes:"\xff" length:1] relativeToURL:nil]);
         NSDictionary *cases = @{
             @"../d" : @"http://u:p@example.test:8010/a/d",
             @"./" : @"http://u:p@example.test:8010/a/b/",
@@ -47,6 +57,11 @@ int main(void) {
             [NSURLQueryItem queryItemWithName:@"x" value:nil]
         ];
         CHECK([c.string isEqual:@"https://[::1]/%E4%B8%AD%20%E6%96%87?x%26y=a%3Db+&x#ok"]);
+        CHECK([c.percentEncodedQueryItems[0].name isEqual:@"x%26y"] &&
+              [c.percentEncodedQueryItems[0].value isEqual:@"a%3Db+"]);
+        c.percentEncodedQueryItems = @[[NSURLQueryItem queryItemWithName:@"x%2By" value:@"a=b%26c"]];
+        CHECK([c.percentEncodedQuery isEqual:@"x%2By=a=b%26c"] &&
+              [c.queryItems[0].name isEqual:@"x+y"] && [c.queryItems[0].value isEqual:@"a=b&c"]);
         NSURL *u = [NSURL fileURLWithPath:@"a b/../c#1"
                               isDirectory:NO
                             relativeToURL:[NSURL fileURLWithPath:@"/tmp/f" isDirectory:YES]];

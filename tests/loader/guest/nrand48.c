@@ -31,6 +31,14 @@ int main(void) {
         for(unsigned j=0;j<16;j++) {errno=EBUSY;long value=nrand48(s);CHECK(value==vectors[i].steps[j].value);CHECK(!memcmp(s,vectors[i].steps[j].state,sizeof(s)));CHECK(errno==EBUSY);}
     }
     srand(1);int previous=rand();srand(1);
+    const unsigned int seeds[] = {0, 1, 2147483647u, 4294967295u};
+    const unsigned int next[] = {520932930u, 16807u, 0, 16807u};
+    for (unsigned int i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i) {
+        unsigned int seed = seeds[i];
+        errno = EDOM;
+        const int value = rand_r(&seed);
+        CHECK((unsigned int)value == next[i] && seed == next[i] && errno == EDOM);
+    }
     for(unsigned i=0;i<65536;i++) {
         struct {unsigned short before,s[3],after;} state={0xa123,{(unsigned short)i,(unsigned short)(i*17),(unsigned short)(i^0xa55a)},0xc789};
         unsigned short expected[3];memcpy(expected,state.s,sizeof(expected));long value=oracle(expected);errno=EDOM;
@@ -39,5 +47,19 @@ int main(void) {
     CHECK(rand()==previous);
     unsigned short first[3]={0x330e,7,9},second[3]={0x330e,7,9},other[3]={99,111,222},expected[3]={99,111,222};
     for(unsigned i=0;i<1000;i++){long value=nrand48(first);CHECK(nrand48(other)==oracle(expected));CHECK(nrand48(second)==value);CHECK(!memcmp(first,second,sizeof(first)));}
+    unsigned short seed[3]={0x330e,0xabcd,0x1234};
+    srand48(0x1234abcd);
+    CHECK(lrand48()==oracle(seed));
+    CHECK(drand48()==erand48(seed));
+    CHECK(mrand48()==jrand48(seed));
+    unsigned short parameters[7]={1,0,0,1,0,0,3};
+    lcong48(parameters);
+    CHECK(drand48()==4*0x1p-48);
+    unsigned short custom[3]={2,0,0};
+    CHECK(erand48(custom)==5*0x1p-48 && custom[0]==5);
+    unsigned short replacement[3]={0,0,0};
+    unsigned short *previousSeed=seed48(replacement);
+    CHECK(previousSeed[0]==4 && previousSeed[1]==0 && previousSeed[2]==0);
+    CHECK(drand48()==11*0x1p-48);
     printf("nrand48:%u checks host vectors limb-carry oracle caller state bounds errno and independent streams\n",checks);return 0;
 }

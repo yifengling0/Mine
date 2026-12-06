@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "scope": "Mine CoreTransferable Swift framework",
+  "licenses": [
+    {
+      "path": "LICENSE",
+      "sha256": "fee81b7222f70b1f8955a88fc07b9ca84853e782e305f9799b3e9aa29df49e18"
+    }
+  ],
+  "shared_inputs": [],
+  "overlays": {
+    "CoreTransferable": {
+      "source": {
+        "path": "src/frameworks/CoreTransferable/Swift/CoreTransferable.swift",
+        "sha256": "7925c668ac34e71f51a555a96fdc0f43c9f103a86090078878e2ebaffa1c5be9"
+      }
+    }
+  }
+}

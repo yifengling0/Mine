@@ -29,6 +29,22 @@ struct msghdr {
     socklen_t msg_controllen;
     int msg_flags;
 };
+typedef uint32_t sae_associd_t;
+typedef uint32_t sae_connid_t;
+#define SAE_ASSOCID_ANY 0
+#define SAE_ASSOCID_ALL UINT32_MAX
+#define SAE_CONNID_ANY 0
+#define SAE_CONNID_ALL UINT32_MAX
+#define CONNECT_RESUME_ON_READ_WRITE 0x1
+#define CONNECT_DATA_IDEMPOTENT 0x2
+#define CONNECT_DATA_AUTHENTICATED 0x4
+typedef struct sa_endpoints {
+    unsigned int sae_srcif;
+    const struct sockaddr *sae_srcaddr;
+    socklen_t sae_srcaddrlen;
+    const struct sockaddr *sae_dstaddr;
+    socklen_t sae_dstaddrlen;
+} sa_endpoints_t;
 #define AF_UNSPEC 0
 #define AF_UNIX 1
 #define AF_INET 2
@@ -67,6 +83,9 @@ __BEGIN_DECLS
 int socket(int, int, int);
 int bind(int, const struct sockaddr *, socklen_t);
 int connect(int, const struct sockaddr *, socklen_t);
+int connectx(int, const sa_endpoints_t *, sae_associd_t, unsigned int, const struct iovec *,
+             unsigned int, size_t *, sae_connid_t *);
+int disconnectx(int, sae_associd_t, sae_connid_t);
 int accept(int, struct sockaddr *, socklen_t *);
 int listen(int, int);
 int shutdown(int, int);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #import "FoundationPrivate.h"
+#import "MineRunLoop.h"
 #import "MineURLTransfer.h"
 #include "MineProxy.hpp"
 #include <Block.h>
@@ -21,12 +22,19 @@
 #include <time.h>
 #include <unistd.h>
 #include <vector>
+const int64_t NSURLSessionTransferSizeUnknown = -1;
 NSString *const NSURLErrorFailingURLErrorKey = @"NSErrorFailingURLKey",
                 *const NSURLErrorFailingURLStringErrorKey = @"NSErrorFailingURLStringKey",
                 *const NSURLErrorFailingURLPeerTrustErrorKey = @"NSURLErrorFailingURLPeerTrustErrorKey";
 NSString *const NSURLErrorBackgroundTaskCancelledReasonKey = @"NSURLErrorBackgroundTaskCancelledReasonKey";
 NSString *const NSURLSessionDownloadTaskResumeData = @"NSURLSessionDownloadTaskResumeData";
 static constexpr NSUInteger maxDownloadResumeData = 64 * 1024;
+
+@interface NSURLSession (MineConnections)
+- (NSInteger)mineAcquireConnectionForHost:(NSString *)host deadline:(double)deadline cancelled:(BOOL (^)(void))cancelled;
+- (void)mineReleaseConnectionForHost:(NSString *)host;
+@end
+
 namespace {
 using DataReply = void (^)(NSData *, NSURLResponse *, NSError *);
 using FileReply = void (^)(NSURL *, NSURLResponse *, NSError *);
@@ -155,7 +163,8 @@ int streamBytes(void *context,const void *bytes,size_t length) {
 }
 NSData *transfer(NSURLRequest *initial, NSURLSessionConfiguration *config, uintptr_t handle,
                  int output, void (^progress)(NSURLRequest *), NSURLResponse **response,
-                 NSError **err, id<MineURLTransferClient> observer=nil) {
+                 NSError **err, id<MineURLTransferClient> observer=nil, NSURLSession *session=nil,
+                 BOOL (^cancelled)(void)=nil) {
     NSMutableURLRequest *request = [[initial mutableCopy] autorelease];
     auto failure = [&](NSInteger code, NSString *message) -> NSData * {
         if (err)
@@ -224,7 +233,7 @@ NSData *transfer(NSURLRequest *initial, NSURLSessionConfiguration *config, uintp
         if (!http(u))
             return failure(NSURLErrorUnsupportedURL,
                            @"Unsupported URL scheme or missing HTTP host");
-        if (!config.allowsCellularAccess && defaultRouteUsesCellular())
+        if ((!config.allowsCellularAccess || !request.allowsCellularAccess) && defaultRouteUsesCellular())
             return failure(NSURLErrorDataNotAllowed, @"Cellular network access is disabled");
         BOOL useCookies = config.HTTPShouldSetCookies && request.HTTPShouldHandleCookies &&
                           config.HTTPCookieStorage;
@@ -267,8 +276,25 @@ NSData *transfer(NSURLRequest *initial, NSURLSessionConfiguration *config, uintp
         if (output >= 0 && !observer && (ftruncate(output, 0) || lseek(output, 0, SEEK_SET) < 0))
             return failure(NSURLErrorCannotWriteToFile, @"Unable to reset download");
         mine_http_response reply = {};
-        int rc=observer ? mine_http_perform_stream(handle,&spec,&reply,&callbacks)
-                        : mine_http_perform(handle,&spec,&reply);
+        NSString *host = [u.host.lowercaseString copy];
+        double connectionDeadline = session && spec.timeout > 0 ? monotonicTime() + spec.timeout : 0;
+        NSInteger acquire = [session mineAcquireConnectionForHost:host deadline:connectionDeadline cancelled:cancelled];
+        if (acquire) {
+            [host release];
+            return failure(acquire,nil);
+        }
+        int rc;
+        @try {
+            if (connectionDeadline > 0) {
+                spec.timeout = connectionDeadline - monotonicTime();
+                if (spec.timeout <= 0) return failure(NSURLErrorTimedOut,nil);
+            }
+            rc = observer ? mine_http_perform_stream(handle,&spec,&reply,&callbacks)
+                          : mine_http_perform(handle,&spec,&reply);
+        } @finally {
+            [session mineReleaseConnectionForHost:host];
+            [host release];
+        }
         if(client.exception){if(err)*err=client.exception;return nil;}
         if (rc)
             return failure(rc, reply.diagnostic ? [NSString stringWithUTF8String:reply.diagnostic]
@@ -283,9 +309,11 @@ NSData *transfer(NSURLRequest *initial, NSURLSessionConfiguration *config, uintp
             NSArray *cookies =
                 [NSHTTPCookie cookiesWithResponseHeaderFields:@{@"Set-Cookie" : rawCookies}
                                                        forURL:u];
-            [config.HTTPCookieStorage setCookies:cookies
-                                          forURL:u
-                                 mainDocumentURL:request.mainDocumentURL ?: initial.URL];
+            NSURL *main = request.mainDocumentURL ?: initial.URL;
+            if (session)
+                [config.HTTPCookieStorage mineSetCookies:cookies forURL:u mainDocumentURL:main configuration:config];
+            else
+                [config.HTTPCookieStorage setCookies:cookies forURL:u mainDocumentURL:main];
         }
         NSString *location = [r valueForHTTPHeaderField:@"Location"];
         if (location.length && (reply.status == 301 || reply.status == 302 || reply.status == 303 ||
@@ -525,6 +553,8 @@ static int claimDownloadPartial(MineDownloadResume *resume, NSURL *temporary) {
         _timeoutIntervalForRequest = 60;
         _timeoutIntervalForResource = 7 * 24 * 3600;
         _HTTPShouldSetCookies = YES;
+        _HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain;
+        _HTTPMaximumConnectionsPerHost = 6;
         _allowsCellularAccess = YES;
         _HTTPCookieStorage = [NSHTTPCookieStorage.sharedHTTPCookieStorage retain];
     }
@@ -543,10 +573,14 @@ static int claimDownloadPartial(MineDownloadResume *resume, NSURL *temporary) {
     c.timeoutIntervalForRequest = _timeoutIntervalForRequest;
     c.timeoutIntervalForResource = _timeoutIntervalForResource;
     c.HTTPShouldSetCookies = _HTTPShouldSetCookies;
+    c.HTTPShouldUsePipelining = _HTTPShouldUsePipelining;
+    c.HTTPCookieAcceptPolicy = _HTTPCookieAcceptPolicy;
+    c.HTTPMaximumConnectionsPerHost = _HTTPMaximumConnectionsPerHost;
     c.allowsCellularAccess = _allowsCellularAccess;
     c.HTTPCookieStorage = _HTTPCookieStorage;
     c.HTTPAdditionalHeaders = _HTTPAdditionalHeaders;
     c.connectionProxyDictionary = _connectionProxyDictionary;
+    c.protocolClasses = _protocolClasses;
     c.requestCachePolicy = _requestCachePolicy;
     return c;
 }
@@ -554,6 +588,7 @@ static int claimDownloadPartial(MineDownloadResume *resume, NSURL *temporary) {
     [_HTTPCookieStorage release];
     [_HTTPAdditionalHeaders release];
     [_connectionProxyDictionary release];
+    [_protocolClasses release];
     [super dealloc];
 }
 @end
@@ -567,9 +602,13 @@ static int claimDownloadPartial(MineDownloadResume *resume, NSURL *temporary) {
 @interface NSURLSession (MineTasks)
 - (void)mineFinished:(NSURLSessionTask *)task;
 @end
+@interface NSURLSessionUploadTask : NSURLSessionDataTask
+@end
 @implementation NSURLSession {
     NSURLSessionConfiguration *_config;
     NSMutableSet *_tasks;
+    NSCondition *_connectionCondition;
+    NSMutableDictionary<NSString *, NSNumber *> *_hostConnections;
     NSUInteger _serial;
     BOOL _closed, _notified;
 }
@@ -598,7 +637,35 @@ static NSURLSession *shared;
     if (!q)
         s->_delegateQueue.maxConcurrentOperationCount = 1;
     s->_tasks = [NSMutableSet new];
+    s->_connectionCondition = [NSCondition new];
+    s->_hostConnections = [NSMutableDictionary new];
     return s;
+}
+- (NSInteger)mineAcquireConnectionForHost:(NSString *)host deadline:(double)deadline cancelled:(BOOL (^)(void))cancelled {
+    [_connectionCondition lock];
+    @try {
+        NSInteger limit = std::max(1L, (long)_config.HTTPMaximumConnectionsPerHost);
+        for (;;) {
+            if (cancelled && cancelled()) return NSURLErrorCancelled;
+            double remaining = deadline > 0 ? deadline - monotonicTime() : 0.1;
+            if (remaining <= 0) return NSURLErrorTimedOut;
+            NSInteger active = _hostConnections[host].integerValue;
+            if (active < limit) {
+                _hostConnections[host] = @(active + 1);
+                return 0;
+            }
+            [_connectionCondition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:std::min(0.1,remaining)]];
+        }
+    } @finally { [_connectionCondition unlock]; }
+}
+- (void)mineReleaseConnectionForHost:(NSString *)host {
+    [_connectionCondition lock];
+    @try {
+        NSInteger active = _hostConnections[host].integerValue;
+        if (active > 1) _hostConnections[host] = @(active - 1);
+        else [_hostConnections removeObjectForKey:host];
+        [_connectionCondition broadcast];
+    } @finally { [_connectionCondition unlock]; }
 }
 - (NSURLSessionConfiguration *)configuration {
     return [[_config copy] autorelease];
@@ -631,6 +698,24 @@ static NSURLSession *shared;
                                                       cachePolicy:_config.requestCachePolicy
                                                   timeoutInterval:_config.timeoutIntervalForRequest]
                    completionHandler:b];
+}
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)r fromData:(NSData *)bodyData completionHandler:(DataReply)b {
+    NSMutableURLRequest *req = r ? [[r mutableCopy] autorelease] : nil;
+    if (req && bodyData) req.HTTPBody = bodyData;
+    return [self mineTask:NSURLSessionUploadTask.class request:req data:b file:nil];
+}
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)r fromData:(NSData *)bodyData {
+    return [self uploadTaskWithRequest:r fromData:bodyData completionHandler:nil];
+}
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)r fromFile:(NSURL *)fileURL completionHandler:(DataReply)b {
+    NSData *data = fileURL ? [NSData dataWithContentsOfURL:fileURL] : nil;
+    return [self uploadTaskWithRequest:r fromData:data completionHandler:b];
+}
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)r fromFile:(NSURL *)fileURL {
+    return [self uploadTaskWithRequest:r fromFile:fileURL completionHandler:nil];
+}
+- (NSURLSessionUploadTask *)uploadTaskWithStreamedRequest:(NSURLRequest *)r {
+    return [self mineTask:NSURLSessionUploadTask.class request:r data:nil file:nil];
 }
 - (NSURLSessionDownloadTask *)downloadTaskWithRequest:(NSURLRequest *)r
                                     completionHandler:(FileReply)b {
@@ -700,8 +785,61 @@ static NSURLSession *shared;
     for (NSURLSessionTask *t in tasks)
         [t cancel];
 }
+- (void)getAllTasksWithCompletionHandler:(void (^)(NSArray *))completionHandler {
+    if (!completionHandler)
+        return;
+    NSArray *tasks;
+    @synchronized(self) {
+        tasks = [[_tasks.allObjects copy] autorelease];
+    }
+    void (^copied)(NSArray *) = Block_copy(completionHandler);
+    [_delegateQueue addOperationWithBlock:^{
+        copied(tasks);
+        Block_release(copied);
+    }];
+}
+- (void)getTasksWithCompletionHandler:(void (^)(NSArray *, NSArray *, NSArray *))completionHandler {
+    if (!completionHandler)
+        return;
+    NSMutableArray *dataTasks = [NSMutableArray array];
+    NSMutableArray *uploadTasks = [NSMutableArray array];
+    NSMutableArray *downloadTasks = [NSMutableArray array];
+    @synchronized(self) {
+        for (NSURLSessionTask *t in _tasks) {
+            if ([t isKindOfClass:NSURLSessionDownloadTask.class]) [downloadTasks addObject:t];
+            else if ([t isKindOfClass:NSURLSessionUploadTask.class]) [uploadTasks addObject:t];
+            else [dataTasks addObject:t];
+        }
+    }
+    NSArray *d = [[dataTasks copy] autorelease];
+    NSArray *u = [[uploadTasks copy] autorelease];
+    NSArray *dl = [[downloadTasks copy] autorelease];
+    void (^copied)(NSArray *, NSArray *, NSArray *) = Block_copy(completionHandler);
+    [_delegateQueue addOperationWithBlock:^{
+        copied(d, u, dl);
+        Block_release(copied);
+    }];
+}
+- (void)flushWithCompletionHandler:(void (^)(void))completionHandler {
+    if (!completionHandler) return;
+    void (^copied)(void) = Block_copy(completionHandler);
+    [_delegateQueue addOperationWithBlock:^{
+        copied();
+        Block_release(copied);
+    }];
+}
+- (void)resetWithCompletionHandler:(void (^)(void))completionHandler {
+    if (!completionHandler) return;
+    void (^copied)(void) = Block_copy(completionHandler);
+    [_delegateQueue addOperationWithBlock:^{
+        copied();
+        Block_release(copied);
+    }];
+}
 - (void)dealloc {
     [_sessionDescription release];
+    [_connectionCondition release];
+    [_hostConnections release];
     [_config release];
     [_tasks release];
     [_delegate release];
@@ -865,7 +1003,7 @@ const float NSURLSessionTaskPriorityLow=0.25f, NSURLSessionTaskPriorityDefault=0
                       [old release];
                   }
                 },
-                &response, &failure, stream);
+                &response, &failure, stream, _session, ^BOOL { @synchronized(self) { return _cancelled; } });
         }
         if (stream) {
             response = response ?: stream->response;
@@ -1012,10 +1150,144 @@ const float NSURLSessionTaskPriorityLow=0.25f, NSURLSessionTaskPriorityDefault=0
 @end
 @implementation NSURLSessionDataTask
 @end
+@implementation NSURLSessionUploadTask
+@end
 @implementation NSURLSessionDownloadTask
 - (void)cancelByProducingResumeData:(ResumeReply)reply { [self mineCancelWithResumeReply:reply]; }
 @end
-@implementation NSURLConnection
+@interface MineConnectionSource : MineRunLoopParticipant
+@property(copy) void (^delivery)(void);
+@end
+@implementation MineConnectionSource
+- (void)performActivity:(NSUInteger)activity {
+    void (^deliver)(void) = [self.delivery copy];
+    if (deliver) {
+        @try { deliver(); }
+        @finally { Block_release(deliver); }
+    }
+}
+- (void)dealloc { [_delivery release]; [super dealloc]; }
+@end
+
+@implementation NSURLConnection {
+    id<NSURLConnectionDataDelegate> _delegate;
+    NSOperationQueue *_queue;
+    MineConnectionSource *_source;
+    NSURLSessionDataTask *_task;
+    BOOL _scheduled, _started, _finished;
+}
++ (BOOL)canHandleRequest:(NSURLRequest *)request {
+    return request.URL.fileURL || http(request.URL);
+}
++ (instancetype)connectionWithRequest:(NSURLRequest *)request delegate:(id)delegate {
+    return [[[self alloc] initWithRequest:request delegate:delegate] autorelease];
+}
+- (instancetype)initWithRequest:(NSURLRequest *)request delegate:(id)delegate {
+    return [self initWithRequest:request delegate:delegate startImmediately:YES];
+}
+- (instancetype)initWithRequest:(NSURLRequest *)request delegate:(id)delegate startImmediately:(BOOL)start {
+    if ((self = [super init])) {
+        if (!request) { [self release]; return nil; }
+        _originalRequest = [request copy];
+        _delegate = [delegate retain];
+        _source = [MineConnectionSource new];
+        if (start) [self start];
+    }
+    return self;
+}
+- (NSURLRequest *)currentRequest {
+    @synchronized(self) { return _task.currentRequest ?: _originalRequest; }
+}
+- (void)setDelegateQueue:(NSOperationQueue *)queue {
+    @synchronized(self) {
+        if (_started || (queue && _scheduled))
+            mineRaise(NSInvalidArgumentException, @"Set the delegate queue before scheduling or starting the connection");
+        [queue retain]; [_queue release]; _queue = queue;
+    }
+}
+- (void)scheduleInRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode {
+    @synchronized(self) {
+        if (!loop || !mode || _finished) return;
+        if (_queue) mineRaise(NSInvalidArgumentException, @"Connection already has a delegate queue");
+        _scheduled = YES;
+        [loop mineRegister:_source mode:mode];
+    }
+}
+- (void)unscheduleFromRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode {
+    @synchronized(self) { [loop mineRemove:_source mode:mode]; }
+}
+- (void)mineEndDelivery {
+    _finished = YES;
+    [_source invalidate];
+    _source.delivery = nil;
+    [_delegate release];
+    _delegate = nil;
+}
+- (void)mineDeliverData:(NSData *)data response:(NSURLResponse *)response error:(NSError *)error {
+    id<NSURLConnectionDataDelegate> delegate;
+    @synchronized(self) {
+        if (_finished || !_delegate) return;
+        delegate = [[_delegate retain] autorelease];
+    }
+    @try {
+        if (error) {
+            if ([delegate respondsToSelector:@selector(connection:didFailWithError:)])
+                [delegate connection:self didFailWithError:error];
+            return;
+        }
+        if (response && [delegate respondsToSelector:@selector(connection:didReceiveResponse:)])
+            [delegate connection:self didReceiveResponse:response];
+        @synchronized(self) { if (_finished) return; }
+        if (data.length && [delegate respondsToSelector:@selector(connection:didReceiveData:)])
+            [delegate connection:self didReceiveData:data];
+        @synchronized(self) { if (_finished) return; }
+        if ([delegate respondsToSelector:@selector(connectionDidFinishLoading:)])
+            [delegate connectionDidFinishLoading:self];
+    } @finally {
+        @synchronized(self) { [self mineEndDelivery]; }
+    }
+}
+- (void)start {
+    @synchronized(self) {
+        if (_started || _finished) return;
+        _started = YES;
+        if (!_scheduled && !_queue)
+            [self scheduleInRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
+        _task = [[NSURLSession.sharedSession dataTaskWithRequest:_originalRequest
+            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                @synchronized(self) {
+                    if (_finished) return;
+                    if (!_delegate) { [self mineEndDelivery]; return; }
+                    void (^deliver)(void) = ^{ [self mineDeliverData:data response:response error:error]; };
+                    if (_queue) [_queue addOperationWithBlock:deliver];
+                    else {
+                        _source.delivery = deliver;
+                        [_source signalSourceAndWakeLoops];
+                    }
+                }
+            }] retain];
+        [_task resume];
+    }
+}
+- (void)cancel {
+    @synchronized(self) {
+        if (_finished) return;
+        [_task cancel];
+        [self mineEndDelivery];
+    }
+}
++ (void)sendAsynchronousRequest:(NSURLRequest *)request queue:(NSOperationQueue *)queue
+              completionHandler:(void (^)(NSURLResponse *, NSData *, NSError *))handler {
+    if (!queue || !handler) mineRaise(NSInvalidArgumentException, @"An operation queue and completion handler are required");
+    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [queue addOperationWithBlock:^{ handler(response, data, error); }];
+    }] resume];
+}
+- (void)dealloc {
+    [_source invalidate];
+    [_source release]; [_task release]; [_originalRequest release]; [_delegate release]; [_queue release];
+    [super dealloc];
+}
 + (NSData *)sendSynchronousRequest:(NSURLRequest *)r
                  returningResponse:(NSURLResponse **)response
                              error:(NSError **)err {

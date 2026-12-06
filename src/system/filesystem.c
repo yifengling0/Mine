@@ -14,6 +14,8 @@
 #include <sys/statvfs.h>
 #include <sys/mount.h>
 #include <sys/xattr.h>
+#include <sys/time.h>
+#include <sys/uio.h>
 #include <poll.h>
 #include <unistd.h>
 _Static_assert(sizeof(struct stat) == sizeof(struct mine_stat64), "Darwin stat64");
@@ -40,6 +42,11 @@ extern ssize_t mine_host_pwrite(int, const void *, size_t, off_t);
 extern int mine_host_access(const char *, int);
 extern int mine_host_unlinkat(int, const char *, int);
 extern int mine_host_chdir(const char *);
+extern int mine_host_pthread_chdir_np(const char *);
+extern int mine_host_pthread_fchdir_np(int);
+
+int pthread_chdir_np(const char *path) { return mine_host_pthread_chdir_np(path); }
+int pthread_fchdir_np(int fd) { return mine_host_pthread_fchdir_np(fd); }
 extern int mine_host_chown(const char *, uid_t, gid_t);
 extern int mine_host_fchown(int, uid_t, gid_t);
 extern char *mine_host_getcwd(char *, size_t);
@@ -74,8 +81,6 @@ long mine_file_reference_path(const struct mine_file_reference *reference,char *
 extern long mine_host_file_read_attribute(const char *,const char *,void *,uint64_t,unsigned);
 extern int mine_host_file_write_attribute(const char *,const char *,const void *,uint64_t,unsigned);
 extern int mine_host_file_remove_attribute(const char *,const char *,unsigned);
-enum { XattrGet, XattrSet, XattrRemove, XattrList };
-extern long mine_host_xattr(int, const char *, int, const char *, void *, size_t, uint32_t, int);
 long mine_file_read_attribute(const char *path,const char *name,void *bytes,uint64_t capacity,unsigned nofollow) {
     return mine_host_file_read_attribute(path,name,bytes,capacity,nofollow);
 }
@@ -86,34 +91,6 @@ int mine_file_remove_attribute(const char *path,const char *name,unsigned nofoll
     return mine_host_file_remove_attribute(path,name,nofollow);
 }
 
-ssize_t getxattr(const char *path, const char *name, void *data, size_t size, uint32_t position, int options) {
-    return mine_host_xattr(XattrGet, path, -1, name, data, size, position, options);
-}
-ssize_t fgetxattr(int fd, const char *name, void *data, size_t size, uint32_t position, int options) {
-    if (fd < 0) { errno = EBADF; return -1; }
-    return mine_host_xattr(XattrGet, NULL, fd, name, data, size, position, options);
-}
-int setxattr(const char *path, const char *name, const void *data, size_t size, uint32_t position, int options) {
-    return (int)mine_host_xattr(XattrSet, path, -1, name, (void *)data, size, position, options);
-}
-int fsetxattr(int fd, const char *name, const void *data, size_t size, uint32_t position, int options) {
-    if (fd < 0) { errno = EBADF; return -1; }
-    return (int)mine_host_xattr(XattrSet, NULL, fd, name, (void *)data, size, position, options);
-}
-int removexattr(const char *path, const char *name, int options) {
-    return (int)mine_host_xattr(XattrRemove, path, -1, name, NULL, 0, 0, options);
-}
-int fremovexattr(int fd, const char *name, int options) {
-    if (fd < 0) { errno = EBADF; return -1; }
-    return (int)mine_host_xattr(XattrRemove, NULL, fd, name, NULL, 0, 0, options);
-}
-ssize_t listxattr(const char *path, char *data, size_t size, int options) {
-    return mine_host_xattr(XattrList, path, -1, NULL, data, size, 0, options);
-}
-ssize_t flistxattr(int fd, char *data, size_t size, int options) {
-    if (fd < 0) { errno = EBADF; return -1; }
-    return mine_host_xattr(XattrList, NULL, fd, NULL, data, size, 0, options);
-}
 extern unsigned mine_host_umask(unsigned);
 extern int mine_host_utimensat(int, const char *, const struct timespec *, int);
 extern long mine_host_pathconf(const char *, int);
@@ -372,4 +349,129 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
     int result = mine_host_poll(fds, count, timeout);
     pthread_testcancel();
     return result;
+}
+extern int mine_host_faccessat(int, const char *, int, int);
+extern int mine_host_fchdir(int);
+extern int mine_host_fchownat(int, const char *, uid_t, gid_t, int);
+extern int mine_host_linkat(int, const char *, int, const char *, int);
+extern int mine_host_symlinkat(const char *, int, const char *);
+extern ssize_t mine_host_readlinkat(int, const char *, char *, size_t);
+extern int mine_host_mkfifoat(int, const char *, mode_t);
+int faccessat(int fd, const char *path, int mode, int flags) {
+    return mine_host_faccessat(fd, path, mode, flags);
+}
+int fchdir(int fd) { return mine_host_fchdir(fd); }
+int fchownat(int fd, const char *path, uid_t owner, gid_t group, int flags) {
+    return mine_host_fchownat(fd, path, owner, group, flags);
+}
+int lchown(const char *path, uid_t owner, gid_t group) {
+    return mine_host_fchownat(AT_FDCWD, path, owner, group, AT_SYMLINK_NOFOLLOW);
+}
+int linkat(int fd1, const char *name1, int fd2, const char *name2, int flags) {
+    return mine_host_linkat(fd1, name1, fd2, name2, flags);
+}
+int symlinkat(const char *target, int fd, const char *path) {
+    return mine_host_symlinkat(target, fd, path);
+}
+ssize_t readlinkat(int fd, const char *path, char *buffer, size_t size) {
+    return mine_host_readlinkat(fd, path, buffer, size);
+}
+int mkfifoat(int fd, const char *path, mode_t mode) {
+    return mine_host_mkfifoat(fd, path, mode);
+}
+int mkfifo(const char *path, mode_t mode) {
+    return mine_host_mkfifoat(AT_FDCWD, path, mode);
+}
+struct mine_legacy_stat {
+    dev_t st_dev;
+    uint32_t st_ino;
+    mode_t st_mode;
+    nlink_t st_nlink;
+    uid_t st_uid;
+    gid_t st_gid;
+    dev_t st_rdev;
+    struct timespec st_atimespec, st_mtimespec, st_ctimespec;
+    off_t st_size;
+    blkcnt_t st_blocks;
+    blksize_t st_blksize;
+    uint32_t st_flags, st_gen;
+    int32_t st_lspare;
+    int64_t st_qspare[2];
+};
+_Static_assert(sizeof(struct mine_legacy_stat) == 120, "Darwin legacy stat ABI");
+
+static void fill_legacy_stat(struct mine_legacy_stat *out, const struct stat *in) {
+    memset(out, 0, sizeof(*out));
+    out->st_dev = in->st_dev;
+    out->st_ino = (uint32_t)in->st_ino;
+    out->st_mode = in->st_mode;
+    out->st_nlink = in->st_nlink;
+    out->st_uid = in->st_uid;
+    out->st_gid = in->st_gid;
+    out->st_rdev = in->st_rdev;
+    out->st_atimespec = in->st_atimespec;
+    out->st_mtimespec = in->st_mtimespec;
+    out->st_ctimespec = in->st_ctimespec;
+    out->st_size = in->st_size;
+    out->st_blocks = in->st_blocks;
+    out->st_blksize = in->st_blksize;
+    out->st_flags = in->st_flags;
+    out->st_gen = in->st_gen;
+}
+int mine_stat_legacy(const char *path, struct mine_legacy_stat *out) __asm("_stat");
+int mine_stat_legacy(const char *path, struct mine_legacy_stat *out) {
+    if (!out) { errno = EFAULT; return -1; }
+    struct stat full;
+    if (stat(path, &full)) return -1;
+    fill_legacy_stat(out, &full);
+    return 0;
+}
+int mine_fstat_legacy(int fd, struct mine_legacy_stat *out) __asm("_fstat");
+int mine_fstat_legacy(int fd, struct mine_legacy_stat *out) {
+    if (!out) { errno = EFAULT; return -1; }
+    struct stat full;
+    if (fstat(fd, &full)) return -1;
+    fill_legacy_stat(out, &full);
+    return 0;
+}
+
+struct mine_legacy_dirent {
+    uint32_t d_ino;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    uint8_t d_namlen;
+    char d_name[256];
+};
+_Static_assert(sizeof(struct mine_legacy_dirent) == 264, "Darwin legacy dirent ABI");
+
+static void fill_legacy_dirent(struct mine_legacy_dirent *out, const struct dirent *in) {
+    out->d_ino = (uint32_t)in->d_ino;
+    out->d_type = in->d_type;
+    size_t len = in->d_namlen < 255 ? in->d_namlen : 255;
+    out->d_namlen = (uint8_t)len;
+    memcpy(out->d_name, in->d_name, len);
+    out->d_name[len] = 0;
+    out->d_reclen = (uint16_t)((8 + len + 1 + 3) & ~(size_t)3);
+}
+DIR *mine_opendir_legacy(const char *path) __asm("_opendir");
+DIR *mine_opendir_legacy(const char *path) { return opendir(path); }
+struct mine_legacy_dirent *mine_readdir_legacy(DIR *dir) __asm("_readdir");
+struct mine_legacy_dirent *mine_readdir_legacy(DIR *dir) {
+    static _Thread_local struct mine_legacy_dirent legacy;
+    struct dirent *entry = readdir(dir);
+    if (!entry) return NULL;
+    fill_legacy_dirent(&legacy, entry);
+    return &legacy;
+}
+int mine_readdir_r_legacy(DIR *dir, struct mine_legacy_dirent *out, struct mine_legacy_dirent **res) __asm("_readdir_r");
+int mine_readdir_r_legacy(DIR *dir, struct mine_legacy_dirent *out, struct mine_legacy_dirent **res) {
+    struct dirent full, *found = NULL;
+    int err = readdir_r(dir, &full, &found);
+    if (!err && found && out) {
+        fill_legacy_dirent(out, found);
+        if (res) *res = out;
+    } else if (res) {
+        *res = NULL;
+    }
+    return err;
 }

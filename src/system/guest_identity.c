@@ -129,6 +129,13 @@ int sysctlbyname(const char *name,void *out,size_t *length,void *update,size_t n
   {"hw.optional.avx1_0",MINE_HARDWARE_AVX1},{"hw.optional.avx2_0",MINE_HARDWARE_AVX2},
   {"machdep.cpu.brand_string",MINE_HARDWARE_CPU_BRAND},
   {"kern.hv_vmm_present",MINE_HARDWARE_HYPERVISOR},
+#if defined(__arm64__)
+  {"hw.optional.arm.FEAT_I8MM",MINE_HARDWARE_ARM_I8MM},
+  {"hw.optional.arm.FEAT_AES",MINE_HARDWARE_ARM_AES},
+  {"hw.optional.arm.FEAT_DotProd",MINE_HARDWARE_ARM_DOTPROD},
+  {"hw.optional.arm.FEAT_BF16",MINE_HARDWARE_ARM_BF16},
+  {"hw.optional.armv8_crc32",MINE_HARDWARE_ARM_CRC32},
+#endif
  };
  for(size_t i=0;i<sizeof(hardware)/sizeof(*hardware);i++)if(!strcmp(name,hardware[i].name))
   return mine_hardware_export(hardware[i].key,out,length,update,n);

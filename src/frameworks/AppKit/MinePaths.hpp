@@ -7,6 +7,7 @@
 #include "../CoreGraphics/MinePathMath.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 namespace mine::path {
 using P = NSPoint;
@@ -345,6 +346,34 @@ inline uint32_t composite(uint32_t dest, uint32_t source, unsigned coverage, boo
     }
     return result;
 }
+inline void rasterRectangularClip(NSRect shape, NSRect pixels, const MineCanvas &canvas, uint8_t *mask) {
+    const int left = NSMinX(pixels), right = NSMaxX(pixels);
+    auto coverageAt = [&](int x) {
+        return std::min(NSMaxX(shape), x + 1.) - std::max(NSMinX(shape), (double)x);
+    };
+    for (int y = NSMinY(pixels); y < NSMaxY(pixels); ++y) {
+        // Match raster()'s four vertical samples and analytic horizontal coverage.
+        unsigned samples = 0;
+        for (int sub = 0; sub < 4; ++sub) {
+            double sampleY = y + (sub + .5) / 4;
+            samples += NSMinY(shape) <= sampleY && sampleY < NSMaxY(shape);
+        }
+        if (!samples) continue;
+        const size_t row = (canvas.height - 1 - y) * canvas.width;
+        const double coverageScale = samples * 63.75;
+        if (!canvas.mask) {
+            std::memset(mask + row + left, (int)(coverageScale + .5), right - left);
+            mask[row + left] = (uint8_t)(coverageAt(left) * coverageScale + .5);
+            mask[row + right - 1] = (uint8_t)(coverageAt(right - 1) * coverageScale + .5);
+            continue;
+        }
+        for (int x = left; x < right; ++x) {
+            const unsigned alpha = (unsigned)(coverageAt(x) * coverageScale + .5);
+            mask[row + x] = (alpha * canvas.mask[row + x] + 127) / 255;
+        }
+    }
+}
+
 inline NSRect raster(const Contours &paths, const MineCanvas &c, bool evenOdd, MinePaint operation,
                      uint8_t *mask) {
     Box box;
@@ -362,6 +391,9 @@ inline NSRect raster(const Contours &paths, const MineCanvas &c, bool evenOdd, M
         return NSZeroRect;
     std::vector<double> coverage(hi - lo);
     std::vector<std::pair<double, int>> hits;
+    const bool copy = operation == MineCopyPath;
+    const uint32_t color = operation == MineStrokePath ? c.stroke : c.fill;
+    const bool replaceCoveredPixel = copy || (color >> 24) == 255;
     for (int row = bottom; row < top; row++) {
         std::fill(coverage.begin(), coverage.end(), 0);
         for (int sub = 0; sub < 4; sub++) {
@@ -393,10 +425,10 @@ inline NSRect raster(const Contours &paths, const MineCanvas &c, bool evenOdd, M
                 continue;
             if (mask)
                 mask[offset + x] = alpha;
+            else if (alpha == 255 && replaceCoveredPixel)
+                c.pixels[offset + x] = color;
             else
-                c.pixels[offset + x] =
-                    composite(c.pixels[offset + x], operation == MineStrokePath ? c.stroke : c.fill,
-                              alpha, operation == MineCopyPath);
+                c.pixels[offset + x] = composite(c.pixels[offset + x], color, alpha, copy);
         }
     }
     return NSMakeRect(lo, bottom, hi - lo, top - bottom);

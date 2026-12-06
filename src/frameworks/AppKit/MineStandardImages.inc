@@ -1,18 +1,26 @@
 /* SPDX-License-Identifier: MIT -- AppKit standard symbols drawn through the normal image painter. */
+NSString *const NSImageNameStatusAvailable = @"NSStatusAvailable";
+NSString *const NSImageNameStatusNone = @"NSStatusNone";
+NSString *const NSImageNameStatusPartiallyAvailable = @"NSStatusPartiallyAvailable";
+NSString *const NSImageNameStatusUnavailable = @"NSStatusUnavailable";
+
 static void iconTriangle(NSBezierPath *path, NSPoint a, NSPoint b, NSPoint c) {
     [path moveToPoint:a]; [path lineToPoint:b]; [path lineToPoint:c]; [path closePath];
 }
 
 static NSImage *additionalStandardSymbol(NSString *name) {
-    enum { Caution, Left, Right, Info, Documents, Reveal, Smart, VolumeHigh, VolumeLow,
-           VolumeMedium, Forward, FavoriteOff, FavoriteOn, GetInfo, Pause, Play, Rewind };
+    enum { Caution, Left, Right, Info, Documents, Folder, Reveal, Smart, VolumeHigh, VolumeLow,
+           VolumeMedium, Forward, FavoriteOff, FavoriteOn, GetInfo, Pause, Play, Rewind,
+           Add, Remove, Locked, Unlocked, Available, NoStatus, Partial, Unavailable };
     NSArray *names = @[NSImageNameCaution, NSImageNameGoLeftTemplate, NSImageNameGoRightTemplate,
-        NSImageNameInfo, NSImageNameMultipleDocuments, NSImageNameRevealFreestandingTemplate,
+        NSImageNameInfo, NSImageNameMultipleDocuments, NSImageNameFolder, NSImageNameRevealFreestandingTemplate,
         NSImageNameSmartBadgeTemplate, NSImageNameTouchBarAudioOutputVolumeHighTemplate,
         NSImageNameTouchBarAudioOutputVolumeLowTemplate, NSImageNameTouchBarAudioOutputVolumeMediumTemplate,
         NSImageNameTouchBarFastForwardTemplate, NSImageNameTouchBarFavoriteOffTemplate,
         NSImageNameTouchBarFavoriteOnTemplate, NSImageNameTouchBarGetInfoTemplate,
-        NSImageNameTouchBarPauseTemplate, NSImageNameTouchBarPlayTemplate, NSImageNameTouchBarRewindTemplate];
+        NSImageNameTouchBarPauseTemplate, NSImageNameTouchBarPlayTemplate, NSImageNameTouchBarRewindTemplate,
+        NSImageNameAddTemplate, NSImageNameRemoveTemplate, NSImageNameLockLockedTemplate, NSImageNameLockUnlockedTemplate,
+        NSImageNameStatusAvailable, NSImageNameStatusNone, NSImageNameStatusPartiallyAvailable, NSImageNameStatusUnavailable];
     NSUInteger symbol = [names indexOfObject:name];
     if (symbol == NSNotFound) return nil;
     NSImage *image = [NSImage imageWithSize:NSMakeSize(16,16) flipped:NO drawingHandler:^BOOL(NSRect rect) {
@@ -54,11 +62,12 @@ static NSImage *additionalStandardSymbol(NSString *name) {
                 [NSColor.lightGrayColor setFill];
                 NSRectFill(NSMakeRect(4,7.5,5,1)); NSRectFill(NSMakeRect(4,5,5,1));
                 break;
-            case Reveal:
+            case Folder: case Reveal:
                 [path moveToPoint:NSMakePoint(2,12)]; [path lineToPoint:NSMakePoint(6,12)];
                 [path lineToPoint:NSMakePoint(8,10)]; [path lineToPoint:NSMakePoint(14,10)];
                 [path lineToPoint:NSMakePoint(14,4)]; [path lineToPoint:NSMakePoint(2,4)];
                 [path closePath]; [path stroke];
+                if (symbol == Folder) break;
                 [NSColor.blackColor setFill];
                 [path removeAllPoints];
                 iconTriangle(path,NSMakePoint(6.5,5.5),NSMakePoint(10,7),NSMakePoint(6.5,8.5));
@@ -105,6 +114,31 @@ static NSImage *additionalStandardSymbol(NSString *name) {
                     a += offset; b += offset;
                 }
                 [path fill];
+                break;
+            }
+            case Add: case Remove:
+                NSRectFill(NSMakeRect(3, 7.25, 10, 1.5));
+                if (symbol == Add) NSRectFill(NSMakeRect(7.25, 3, 1.5, 10));
+                break;
+            case Locked: case Unlocked: {
+                BOOL open = symbol == Unlocked;
+                [path moveToPoint:NSMakePoint(open ? 8 : 5, open ? 9.5 : 8)];
+                if (!open) [path lineToPoint:NSMakePoint(5, 11.5)];
+                [path curveToPoint:NSMakePoint(11, 11.5)
+                    controlPoint1:NSMakePoint(open ? 8 : 5, 15.5) controlPoint2:NSMakePoint(11, 15.5)];
+                [path lineToPoint:NSMakePoint(11, 8)];
+                [path stroke];
+                NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(3, 2, 10, 6) xRadius:1 yRadius:1];
+                body.lineWidth = 1.5;
+                [body stroke];
+                NSRectFill(NSMakeRect(7.25, 4, 1.5, 2));
+                break;
+            }
+            case Available: case NoStatus: case Partial: case Unavailable: {
+                NSArray<NSColor *> *colors = @[NSColor.systemGreenColor, NSColor.systemGrayColor,
+                    NSColor.systemOrangeColor, NSColor.systemRedColor];
+                [colors[symbol - Available] setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(3, 3, 10, 10)] fill];
                 break;
             }
         }

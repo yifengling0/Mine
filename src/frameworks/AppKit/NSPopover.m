@@ -59,7 +59,11 @@ NSNotificationName const NSPopoverDidCloseNotification=@"NSPopoverDidCloseNotifi
     id delegate=self.delegate;
     if([delegate respondsToSelector:selector])((void(*)(id,SEL,id))objc_msgSend)(delegate,selector,note);
 }
-- (NSSize)contentSize {return NSEqualSizes(_contentSize,NSZeroSize)?_contentViewController.view.frame.size:_contentSize;}
+- (NSSize)contentSize {
+    if(!NSEqualSizes(_contentSize,NSZeroSize))return _contentSize;
+    NSSize preferred = _contentViewController.preferredContentSize;
+    return preferred.width > 0 && preferred.height > 0 ? preferred : _contentViewController.view.frame.size;
+}
 - (void)setContentSize:(NSSize)size {
     if(!isfinite(size.width)||!isfinite(size.height)||size.width<0||size.height<0)
         @throw[NSException exceptionWithName:NSInvalidArgumentException reason:@"Invalid popover content size" userInfo:nil];

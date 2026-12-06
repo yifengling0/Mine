@@ -51,3 +51,12 @@ uint64_t clock_gettime_nsec_np(clockid_t clock) {
         return 0;
     return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
 }
+int clock_settime(clockid_t clock, const struct timespec *time) {
+    if (!time) { errno = EFAULT; return -1; }
+    if (!mine_clock_id_valid((int)clock) || time->tv_nsec < 0 || time->tv_nsec >= 1000000000L) {
+        errno = EINVAL;
+        return -1;
+    }
+    errno = EPERM;
+    return -1;
+}

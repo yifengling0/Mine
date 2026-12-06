@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <errno.h>
+#include <grp.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <stdint.h>
@@ -74,6 +75,21 @@ int main(void) {
     released = 1;
     CHECK(!pthread_cond_signal(&changed) && !pthread_mutex_unlock(&mutex));
     CHECK(!pthread_join(worker, NULL));
+    setgrent();
+    struct group *first_group = getgrent();
+    CHECK(first_group && first_group->gr_name && first_group->gr_name[0] && first_group->gr_mem);
+    char first_group_name[1024];
+    CHECK(strlen(first_group->gr_name) < sizeof(first_group_name));
+    strcpy(first_group_name, first_group->gr_name);
+    gid_t first_group_id = first_group->gr_gid;
+    for (struct group *next = getgrent(); next; next = getgrent())
+        CHECK(next->gr_name && next->gr_passwd && next->gr_mem);
+    endgrent();
+    setgrent();
+    first_group = getgrent();
+    CHECK(first_group && first_group->gr_gid == first_group_id &&
+          !strcmp(first_group->gr_name, first_group_name));
+    endgrent();
     char hostname[256], kernel_name[256];
     CHECK(!gethostname(hostname, sizeof(hostname)) && *hostname);
     FILE *stream = fopen("/proc/sys/kernel/hostname", "r");
@@ -89,7 +105,7 @@ int main(void) {
     CHECK(!stat(path, &status) && status.st_uid == getuid() && status.st_gid == getgid());
     CHECK(!unlink(path));
     CHECK(chown(path, getuid(), getgid()) == -1 && errno == ENOENT);
-    puts("accounts:darwin-layout caller-storage errors concurrent-borrowed-storage hostname "
+    puts("accounts:darwin-layout caller-storage errors concurrent-borrowed-storage group-enumeration hostname "
          "file-owner");
     return 0;
 }

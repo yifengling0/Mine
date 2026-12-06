@@ -2,10 +2,12 @@
 #include "pthread_attr.h"
 #include <errno.h>
 #include <mach/vm_param.h>
+#include <stdint.h>
 #include <string.h>
 
 const struct thread_options default_thread_options = {
-    512 * 1024, PAGE_SIZE, PTHREAD_CREATE_JOINABLE, 0, {SCHED_OTHER, mine_thread_default_priority, 10}
+    512 * 1024, PAGE_SIZE, PTHREAD_CREATE_JOINABLE, 0, {SCHED_OTHER, mine_thread_default_priority, 10},
+    QOS_CLASS_UNSPECIFIED, 0, 0, NULL
 };
 static void copy_sched_param(struct sched_param *out, const struct mine_thread_schedule *source) {
     out->sched_priority = source->priority;
@@ -131,6 +133,23 @@ int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *size) {
     *size = options.stack_size;
     return 0;
 }
+int pthread_attr_setstack(pthread_attr_t *attr, void *base, size_t size) {
+    struct thread_options options;
+    if (!base || ((uintptr_t)base & PAGE_MASK) || size < PTHREAD_STACK_MIN ||
+        (size & PAGE_MASK) || size > UINTPTR_MAX - (uintptr_t)base || thread_options(attr, &options))
+        return EINVAL;
+    options.stack_base = base;
+    options.stack_size = size;
+    memcpy(attr->opaque, &options, sizeof(options));
+    return 0;
+}
+int pthread_attr_getstack(const pthread_attr_t *attr, void **base, size_t *size) {
+    struct thread_options options;
+    if (!base || !size || thread_options(attr, &options)) return EINVAL;
+    *base = options.stack_base;
+    *size = options.stack_size;
+    return 0;
+}
 int pthread_attr_setguardsize(pthread_attr_t *attr, size_t size) {
     struct thread_options options;
     if ((size & PAGE_MASK) || thread_options(attr, &options))
@@ -144,6 +163,12 @@ int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size) {
     if (!size || thread_options(attr, &options))
         return 22;
     *size = options.guard_size;
+    return 0;
+}
+int pthread_attr_setscope(pthread_attr_t *attr, int scope) {
+    struct thread_options options;
+    if ((scope != 1 && scope != 2) || thread_options(attr, &options))
+        return 22;
     return 0;
 }
 int pthread_attr_set_qos_class_np(pthread_attr_t *attr, qos_class_t qos, int relative) {

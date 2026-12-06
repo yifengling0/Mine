@@ -122,8 +122,53 @@ int main(void) {
             [stack layoutSubtreeIfNeeded];
             CHECK(b.superview == stack && stack.detachedViews.count == 0 &&
                   a.frame.size.width == 20 && b.frame.origin.x == 55 && c.frame.origin.x == 125);
+            [stack setVisibilityPriority:NSStackViewVisibilityPriorityNotVisible forView:b];
+            CHECK(!b.hidden && !b.superview && [stack.detachedViews containsObject:b]);
+            CHECK(stack.arrangedSubviews[1] == b);
+            stack.detachesHiddenViews = NO;
+            CHECK(!b.superview);
+            [stack setVisibilityPriority:885 forView:b];
+            [stack layoutSubtreeIfNeeded];
+            CHECK(b.superview == stack && b.frame.origin.x == 55 && stack.detachedViews.count == 0);
             [stack removeArrangedSubview:a];
             CHECK(a.superview == stack && stack.arrangedSubviews.count == 2);
+            // A newly created stack can be pinned without setting an initial
+            // frame or supplying an explicit height.
+            NSView *host = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 140, 90)];
+            Sized *row = [Sized new];
+            row.preferred = NSMakeSize(40, 24);
+            NSStackView *pinned = [NSStackView stackViewWithViews:@[ row ]];
+            pinned.orientation = NSUserInterfaceLayoutOrientationVertical;
+            [host addSubview:pinned];
+            [NSLayoutConstraint activateConstraints:@[
+                [pinned.topAnchor constraintEqualToAnchor:host.topAnchor],
+                [pinned.leadingAnchor constraintEqualToAnchor:host.leadingAnchor],
+                [pinned.trailingAnchor constraintEqualToAnchor:host.trailingAnchor]
+            ]];
+            [host layoutSubtreeIfNeeded];
+            CHECK(NSEqualRects(pinned.frame, NSMakeRect(0, 66, 140, 24)));
+            NSStackView *regions = [[NSStackView alloc] initWithFrame:NSMakeRect(0, 0, 500, 420)];
+            regions.orientation = NSUserInterfaceLayoutOrientationVertical;
+            regions.spacing = 4;
+            Sized *header = [Sized new];
+            header.preferred = NSMakeSize(170, 32);
+            NSView *body = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 240)];
+            Sized *footer = [Sized new];
+            footer.preferred = NSMakeSize(170, 20);
+            [regions addView:header inGravity:NSStackViewGravityTop];
+            [regions addView:body inGravity:NSStackViewGravityCenter];
+            [regions addView:footer inGravity:NSStackViewGravityBottom];
+            [regions layoutSubtreeIfNeeded];
+            CHECK(NSEqualRects(body.frame, NSMakeRect(0, 24, 500, 360)));
+            NSStackView *strip = [[NSStackView alloc] initWithFrame:NSMakeRect(0,0,220,24)];
+            NSView *tabs = [[NSView alloc] initWithFrame:NSZeroRect];
+            Sized *action = [Sized new];
+            action.preferred = NSMakeSize(38,20);
+            strip.spacing = 5;
+            [strip addView:tabs inGravity:NSStackViewGravityLeading];
+            [strip addView:action inGravity:NSStackViewGravityTrailing];
+            [strip layoutSubtreeIfNeeded];
+            CHECK(NSWidth(tabs.frame)==177 && NSMinX(action.frame)==182 && NSWidth(action.frame)==38);
             NSBox *box = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, 100, 56)];
             box.titlePosition = NSNoTitle;
             box.contentViewMargins = NSMakeSize(6, 4);
@@ -131,6 +176,9 @@ int main(void) {
             [box layoutSubtreeIfNeeded];
             CHECK(NSEqualRects(box.contentView.frame, NSMakeRect(9, 7, 82, 42)));
             NSProgressIndicator *bar = [NSProgressIndicator new];
+            bar.frame = NSMakeRect(4, 5, 100, 20);
+            [bar sizeToFit];
+            CHECK(NSEqualRects(bar.frame, NSMakeRect(4, 5, 100, 20)));
             bar.indeterminate = NO;
             bar.minValue = 3;
             bar.maxValue = 9;
@@ -140,6 +188,15 @@ int main(void) {
             bar.indeterminate = YES;
             [bar startAnimation:nil];
             [bar stopAnimation:nil];
+            bar.style = NSProgressIndicatorStyleSpinning;
+            [bar sizeToFit];
+            CHECK(NSEqualRects(bar.frame, NSMakeRect(4, 5, 32, 32)));
+            bar.controlSize = NSControlSizeSmall;
+            [bar sizeToFit];
+            CHECK(NSEqualSizes(bar.frame.size, NSMakeSize(16, 16)));
+            bar.controlSize = NSControlSizeMini;
+            [bar sizeToFit];
+            CHECK(NSEqualSizes(bar.frame.size, NSMakeSize(10, 10)));
             NSPopUpButton *popup=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(120,60,75,24)];
             [root addSubview:popup];
             NSMenu *menuCopy;

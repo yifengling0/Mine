@@ -6,6 +6,7 @@
 #import <Foundation/NSLocale.h>
 #import <Foundation/NSCharacterSet.h>
 #import <Foundation/NSArray.h>
+#import <Foundation/NSDictionary.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSValue.h>
 #import "CFPrivate.h"
@@ -15,12 +16,40 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
-#include <unicode/utrans.h>
 #include <unicode/ucnv.h>
 @interface NSString (MineCFStringStorage)
 - (const unichar *)_fastCharacterContents;
 @end
 Boolean CFEqual(CFTypeRef a,CFTypeRef b) { return a==b || [(id)a isEqual:(id)b]; }
+CFStringRef __CFStringMakeConstantString(const char *bytes) {
+    if (!bytes) return NULL;
+    if (!*bytes) return CFSTR("");
+    @autoreleasepool {
+        NSString *decoded = (NSString *)CFStringCreateWithCString(NULL, bytes, kCFStringEncodingMacRoman);
+        if (!decoded) return NULL;
+        static NSMutableDictionary *constants;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ constants = [NSMutableDictionary new]; });
+        NSString *constant;
+        @synchronized(constants) {
+            constant = constants[decoded];
+            if (!constant) {
+                constants[decoded] = decoded;
+                constant = decoded;
+            }
+        }
+        [decoded release];
+        return (CFStringRef)constant;
+    }
+}
+void CFStringGetLineBounds(CFStringRef string, CFRange range, CFIndex *start, CFIndex *end, CFIndex *contentsEnd) {
+    NSUInteger first, last, contents;
+    [(NSString *)string getLineStart:start ? &first : NULL end:end ? &last : NULL
+                         contentsEnd:contentsEnd ? &contents : NULL forRange:NSMakeRange(range.location, range.length)];
+    if (start) *start = (CFIndex)first;
+    if (end) *end = (CFIndex)last;
+    if (contentsEnd) *contentsEnd = (CFIndex)contents;
+}
 // ABI pairs shared by the historical NSString encoding values.
 static const struct {
     CFStringEncoding cf;
@@ -160,6 +189,10 @@ void CFStringGetCharacters(CFStringRef string, CFRange range, UniChar *units) {
 }
 const UniChar *CFStringGetCharactersPtr(CFStringRef string) {
     return [(NSString *)string _fastCharacterContents];
+}
+CFStringEncoding CFStringGetFastestEncoding(CFStringRef string) {
+    if (!string) return kCFStringEncodingMacRoman;
+    return [(NSString *)string _fastCharacterContents] ? kCFStringEncodingUnicode : kCFStringEncodingUTF8;
 }
 static NSStringCompareOptions nativeStringOptions(CFStringCompareFlags options) {
     NSStringCompareOptions native = options & (kCFCompareCaseInsensitive | kCFCompareBackwards | kCFCompareAnchored |
@@ -308,6 +341,46 @@ CFStringRef CFStringCreateWithFormat(CFAllocatorRef allocator, CFDictionaryRef o
 void CFStringAppend(CFMutableStringRef string, CFStringRef suffix) {
     CFStringReplace(string, CFRangeMake(CFStringGetLength((CFStringRef)string), 0), suffix);
 }
+void CFStringAppendCharacters(CFMutableStringRef string, const UniChar *chars, CFIndex numChars) {
+    if (!string || numChars <= 0 || !chars) return;
+    CFStringRef tmp = CFStringCreateWithCharacters(NULL, chars, numChars);
+    if (tmp) {
+        CFStringAppend(string, tmp);
+        CFRelease(tmp);
+    }
+}
+CFMutableStringRef CFStringCreateMutableWithExternalCharactersNoCopy(CFAllocatorRef alloc, UniChar *chars,
+    CFIndex numChars, CFIndex capacity, CFAllocatorRef externalCharactersAllocator) {
+    (void)externalCharactersAllocator;
+    if (!mineCFSystemAllocator(alloc) || numChars < 0 || capacity < numChars) return NULL;
+    CFMutableStringRef str = CFStringCreateMutable(alloc, capacity);
+    if (str && chars && numChars > 0) CFStringAppendCharacters(str, chars, numChars);
+    return str;
+}
+Boolean CFStringGetPascalString(CFStringRef string, unsigned char *buffer, CFIndex bufferSize, CFStringEncoding encoding) {
+    if (!string || !buffer || bufferSize < 1) return false;
+    CFIndex maxLen = bufferSize - 1;
+    if (maxLen > 255) maxLen = 255;
+    CFIndex used = 0;
+    CFIndex len = CFStringGetLength(string);
+    if (CFStringGetBytes(string, CFRangeMake(0, len), encoding, 0, false, buffer + 1, maxLen, &used) != len)
+        return false;
+    buffer[0] = (unsigned char)used;
+    return true;
+}
+void CFStringNormalize(CFMutableStringRef string, CFIndex theForm) {
+    if (![(id)string isKindOfClass:NSMutableString.class]) return;
+    NSString *src = (NSString *)string;
+    NSString *norm = nil;
+    switch (theForm) {
+        case 0: norm = [src decomposedStringWithCanonicalMapping]; break;
+        case 1: norm = [src decomposedStringWithCompatibilityMapping]; break;
+        case 2: norm = [src precomposedStringWithCanonicalMapping]; break;
+        case 3: norm = [src precomposedStringWithCompatibilityMapping]; break;
+        default: return;
+    }
+    if (norm) CFStringReplaceAll(string, (CFStringRef)norm);
+}
 void CFStringAppendFormatAndArguments(CFMutableStringRef string, CFDictionaryRef options, CFStringRef format, va_list args) {
     CFStringRef text = CFStringCreateWithFormatAndArguments(NULL, options, format, args);
     if (text) {
@@ -354,41 +427,14 @@ static NSString *transformID(NSString *name) {
 Boolean CFStringTransform(CFMutableStringRef value, CFRange *selection, CFStringRef transform, Boolean reverse) {
     if (![(id)value isKindOfClass:NSMutableString.class] || ![(id)transform isKindOfClass:NSString.class]) return false;
     NSMutableString *string = (NSMutableString *)value;
-    NSString *identifier = transformID((NSString *)transform);
-    NSUInteger size = string.length;
-    CFRange range = selection ? *selection : CFRangeMake(0,(CFIndex)size);
-    if (!identifier.length || identifier.length > INT32_MAX || size >= INT32_MAX ||
-        range.location < 0 || range.length < 0 || (NSUInteger)range.location > size ||
-        (NSUInteger)range.length > size-(NSUInteger)range.location) return false;
-    NSMutableData *idBuffer = [NSMutableData dataWithLength:identifier.length*sizeof(UChar)];
-    [identifier getCharacters:idBuffer.mutableBytes range:NSMakeRange(0,identifier.length)];
-    UErrorCode error = U_ZERO_ERROR;
-    UTransliterator *translator = utrans_openU(idBuffer.bytes,(int32_t)identifier.length,
-        reverse ? UTRANS_REVERSE : UTRANS_FORWARD,NULL,0,NULL,&error);
-    if (U_FAILURE(error) || !translator) { if (translator) utrans_close(translator); return false; }
-    Boolean converted = false;
-    @try {
-        int32_t capacity = (int32_t)size+1;
-        if (capacity < 256) capacity = 256;
-        NSMutableData *storage = [NSMutableData data];
-        for (;;) {
-            storage.length = (NSUInteger)capacity*sizeof(UChar);
-            UChar *buffer = storage.mutableBytes;
-            [string getCharacters:buffer range:NSMakeRange(0,size)];
-            int32_t length = (int32_t)size, limit = (int32_t)(range.location+range.length);
-            error = U_ZERO_ERROR;
-            utrans_transUChars(translator,buffer,&length,capacity,(int32_t)range.location,&limit,&error);
-            if (length >= capacity && length < INT32_MAX) { capacity = length+1; continue; }
-            if (U_FAILURE(error) || limit < range.location || limit > length) break;
-            NSString *replacement = [NSString stringWithCharacters:buffer+range.location length:limit-range.location];
-            if (!replacement) break;
-            CFStringReplace(value,range,(CFStringRef)replacement);
-            if (selection) selection->length = limit-range.location;
-            converted = true;
-            break;
-        }
-    } @finally { utrans_close(translator); }
-    return converted;
+    CFRange input = selection ? *selection : CFRangeMake(0, (CFIndex)string.length);
+    if (input.location < 0 || input.length < 0) return false;
+    NSRange output;
+    if (![string applyTransform:transformID((NSString *)transform) reverse:reverse
+                           range:NSMakeRange(input.location, input.length) updatedRange:&output])
+        return false;
+    if (selection) selection->length = (CFIndex)output.length;
+    return true;
 }
 void CFStringInsert(CFMutableStringRef string, CFIndex index, CFStringRef inserted) {
     CFStringReplace(string, CFRangeMake(index, 0), inserted);

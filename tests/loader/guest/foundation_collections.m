@@ -131,6 +131,13 @@ int main(void) {
         d[@"k"] = nil;
         TEST(weak == nil);
         TEST(([d isEqualToDictionary:@{@"orig" : fixed}]));
+        NSDictionary *parallel = [[NSDictionary alloc] initWithObjects:@[@1, @2]
+                                                               forKeys:@[@"a", @"b"]];
+        TEST(([parallel isEqualToDictionary:@{@"a" : @1, @"b" : @2}]));
+        NSMutableDictionary *editable = [[NSMutableDictionary alloc] initWithObjects:@[@1]
+                                                                               forKeys:@[@"a"]];
+        editable[@"a"] = @3;
+        TEST([editable[@"a"] isEqual:@3]);
         NSException *e = [NSException exceptionWithName:NSGenericException
                                                  reason:@"test"
                                                userInfo:d];

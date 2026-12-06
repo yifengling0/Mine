@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "scope": "AVFoundation Swift async properties and batched loading for real local asset duration and tracks.",
+  "scope": "AVFoundation Swift async properties and batched loading for local assets and track timing, size and orientation.",
   "license": "MIT",
   "implementation": "Independent Swift and ObjC implementation from public API facts, reusing Mine BMFF timing and source-built Foundation/CoreMedia/Concurrency.",
   "public_api_references": [
@@ -13,7 +13,7 @@
   "sources": [
     {
       "path": "src/frameworks/AVFoundation/Swift/AsyncProperty.swift",
-      "sha256": "d4377be11f3ab2790ed61b7e49e1c81c93428287c530799279edf5d5b242bc6f"
+      "sha256": "f9e6f60d1ff317d4e5d65d3cc0688819e294581c119dc5d10ac4e4e2632a1688"
     },
     {
       "path": "src/frameworks/AVFoundation/AVAsset.m",
@@ -22,6 +22,18 @@
     {
       "path": "sdk/include/AVFoundation/AVAsset.h",
       "sha256": "3af668f1c52896224339938e1a1e732d1e1fbffd2801f523cbbd9b08bcb6a206"
+    },
+    {
+      "path": "src/frameworks/AVFoundation/AssetReader.m",
+      "sha256": "164565ffe83825007ea1be4f383f02a5ac1daa6c9d5c09293bb3b4d1ea28b029"
+    },
+    {
+      "path": "src/frameworks/AVFoundation/MineMovieBox.h",
+      "sha256": "8e0d193de4154bdff598da844846c79ee1a74cb8d353ac79ebd2f8cfca1b4a6e"
+    },
+    {
+      "path": "sdk/include/AVFoundation/AVAssetTrack.h",
+      "sha256": "8043921f98684b7b5cbea3f51394abd5b03173f48d622ca9b95c48fc1912d5f6"
     }
   ]
 }

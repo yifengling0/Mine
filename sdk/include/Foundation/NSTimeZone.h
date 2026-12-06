@@ -5,8 +5,7 @@
 #import <Foundation/NSString.h>
 FOUNDATION_EXPORT NSString *const NSSystemTimeZoneDidChangeNotification;
 @class NSLocale;
-typedef NSInteger NSTimeZoneNameStyle;
-enum {
+typedef NS_ENUM(NSInteger, NSTimeZoneNameStyle) {
     NSTimeZoneNameStyleStandard = 0,
     NSTimeZoneNameStyleShortStandard = 1,
     NSTimeZoneNameStyleDaylightSaving = 2,

@@ -8,8 +8,8 @@
 @end
 @interface NSWindow (MineWindowChrome)
 - (CGFloat)mineToolbarTitlebarOverlap;
-- (BOOL)mineUsesContentTitlebar;
 - (void)mineScheduleOcclusionChange;
+- (void)mineTrackWindowDragWithEvent:(NSEvent *)event;
 @end
 extern void mineDraggingWindowClosed(NSWindow *window);
 extern void mineDrawActiveDragPreview(NSWindow *window,NSGraphicsContext *context);
@@ -26,6 +26,7 @@ extern void mineResetPressureConfiguration(void);
 #import "MineTextEditing.h"
 #include <limits.h>
 #include <float.h>
+#include <execinfo.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -147,9 +148,17 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
         }
     }
 }
+@interface MineWindowButtonCell : NSButtonCell
+@end
+@implementation MineWindowButtonCell
+- (NSSize)cellSizeForBounds:(NSRect)bounds { return NSMakeSize(14,16); }
+@end
 @interface MineWindowButton : NSButton
 @end
 @implementation MineWindowButton
++ (Class)cellClass { return MineWindowButtonCell.class; }
+- (NSSize)intrinsicContentSize { return self.cell.cellSize; }
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
 - (BOOL)acceptsFirstResponder { return NO; }
 - (void)drawRect:(NSRect)dirty {
     BOOL active=self.enabled && self.window.keyWindow;
@@ -158,7 +167,8 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
            : self.tag==NSWindowMiniaturizeButton ? [NSColor colorWithSRGBRed:1 green:.74 blue:.18 alpha:1]
            : [NSColor colorWithSRGBRed:.16 green:.79 blue:.26 alpha:1])
         : [NSColor colorWithCalibratedWhite:.78 alpha:1];
-    NSRect circle=NSInsetRect(self.bounds,1.5,1.5);
+    CGFloat diameter=MIN(13,MIN(NSWidth(self.bounds),NSHeight(self.bounds)));
+    NSRect circle=NSMakeRect(NSMidX(self.bounds)-diameter/2,NSMidY(self.bounds)-diameter/2,diameter,diameter);
     NSBezierPath *path=[NSBezierPath bezierPathWithOvalInRect:circle];
     [color setFill];[path fill];
     [[NSColor colorWithCalibratedWhite:0 alpha:active ? .18 : .12] setStroke];
@@ -231,7 +241,7 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
 }
 - (void)mouseDown:(NSEvent *)event {
     if(event.clickCount==2)[self.window performZoom:self];
-    else [self.window performWindowDragWithEvent:event];
+    else [self.window mineTrackWindowDragWithEvent:event];
 }
 @end
 @interface MineTitlebarAccessoryRoot : NSView @end
@@ -243,6 +253,8 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     NSRect _frame;
     NSSize _minimumFrameSize,_minimumContentSize;
     NSSize _maximumFrameSize,_maximumContentSize;
+    NSSize _minimumFullScreenContentSize, _maximumFullScreenContentSize;
+    BOOL _hasMinimumFullScreenContentSize, _hasMaximumFullScreenContentSize;
     NSSize _resizeIncrements;
     BOOL _hasFrameMinimum,_hasContentMinimum,_hasContentMaximum;
     BOOL _hiddenOnDeactivate,_applicationWantsVisible,_applicationWantsMain;
@@ -254,11 +266,13 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     NSToolbar *_toolbar;
     NSView *_toolbarView;
     CGFloat _layoutToolbarHeight, _toolbarFrameContribution;
+    NSView *_frameView;
     MineWindowTitlebar *_titlebarView;
     NSView *_titlebarAccessoryRoot, *_titlebarAccessorySideRoot;
     NSArray *_titlebarAccessories;
     BOOL _titlebarAppearsTransparent, _layingOutTitlebarAccessories;
     NSWindowTitleVisibility _titleVisibility;
+    NSWindowToolbarStyle _toolbarStyle;
     NSWindowAnimationBehavior _animationBehavior;
     NSViewController *_contentController;
     NSButtonCell *_defaultButtonCell;
@@ -282,10 +296,18 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     __weak id<NSWindowDelegate> _delegate;
     BOOL _visible, _releaseOnClose, _closed, _dirty, _displaying, _updatingToolbar;
     BOOL _mineSubmittedFrame, _displayInvalidatedOnly, _damageKnown;
+    double _lastDamageTrace;
     NSUInteger _retainedWidth, _retainedHeight;
+    uint32_t *_bitmapBacking;
+    NSUInteger _bitmapWidth, _bitmapHeight, _bitmapScale;
     NSRect _damage;
     NSUInteger _submittedBytes;
     BOOL _restorable, _explicitRestorable, _excludedFromWindowsMenu;
+    Class _restorationClass;
+    NSString *_identifier;
+    BOOL _canHide, _explicitCanHide, _allowsConcurrentViewDrawing, _allowsToolTipsWhenApplicationIsInactive;
+    BOOL _autodisplay, _explicitAutodisplay, _preservesContentDuringLiveResize, _oneShot;
+    NSUInteger _preferredBackingLocation;
     BOOL _hasFullscreenRequest,_requestedFullscreen,_miniaturized,_miniaturizing;
     BOOL _inLiveResize;
     BOOL _allowsApplicationTerminationWhenModal;
@@ -293,16 +315,19 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     NSSelectionDirection _keyViewSelectionDirection;
     NSString *_frameAutosaveName;
     NSUInteger _pressed;
-    __weak NSView *_captured[3];
+    __weak NSResponder *_captured[3];
+    NSEvent *_windowDragPress;
     MineGestureSequence *_gestureSequences[3];
     __weak NSButton *_hoveredButton;
     __weak NSView *_toolTipView;
     NSTimer *_toolTipTimer;
     NSPoint _toolTipPoint;
     NSString *_visibleToolTip;
+    NSRect _toolTipDamage;
     uint64_t _gpuUI;
-    BOOL _gpuUIUnavailable;
-    BOOL _gpuUIOffscreen, _gpuOffscreenUnavailable;
+    BOOL _gpuUIOffscreen;
+    double _gpuRetryAfter[2];
+    unsigned _gpuRetryDelay[2];
     MineWindowWarp _windowWarp;
     double _lastClickTime[3];
     NSPoint _lastClickPoint[3];
@@ -315,6 +340,19 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
 }
 + (void)setAllowsAutomaticWindowTabbing:(BOOL)allowed {
     @synchronized(NSWindow.class) { automaticWindowTabbing = allowed; }
+}
++ (NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)windowNumber {
+    BOOL passed = (windowNumber == 0);
+    for (NSWindow *w in NSApp.orderedWindows) {
+        if (!w.isVisible) continue;
+        if (!passed) {
+            if (w.windowNumber == windowNumber) passed = YES;
+            continue;
+        }
+        if (!w.ignoresMouseEvents && NSPointInRect(point, w.frame))
+            return w.windowNumber;
+    }
+    return 0;
 }
 - (int)mineResolvedBackingScale {
     int scale = _visible ? mine_window_backing_scale(_number) : 0;
@@ -380,6 +418,36 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
 @dynamic appearance,effectiveAppearance;
 - (BOOL)isRestorable { return _explicitRestorable ? _restorable : (_style & NSWindowStyleMaskTitled)!=0; }
 - (void)setRestorable:(BOOL)value { _restorable=value;_explicitRestorable=YES; }
+- (Class)restorationClass { return _restorationClass; }
+- (void)setRestorationClass:(Class)restorationClass { _restorationClass = restorationClass; }
+- (NSString *)identifier { return _identifier; }
+- (void)setIdentifier:(NSString *)identifier {
+    if (identifier != _identifier) {
+        NSString *copy = [identifier copy];
+        [_identifier release];
+        _identifier = copy;
+    }
+}
+- (void)invalidateRestorableState {}
+- (void)encodeRestorableStateWithCoder:(NSCoder *)coder { (void)coder; }
+- (void)restoreStateWithCoder:(NSCoder *)coder { (void)coder; }
++ (NSArray<NSString *> *)restorableStateKeyPaths { return @[]; }
+- (void)disableSnapshotRestoration {}
+- (void)enableSnapshotRestoration {}
+- (BOOL)canHide { return _explicitCanHide ? _canHide : YES; }
+- (void)setCanHide:(BOOL)flag { _canHide = flag; _explicitCanHide = YES; }
+- (BOOL)allowsConcurrentViewDrawing { return _allowsConcurrentViewDrawing; }
+- (void)setAllowsConcurrentViewDrawing:(BOOL)flag { _allowsConcurrentViewDrawing = flag; }
+- (BOOL)allowsToolTipsWhenApplicationIsInactive { return _allowsToolTipsWhenApplicationIsInactive; }
+- (void)setAllowsToolTipsWhenApplicationIsInactive:(BOOL)flag { _allowsToolTipsWhenApplicationIsInactive = flag; }
+- (BOOL)isAutodisplay { return _explicitAutodisplay ? _autodisplay : YES; }
+- (void)setAutodisplay:(BOOL)flag { _autodisplay = flag; _explicitAutodisplay = YES; }
+- (BOOL)preservesContentDuringLiveResize { return _preservesContentDuringLiveResize; }
+- (void)setPreservesContentDuringLiveResize:(BOOL)flag { _preservesContentDuringLiveResize = flag; }
+- (NSUInteger)preferredBackingLocation { return _preferredBackingLocation; }
+- (void)setPreferredBackingLocation:(NSUInteger)location { _preferredBackingLocation = location; }
+- (BOOL)isOneShot { return _oneShot; }
+- (void)setOneShot:(BOOL)flag { _oneShot = flag; }
 - (void)useOptimizedDrawing:(BOOL)flag {
     // Apple documents this deprecated entry point as having no effect. Mine's
     // existing view traversal already preserves normal sibling Z ordering.
@@ -439,6 +507,21 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     }
     if (allowResize) {
         NSSize minimum=self.minSize, maximum=self.maxSize;
+        if ((_style & NSWindowStyleMaskTitled) && (_style & NSWindowStyleMaskResizable)) {
+            NSRect desktop=NSZeroRect;
+            for (NSScreen *screen in NSScreen.screens)
+                if (NSIntersectsRect(frame,screen.frame)) desktop=NSUnionRect(desktop,screen.visibleFrame);
+            if (NSIsEmptyRect(desktop)) desktop=self.screen.visibleFrame;
+            if (!NSIsEmptyRect(desktop)) {
+                CGFloat top=NSMaxY(frame);
+                maximum.width=MIN(maximum.width,NSWidth(desktop));
+                maximum.height=MIN(maximum.height,NSHeight(desktop));
+                NSSize size=NSMakeSize(MAX(minimum.width,MIN(NSWidth(frame),maximum.width)),
+                                       MAX(minimum.height,MIN(NSHeight(frame),maximum.height)));
+                frame.origin.x=MAX(NSMinX(desktop),MIN(frame.origin.x,NSMaxX(desktop)-size.width));
+                frame.origin.y=MIN(NSMaxY(desktop),MAX(top,NSMinY(desktop)+size.height))-size.height;
+            }
+        }
         frame.size.width=MAX(minimum.width,MIN(frame.size.width,maximum.width));
         frame.size.height=MAX(minimum.height,MIN(frame.size.height,maximum.height));
         if ([_delegate respondsToSelector:@selector(windowWillResize:toSize:)])
@@ -453,7 +536,11 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
         [self mineApplySavedFrame:frame allowResize:(_style & NSWindowStyleMaskResizable)!=0];
 }
 - (void)setAlphaValue:(CGFloat)value {
+    BOOL wasOpaque = self.opaque && _alphaValue == 1;
     _alphaValue = value > 0 ? (value < 1 ? value : 1) : 0;
+    BOOL opaque = self.opaque && _alphaValue == 1;
+    if (_visible && opaque != wasOpaque && mine_window_set_opaque(_number, opaque))
+        mineRaise(NSInternalInconsistencyException,@"Could not update window opacity policy");
     self.viewsNeedDisplay = YES;
 }
 - (void)mineInvalidateQuartzWarp { self.viewsNeedDisplay=YES; }
@@ -490,7 +577,7 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
 }
 - (void)setOpaque:(BOOL)value {
     _opaque=value;
-    if(_visible && mine_window_set_opaque(_number,self.opaque))
+    if(_visible && mine_window_set_opaque(_number,self.opaque && _alphaValue == 1))
         mineRaise(NSInternalInconsistencyException,@"Could not update window opacity policy");
     self.viewsNeedDisplay=YES;
 }
@@ -535,8 +622,8 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
             : NSColor.windowBackgroundColor) retain];
         _content = [[NSView alloc] initWithFrame:(NSRect){NSZeroPoint, rect.size}];
         [_content setFrame:[self mineContentViewRect]];
-        [_content mineSetRootWindow:self];
         _first = self;
+        [[self mineFrameView] addSubview:_content];
         _dirty = YES;
         [[NSApplication sharedApplication] mineRegisterWindow:self number:_number];
     }
@@ -602,14 +689,32 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     self.viewsNeedDisplay=YES;
 }
 - (CGFloat)mineToolbarTitlebarOverlap {
-    return _titleVisibility==NSWindowTitleHidden ? MIN([_toolbar mineHeight],[self mineTitlebarHeight]) : 0;
+    BOOL unified = _toolbarStyle == NSWindowToolbarStyleUnified ||
+                   _toolbarStyle == NSWindowToolbarStyleUnifiedCompact;
+    BOOL automatic = _toolbarStyle == NSWindowToolbarStyleAutomatic && _titleVisibility == NSWindowTitleHidden;
+    return unified || automatic ? MIN([_toolbar mineHeight], [self mineTitlebarHeight]) : 0;
 }
 - (CGFloat)mineToolbarReservedHeight {
     return [_toolbar mineHeight]-[self mineToolbarTitlebarOverlap];
 }
 - (NSEdgeInsets)mineToolbarInsets {
     if(![self mineToolbarTitlebarOverlap])return NSEdgeInsetsZero;
-    return NSEdgeInsetsMake(0,80,0,[self mineHasTitlebarMenuButton] ? 66 : 0);
+    CGFloat left = 80;
+    CGFloat right = [self mineHasTitlebarMenuButton] ? 66 : 0;
+    for (NSTitlebarAccessoryViewController *controller in _titlebarAccessories) {
+        if (controller.hidden) continue;
+        NSRect accessory = [controller mineAccessoryContainer].frame;
+        if (controller.layoutAttribute == NSLayoutAttributeLeft) left = MAX(left, NSMaxX(accessory));
+        if (controller.layoutAttribute == NSLayoutAttributeRight) right = MAX(right, NSWidth(_frame) - NSMinX(accessory));
+    }
+    if (_titleVisibility == NSWindowTitleVisible) left += [self mineUnifiedTitleWidth];
+    return NSEdgeInsetsMake(0, left, 0, right);
+}
+
+- (CGFloat)mineUnifiedTitleWidth {
+    NSDictionary *attributes = @{NSFontAttributeName: [NSFont titleBarFontOfSize:13]};
+    CGFloat width = ceil([_title sizeWithAttributes:attributes].width) + 16;
+    return _title.length ? MIN(width, NSWidth(_frame) / 3) : 0;
 }
 - (void)mineUpdateToolbarFrame {
     _toolbarView.frame=NSMakeRect(0,NSHeight(self.contentLayoutRect)+[self mineTitlebarAccessoriesHeight],NSWidth(_frame),[_toolbar mineHeight]);
@@ -686,6 +791,7 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     [self mineLayoutWindowChrome];
     [_content setFrame:[self mineContentViewRect]];
     [self mineUpdateToolbarFrame];
+    [_toolbar mineLayout];
     if(_visible)[self mineUpdateWindowSizeLimits];self.viewsNeedDisplay=YES;
 }
 - (void)mineLayoutTitlebarAccessories {
@@ -694,7 +800,8 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
     @try {
         if(_titlebarAccessories.count && !_titlebarAccessoryRoot) {
             _titlebarAccessoryRoot=[[MineTitlebarAccessoryRoot alloc] initWithFrame:NSZeroRect];
-            _titlebarAccessoryRoot.autoresizesSubviews=NO;[_titlebarAccessoryRoot mineSetRootWindow:self];
+            _titlebarAccessoryRoot.autoresizesSubviews=NO;
+            [[self mineFrameView] addSubview:_titlebarAccessoryRoot];
             _titlebarAccessorySideRoot=[[MineTitlebarAccessoryRoot alloc]initWithFrame:NSZeroRect];
             _titlebarAccessorySideRoot.autoresizesSubviews=NO;[_titlebarAccessoryRoot addSubview:_titlebarAccessorySideRoot];
         }
@@ -741,6 +848,10 @@ static void warpBitmap(MineWindowWarp warp,NSRect frame,unsigned scale,const uin
         if(controller.layoutAttribute==NSLayoutAttributeLeft)left=MAX(left,NSMaxX(frame));
         else if(controller.layoutAttribute==NSLayoutAttributeRight)right=MIN(right,NSMinX(frame));
     }
+    if ([self mineToolbarTitlebarOverlap] > 0 && _titleVisibility == NSWindowTitleVisible) {
+        left = MAX(left, 80);
+        return NSMakeRect(left, 0, MAX(0, MIN(right - left, [self mineUnifiedTitleWidth])), height);
+    }
     // Keep the title centered in the window, shrinking symmetrically to avoid either accessory edge.
     CGFloat half=MAX(0,MIN(width/2-left,right-width/2));
     return NSMakeRect(width/2-half,([self mineTitlebarHeight]-height)/2,half*2,height);
@@ -756,11 +867,25 @@ static CGFloat titlebarHeightForStyle(Class windowClass, NSWindowStyleMask style
     return (_style & NSWindowStyleMaskTitled) && (_style & NSWindowStyleMaskFullSizeContentView)
         ? (NSRect){NSZeroPoint,_frame.size} : self.contentLayoutRect;
 }
+- (NSView *)mineFrameView {
+    if (!_frameView) {
+        _frameView = [[NSView alloc] initWithFrame:NSZeroRect];
+        _frameView.autoresizesSubviews = NO;
+        [_frameView mineSetRootWindow:self];
+    }
+    _frameView.frame = (NSRect){NSZeroPoint, _frame.size};
+    return _frameView;
+}
+- (void)mineLayoutChromeConstraints {
+    [_frameView layoutSubtreeIfNeeded];
+}
 - (void)mineLayoutWindowChrome {
     CGFloat height=[self mineTitlebarHeight];
-    if(height && !_titlebarView) {
+    if (!_titlebarView && titlebarHeightForStyle(self.class, _style & ~NSWindowStyleMaskFullScreen)) {
         _titlebarView=[[MineWindowTitlebar alloc] initWithFrame:NSZeroRect];
-        [_titlebarView mineSetRootWindow:self];
+        [[self mineFrameView] addSubview:_titlebarView
+                              positioned:_titlebarAccessoryRoot ? NSWindowBelow : NSWindowAbove
+                              relativeTo:_titlebarAccessoryRoot];
         for(NSUInteger i=0;i<3;i++) {
             MineWindowButton *button=[[[MineWindowButton alloc] initWithFrame:NSZeroRect] autorelease];
             button.tag=i;button.title=@"";button.target=self;button.action=@selector(mineWindowButton:);
@@ -768,6 +893,7 @@ static CGFloat titlebarHeightForStyle(Class windowClass, NSWindowStyleMask style
         }
         MineWindowMenusButton *menu=[[[MineWindowMenusButton alloc] initWithFrame:NSZeroRect] autorelease];menu.tag=1000;menu.title=@"Menus";[_titlebarView addSubview:menu];
     }
+    if (_frameView) _frameView.frame = (NSRect){NSZeroPoint, _frame.size};
     _titlebarView.hidden=height==0;
     _titlebarView.frame=NSMakeRect(0,MAX(0,NSHeight(_frame)-height),NSWidth(_frame),height);
     NSWindowStyleMask flags[]={NSWindowStyleMaskClosable,NSWindowStyleMaskMiniaturizable,NSWindowStyleMaskResizable};
@@ -780,16 +906,21 @@ static CGFloat titlebarHeightForStyle(Class windowClass, NSWindowStyleMask style
             button.enabled=[NSApp mineAllowsInput:self];
             continue;
         }
-        button.frame=NSMakeRect(11+22*button.tag,(height-16)/2,16,16);
+        if (button.translatesAutoresizingMaskIntoConstraints || NSIsEmptyRect(button.frame))
+            button.frame=NSMakeRect(11+22*button.tag,(height-16)/2,16,16);
         BOOL enabled=(_style & flags[button.tag])!=0;
         if(button.enabled!=enabled)button.enabled=enabled;
     }
     [self mineLayoutTitlebarAccessories];
 }
 - (NSButton *)standardWindowButton:(NSWindowButton)type {
-    [self mineLayoutWindowChrome];
     if(type==NSWindowFullScreenButton)type=NSWindowZoomButton;
-    return type<3 && [self mineTitlebarHeight] ? (NSButton *)_titlebarView.subviews[type] : nil;
+    if (type >= 3 || !titlebarHeightForStyle(self.class, _style & ~NSWindowStyleMaskFullScreen))
+        return nil;
+    // The titlebar is hidden in fullscreen, but its buttons remain available
+    // to applications that update their constraints during focus changes.
+    [self mineLayoutWindowChrome];
+    return (NSButton *)_titlebarView.subviews[type];
 }
 - (void)mineWindowButton:(NSButton *)button {
     if(button.tag==NSWindowCloseButton)[self performClose:button];
@@ -884,7 +1015,8 @@ static CGFloat titlebarHeightForStyle(Class windowClass, NSWindowStyleMask style
 }
 - (void)mineUpdateWindowSizeLimits {
     NSSize size=self.minSize;
-    if(size.height>INT_MAX)mineRaise(NSInvalidArgumentException,@"Minimum window height exceeds xdg-shell range");
+    size.width=MIN(size.width,INT_MAX);
+    size.height=MIN(size.height,INT_MAX);
     NSSize maximum=self.maxSize;
     // Large finite AppKit maxima (including VLC's FLT_MAX) mean no attainable
     // protocol bound. Wayland uses zero for an unconstrained dimension.
@@ -892,11 +1024,10 @@ static CGFloat titlebarHeightForStyle(Class windowClass, NSWindowStyleMask style
     maximum.height=maximum.height>INT_MAX ? 0 : MAX(ceil(maximum.height),ceil(size.height));
     if(!(_style & NSWindowStyleMaskResizable))size=maximum=windowSurfaceSize(_frame.size);
     if(_visible && mine_window_set_size_limits(_number,(int32_t)ceil(size.width),(int32_t)ceil(size.height),(int32_t)maximum.width,(int32_t)maximum.height))
-        mineRaise(NSInternalInconsistencyException,@"Could not set xdg-shell window size limits");
+        fprintf(stderr,"mine: window %ld could not apply size limits\n",(long)_number);
 }
 static void validateMinimum(NSSize size) {
-    if(!isfinite(size.width) || !isfinite(size.height) || size.width<0 || size.height<0 ||
-       size.width>INT_MAX || size.height>INT_MAX)
+    if(!isfinite(size.width) || !isfinite(size.height) || size.width<0 || size.height<0)
         mineRaise(NSInvalidArgumentException,@"Invalid minimum window size");
 }
 - (void)setMinSize:(NSSize)size {
@@ -915,6 +1046,28 @@ static void validateMaximum(NSSize size) {
 - (void)setContentMaxSize:(NSSize)size {
     validateMaximum(size);_maximumContentSize=size;_hasContentMaximum=YES;[self mineUpdateWindowSizeLimits];
 }
+- (NSSize)minFullScreenContentSize {
+    return _hasMinimumFullScreenContentSize ? _minimumFullScreenContentSize : self.contentMinSize;
+}
+- (void)setMinFullScreenContentSize:(NSSize)size {
+    validateMinimum(size);
+    _minimumFullScreenContentSize = size;
+    _hasMinimumFullScreenContentSize = YES;
+}
+- (NSSize)maxFullScreenContentSize {
+    return _hasMaximumFullScreenContentSize ? _maximumFullScreenContentSize : self.contentMaxSize;
+}
+- (void)setMaxFullScreenContentSize:(NSSize)size {
+    validateMaximum(size);
+    _maximumFullScreenContentSize = size;
+    _hasMaximumFullScreenContentSize = YES;
+}
+- (NSWindowToolbarStyle)toolbarStyle { return _toolbarStyle; }
+- (void)setToolbarStyle:(NSWindowToolbarStyle)style {
+    if (_toolbarStyle == style) return;
+    _toolbarStyle = style;
+    if (_toolbar) [self mineToolbarChanged];
+}
 - (NSToolbar *)toolbar { return _toolbar; }
 - (void)setToolbar:(NSToolbar *)toolbar {
     if (_toolbar==toolbar) return;
@@ -924,7 +1077,7 @@ static void validateMaximum(NSSize size) {
     if ([self.firstResponder isKindOfClass:NSView.class] && _toolbarView &&
         [(NSView *)self.firstResponder isDescendantOf:_toolbarView])
         [self makeFirstResponder:nil];
-    [_toolbarView mineSetRootWindow:nil];
+    [_toolbarView removeFromSuperview];
     _toolbarView=nil;
     [_toolbar mineSetWindow:nil]; [_toolbar release];
     _toolbar=toolbar;
@@ -932,7 +1085,11 @@ static void validateMaximum(NSSize size) {
     _updatingToolbar=YES;
     @try {
         [_toolbar mineSetWindow:self];
-        [_toolbarView mineSetRootWindow:self];
+        if (_toolbarView) {
+            NSView *overlay = _titlebarView ?: _titlebarAccessoryRoot;
+            [[self mineFrameView] addSubview:_toolbarView positioned:overlay ? NSWindowBelow : NSWindowAbove
+                                  relativeTo:overlay];
+        }
     } @finally { _updatingToolbar=NO; }
     [self mineToolbarChangedForAttachment:YES];
 }
@@ -971,7 +1128,7 @@ static void validateMaximum(NSSize size) {
     if(_style==style)return;
     NSSize size=[self contentRectForFrameRect:_frame].size;
     if((style & NSWindowStyleMaskDocModalWindow) && !(_style & NSWindowStyleMaskDocModalWindow)) {
-        [_titlebarView mineSetRootWindow:nil];[_titlebarView release];_titlebarView=nil;
+        [_titlebarView removeFromSuperview];[_titlebarView release];_titlebarView=nil;
     }
     _style = style;
     NSRect frame=_frame;frame.size=[self frameRectForContentRect:(NSRect){NSZeroPoint,size}].size;
@@ -988,8 +1145,10 @@ static void validateMaximum(NSSize size) {
     if(_collectionBehavior & NSWindowCollectionBehaviorFullScreenNone)return;
     if(!_visible)[self orderFront:sender];
     BOOL fullscreen=!(_hasFullscreenRequest ? _requestedFullscreen : mine_window_fullscreen_state(_number));
-    if(mine_window_set_fullscreen(_number,fullscreen))
-        mineRaise(NSInternalInconsistencyException,@"Could not request xdg-shell fullscreen state");
+    if(mine_window_set_fullscreen(_number,fullscreen)) {
+        fprintf(stderr,"mine: window %ld could not request fullscreen\n",(long)_number);
+        return;
+    }
     _hasFullscreenRequest=YES;_requestedFullscreen=fullscreen;
     [NSNotificationCenter.defaultCenter postNotificationName:fullscreen ? NSWindowWillEnterFullScreenNotification : NSWindowWillExitFullScreenNotification object:self];
 }
@@ -1001,7 +1160,10 @@ static void validateMaximum(NSSize size) {
     @try {
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowWillMiniaturizeNotification object:self];
         if(_closed)return;
-        if(mine_window_minimize(_number))mineRaise(NSInternalInconsistencyException,@"Could not request window minimization");
+        if(mine_window_minimize(_number)) {
+            fprintf(stderr,"mine: window %ld could not request minimization\n",(long)_number);
+            return;
+        }
         _miniaturized=YES;
         [self mineScheduleOcclusionChange];
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidMiniaturizeNotification object:self];
@@ -1015,10 +1177,20 @@ static void validateMaximum(NSSize size) {
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidDeminiaturizeNotification object:self];
 }
 - (BOOL)isZoomed { return _visible && mine_window_maximized_state(_number); }
-- (void)performZoom:(id)sender { if(_style & NSWindowStyleMaskResizable)[self zoom:sender]; }
++ (NSArray<NSNumber *> *)windowNumbersWithOptions:(NSWindowNumberListOptions)options {
+    (void)options;
+    NSArray *windows = NSApp.orderedWindows;
+    NSMutableArray *numbers = [NSMutableArray arrayWithCapacity:windows.count];
+    for (NSWindow *window in windows)
+        [numbers addObject:@(window.windowNumber)];
+    return [[numbers copy] autorelease];
+}
+- (BOOL)isZoomable { return (_style & NSWindowStyleMaskResizable) != 0; }
+- (void)performZoom:(id)sender { if (self.isZoomable) [self zoom:sender]; }
 - (void)zoom:(id)sender {
     if(!_visible)[self orderFront:sender];
-    if(mine_window_set_maximized(_number,!self.zoomed))mineRaise(NSInternalInconsistencyException,@"Could not request window zoom");
+    if(mine_window_set_maximized(_number,!self.zoomed))
+        fprintf(stderr,"mine: window %ld could not request zoom\n",(long)_number);
 }
 - (NSString *)title {
     return _title;
@@ -1043,9 +1215,12 @@ static void validateMaximum(NSSize size) {
     self.representedFilename=filename;self.title=filename.lastPathComponent ?: @"";
 }
 - (void)setTitle:(NSString *)title {
+    if (_title == title || [_title isEqualToString:title]) return;
     NSString *copy = [title copy];
     [_title release];
     _title = copy;
+    if (_titleVisibility == NSWindowTitleVisible && [self mineToolbarTitlebarOverlap] > 0)
+        [_toolbar mineLayout];
     self.viewsNeedDisplay=YES;
     if(!_closed)[NSApp changeWindowsItem:self title:_title filename:NO];
     if (_visible)
@@ -1102,10 +1277,10 @@ static void validateMaximum(NSSize size) {
         [(NSView *)self.firstResponder isDescendantOf:_content])
         [self makeFirstResponder:nil];
     NSView *old = _content;
-    [old mineSetRootWindow:nil];
     _content = view;
+    [old removeFromSuperview];
     [_content setFrame:[self mineContentViewRect]];
-    [_content mineSetRootWindow:self];
+    if (_content) [[self mineFrameView] addSubview:_content positioned:NSWindowBelow relativeTo:nil];
     [old release];
     [oldController release];
     [self setViewsNeedDisplay:YES];
@@ -1123,6 +1298,11 @@ static void validateMaximum(NSSize size) {
     if (c == _contentController)
         return;
     NSView *v = c.view;
+    NSSize requested = v.frame.size;
+    // setContentView: fits its argument to the window. Resize first so the
+    // incoming controller lays out at its own size on the first pass.
+    if (requested.width > 0 && requested.height > 0 && !NSEqualSizes(requested, [self mineContentViewRect].size))
+        [self setContentSize:requested];
     NSViewController *old = _contentController;
     _contentController = [c retain];
     self.contentView = v;
@@ -1131,11 +1311,53 @@ static void validateMaximum(NSSize size) {
 - (NSColor *)backgroundColor {
     return _background;
 }
+- (NSUserInterfaceLayoutDirection)windowTitlebarLayoutDirection {
+    return _titlebarView ? _titlebarView.userInterfaceLayoutDirection :
+        NSApplication.sharedApplication.userInterfaceLayoutDirection;
+}
 - (void)setBackgroundColor:(NSColor *)color {
     NSColor *old = _background;
     _background = [color retain];
     [old release];
     [self setViewsNeedDisplay:YES];
+}
+- (void)minePaintBackground:(NSColor *)color context:(NSGraphicsContext *)context {
+    MineCanvas canvas = context.mineCanvas;
+    if (color.type == NSColorTypePattern) {
+        [context saveGraphicsState];
+        @try {
+            [context mineSetView:nil];
+            [color setFill];
+            CGFloat scale = context.mineCanvas.transform.m11;
+            NSSize size = color.patternImage.size;
+            CGFloat periodX = size.width * scale, periodY = size.height * scale;
+            if (periodX >= 1 && periodY >= 1 && periodX <= canvas.width && periodY <= canvas.height &&
+                periodX == floor(periodX) && periodY == floor(periodY)) {
+                // The window backing is fresh. Rasterize one device-aligned period
+                // and tile those premultiplied pixels, anchored at the lower left.
+                NSUInteger tileWidth = (NSUInteger)periodX, tileHeight = (NSUInteger)periodY;
+                NSRectFill((NSRect){NSZeroPoint, size});
+                for (NSUInteger y = canvas.height - tileHeight; y < canvas.height; ++y) {
+                    uint32_t *row = canvas.pixels + y * canvas.width;
+                    for (NSUInteger x = tileWidth; x < canvas.width; x += MIN(x, canvas.width - x))
+                        memcpy(row + x, row, MIN(x, canvas.width - x) * sizeof(*row));
+                }
+                for (NSUInteger rows = tileHeight; rows < canvas.height;) {
+                    NSUInteger count = MIN(rows, canvas.height - rows);
+                    uint32_t *end = canvas.pixels + (canvas.height - rows) * canvas.width;
+                    memcpy(end - count * canvas.width, end + (rows - count) * canvas.width,
+                           count * canvas.width * sizeof(*end));
+                    rows += count;
+                }
+            } else {
+                NSRectFill(NSMakeRect(0, 0, canvas.width / scale, canvas.height / scale));
+            }
+        } @finally { [context restoreGraphicsState]; }
+        return;
+    }
+    uint32_t pixel = color.minePixel;
+    for (NSUInteger i = 0; i < canvas.width * canvas.height; i++)
+        canvas.pixels[i] = pixel;
 }
 - (void)setFrame:(NSRect)frame display:(BOOL)display {
     if (!isfinite(frame.size.width) || !isfinite(frame.size.height) || frame.size.width < 0 ||
@@ -1245,6 +1467,7 @@ static void validateMaximum(NSSize size) {
         if (getenv("MINE_TRACE_GPU_UI"))
             fprintf(stderr,"mine: window occlusion window=%ld state=%lu\n",(long)_number,(unsigned long)state);
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:self];
+        [NSApp minePublishOcclusionChange];
     }];
 }
 - (BOOL)isReleasedWhenClosed {
@@ -1421,25 +1644,33 @@ static void notifyViewFocus(NSResponder *responder) {
     if ((editor==_fieldEditor || editor==_secureEditor) && (!object || [(NSView *)editor superview]==object))
         [self makeFirstResponder:nil];
 }
+- (void)mineInvalidateKeyAppearance {
+    [_titlebarView setNeedsDisplay:YES];
+    [_defaultButtonCell.controlView setNeedsDisplay:YES];
+    NSResponder *responder=self.firstResponder;
+    if (responder!=_content && [responder isKindOfClass:NSView.class])
+        [(NSView *)responder setNeedsDisplay:YES];
+}
 - (void)becomeKeyWindow {
     BOOL wasMiniaturized=_miniaturized;
-    _miniaturized=NO;self.viewsNeedDisplay=YES;
+    _miniaturized=NO;
+    [self mineInvalidateKeyAppearance];
     if(wasMiniaturized)
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidDeminiaturizeNotification object:self];
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeKeyNotification
                                                       object:self];
 }
 - (void)resignKeyWindow {
-    self.viewsNeedDisplay=YES;
+    [self mineInvalidateKeyAppearance];
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification
                                                       object:self];
 }
 - (void)becomeMainWindow {
-    self.viewsNeedDisplay = YES;
+    [_titlebarView setNeedsDisplay:YES];
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidBecomeMainNotification object:self];
 }
 - (void)resignMainWindow {
-    self.viewsNeedDisplay = YES;
+    [_titlebarView setNeedsDisplay:YES];
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignMainNotification object:self];
 }
 - (void)makeKeyWindow {
@@ -1546,7 +1777,7 @@ static void notifyViewFocus(NSResponder *responder) {
     if(roleChanges) {
         for(NSWindow *child in self.childWindows)child->_childHostPlacementValid=NO;
         _mineSubmittedFrame=NO;mine_window_title(_number,_title.UTF8String);
-        if(mine_window_set_opaque(_number,self.opaque)||mine_window_set_ignores_mouse(_number,_ignoresMouseEvents))
+        if(mine_window_set_opaque(_number,self.opaque && _alphaValue == 1)||mine_window_set_ignores_mouse(_number,_ignoresMouseEvents))
             mineRaise(NSInternalInconsistencyException,@"Could not restore child-window surface policy");
         [self mineUpdateWindowSizeLimits];[self mineRefreshBackingScale];self.viewsNeedDisplay=YES;[self displayIfNeeded];
         if(key)mine_window_activate(_number);
@@ -1572,7 +1803,11 @@ static void notifyViewFocus(NSResponder *responder) {
         mineRaise(NSInvalidArgumentException,@"A child window requires a window and an above/below ordering");
     for(NSWindow *ancestor=self;ancestor;ancestor=ancestor.parentWindow)
         if(ancestor==child)mineRaise(NSInvalidArgumentException,@"Child windows cannot form a cycle");
-    if(child.sheetParent)mineRaise(NSInvalidArgumentException,@"A document sheet already has its own attachment");
+    NSWindow *sheetParent = child.sheetParent;
+    // beginSheet already owns the attachment and orders the sheet above its
+    // document. A repeated request must also leave a queued sheet queued.
+    if (sheetParent == self && place == NSWindowAbove) return;
+    if (sheetParent) mineRaise(NSInvalidArgumentException,@"A document sheet already has its own attachment");
     [child retain];
     @try {
         NSWindow *previous=child.parentWindow;
@@ -1598,6 +1833,7 @@ static void notifyViewFocus(NSResponder *responder) {
     if(_visible&&mine_window_present_scaled(_number,0,0,1,NULL))
         mineRaise(NSInternalInconsistencyException,@"Could not suspend empty-window content");
     _mineSubmittedFrame=NO;_submittedBytes=0;_retainedWidth=_retainedHeight=0;
+    free(_bitmapBacking); _bitmapBacking=NULL;
     [self mineScheduleOcclusionChange];
     if(_childParent){_childParent.viewsNeedDisplay=YES;if(!_childParent->_movingChildWindows&&!_childParent->_positioningChildWindows)[_childParent displayIfNeeded];}
 }
@@ -1719,7 +1955,7 @@ static void notifyViewFocus(NSResponder *responder) {
         _closed = NO;
         _dirty = YES;
         @try {
-            if(!self.opaque && mine_window_set_opaque(_number,NO))
+            if((!self.opaque || _alphaValue != 1) && mine_window_set_opaque(_number,NO))
                 mineRaise(NSInternalInconsistencyException,@"Could not set window opacity policy");
             if(_ignoresMouseEvents && mine_window_set_ignores_mouse(_number,YES))
                 mineRaise(NSInternalInconsistencyException,@"Could not set the window input region");
@@ -1754,6 +1990,8 @@ static void notifyViewFocus(NSResponder *responder) {
 - (void)orderFrontRegardless {
     [self orderFront:nil];
 }
+- (void)orderBack:(id)sender { [self orderWindow:NSWindowBelow relativeTo:0]; }
+- (void)invalidateShadow { [self setViewsNeedDisplay:YES]; }
 - (void)update {
     [self displayIfNeeded];
     [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidUpdateNotification object:self];
@@ -1761,6 +1999,11 @@ static void notifyViewFocus(NSResponder *responder) {
 - (void)orderOut:(id)sender {
     [self mineClearToolTip];
     [self orderWindow:NSWindowOut relativeTo:0];
+}
+- (void)setIsVisible:(BOOL)visible {
+    if (_visible == visible) return;
+    if (visible) [self orderFront:nil];
+    else [self orderOut:nil];
 }
 - (void)makeKeyAndOrderFront:(id)sender {
     [self orderFront:sender];
@@ -1791,13 +2034,16 @@ static void notifyViewFocus(NSResponder *responder) {
         [self autorelease];
 }
 - (void)mineClearLeftMouseCapture {
+    [self mineTrackWindowDragWithEvent:nil];
     _captured[0]=nil;
     MineGestureSequence *sequence = _gestureSequences[0];
     _gestureSequences[0] = nil;
     [sequence cancel]; [sequence release];
 }
 - (void)mineCancelGestureSequences {
+    [self mineTrackWindowDragWithEvent:nil];
     for (NSUInteger button=0; button<3; ++button) {
+        _captured[button] = nil;
         MineGestureSequence *sequence = _gestureSequences[button];
         _gestureSequences[button] = nil;
         [sequence cancel]; [sequence release];
@@ -1814,26 +2060,70 @@ static void notifyViewFocus(NSResponder *responder) {
     rect.origin.x-=_frame.origin.x;rect.origin.y-=_frame.origin.y;
     return rect;
 }
+- (NSPoint)convertPointToScreen:(NSPoint)point {
+    return [self convertRectToScreen:(NSRect){point, NSZeroSize}].origin;
+}
+- (NSPoint)convertPointFromScreen:(NSPoint)point {
+    return [self convertRectFromScreen:(NSRect){point, NSZeroSize}].origin;
+}
+- (NSPoint)convertBaseToScreen:(NSPoint)point { return [self convertPointToScreen:point]; }
+- (NSPoint)convertScreenToBase:(NSPoint)point { return [self convertPointFromScreen:point]; }
+- (NSPoint)convertPointToBacking:(NSPoint)p {
+    CGFloat scale = self.backingScaleFactor;
+    return NSMakePoint(p.x * scale, p.y * scale);
+}
+- (NSPoint)convertPointFromBacking:(NSPoint)p {
+    CGFloat scale = self.backingScaleFactor;
+    return NSMakePoint(p.x / scale, p.y / scale);
+}
+- (NSRect)convertRectToBacking:(NSRect)r {
+    CGFloat scale = self.backingScaleFactor;
+    return (NSRect){[self convertPointToBacking:r.origin], NSMakeSize(r.size.width * scale, r.size.height * scale)};
+}
+- (NSRect)convertRectFromBacking:(NSRect)r {
+    CGFloat scale = self.backingScaleFactor;
+    return (NSRect){[self convertPointFromBacking:r.origin], NSMakeSize(r.size.width / scale, r.size.height / scale)};
+}
 - (NSPoint)mouseLocationOutsideOfEventStream {
     @synchronized(NSWindow.class) {
         return havePointerLocation ? [self convertRectFromScreen:(NSRect){lastPointerOnScreen, NSZeroSize}].origin : NSZeroPoint;
     }
 }
-- (void)mineInvalidateView:(NSView *)view rect:(NSRect)rect {
+- (void)mineInvalidateWindowRect:(NSRect)region {
     // A pending explicit window invalidation already covers all of its views.
     if (_dirty && !_damageKnown) return;
-    NSRect region = [view convertRect:rect toView:nil];
     if (!isfinite(NSMinX(region)) || !isfinite(NSMinY(region)) ||
         !isfinite(NSMaxX(region)) || !isfinite(NSMaxY(region))) {
         [self setViewsNeedDisplay:YES];
         return;
     }
+    if (NSIsEmptyRect(region)) return;
     _damage = _dirty ? NSUnionRect(_damage, region) : region;
     _damageKnown = YES;
     _dirty = YES;
     if (_visible) [NSApp mineScheduleDisplay];
 }
+- (void)mineInvalidateView:(NSView *)view rect:(NSRect)rect {
+    [self mineTraceDamage:view];
+    [self mineInvalidateWindowRect:[view convertRect:rect toView:nil]];
+}
+- (void)mineTraceDamage:(NSView *)view {
+    if (!_visible || !_mineSubmittedFrame || !getenv("MINE_TRACE_WINDOW_DAMAGE")) return;
+    double now = monotonicSeconds();
+    if (now - _lastDamageTrace < 2) return;
+    _lastDamageTrace = now;
+    fprintf(stderr, "mine: damage window=%ld view=%s drawing=%d dirty=%d\n",
+            (long)_number, view ? NSStringFromClass(view.class).UTF8String : "(entire window)", _displaying, _dirty);
+    void *frames[12];
+    int count = backtrace(frames, 12);
+    char **names = backtrace_symbols(frames, count);
+    if (names) {
+        for (int index = 1; index < count; ++index) fprintf(stderr, "mine: damage #%d %s\n", index, names[index]);
+        free(names);
+    }
+}
 - (void)setViewsNeedDisplay:(BOOL)flag {
+    if (flag) [self mineTraceDamage:nil];
     _damageKnown = NO;
     _dirty = flag;
     if (flag && _visible)
@@ -1864,11 +2154,14 @@ static void notifyViewFocus(NSResponder *responder) {
     }
     if (_displaying || NSIsEmptyRect(self.contentLayoutRect))
         return;
-    [_content layoutSubtreeIfNeeded];
+    // Publish the first frame with normal synchronous layout. Later display
+    // passes can yield between iterations so input and timers can run.
+    uint64_t deadline = _mineSubmittedFrame ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 12000000 : 0;
+    BOOL layoutPending = [_content mineLayoutSubtreeBeforeDeadline:deadline];
     [_toolbar validateVisibleItems];
     [_toolbar mineLayout];
-    [_toolbarView layoutSubtreeIfNeeded];
     [self mineLayoutWindowChrome];
+    layoutPending |= [_frameView mineLayoutSubtreeBeforeDeadline:deadline];
     if(traceInput)layoutDone=monotonicSeconds();
     NSSize logical = pixelSize(_frame.size);
     // Wayland's integer buffer scale preserves logical layout and input units.
@@ -1899,6 +2192,7 @@ static void notifyViewFocus(NSResponder *responder) {
         // knows this window's content view. Dynamic system colors otherwise
         // resolve against whatever appearance the caller left current.
         uint32_t background = 0;
+        NSColor *backgroundColor = self.backgroundColor;
         const char *gpuSetting=getenv("MINE_GPU_UI");
         // An explicit display before ordering still runs every view's drawRect:.
         // An offscreen target keeps that drawing on the GPU without mapping an xdg
@@ -1908,10 +2202,12 @@ static void notifyViewFocus(NSResponder *responder) {
             mine_ui_gpu_destroy(_gpuUI);
             _gpuUI = 0;
         }
-        BOOL drawable = offscreen ? !_gpuOffscreenUnavailable
-                                  : !_gpuUIUnavailable && _alphaValue == 1 && !warp.active;
-        if ((!gpuSetting || strcmp(gpuSetting,"0")) && drawable) {
-            BOOL regional = regionKnown && _gpuUI && _retainedWidth == w && _retainedHeight == h;
+        BOOL drawable = offscreen || (_alphaValue == 1 && !warp.active);
+        if ((!gpuSetting || strcmp(gpuSetting,"0")) && drawable &&
+            (_gpuUI || monotonicSeconds() >= _gpuRetryAfter[offscreen])) {
+            BOOL regional = regionKnown && !NSIsEmptyRect(damage) && _gpuUI &&
+                            _retainedWidth == w && _retainedHeight == h;
+            BOOL patterned = backgroundColor.type == NSColorTypePattern;
             _retainedWidth = _retainedHeight = 0;
             if (!_gpuUI) {
                 _gpuUI = offscreen ? mine_ui_gpu_create((uint32_t)w,(uint32_t)h,4)
@@ -1927,7 +2223,7 @@ static void notifyViewFocus(NSResponder *responder) {
                 [NSGraphicsContext setCurrentContext:gpu];
                 [gpu mineSetView:_content];
             }
-            if(gpu) background = self.backgroundColor.minePixel;
+            if(gpu && !patterned) background = backgroundColor.minePixel;
             if (gpu && !(regional ? mine_ui_gpu_begin_region(_gpuUI, background,
                     (int)llround(NSMinX(damage)*scale), (int)h-(int)llround(NSMaxY(damage)*scale),
                     (int)llround(NSMaxX(damage)*scale), (int)h-(int)llround(NSMinY(damage)*scale))
@@ -1943,10 +2239,17 @@ static void notifyViewFocus(NSResponder *responder) {
                 @try {
                     if(!gpu.mineGPUFailure) {
                         const NSRect *region = regional ? &damage : NULL;
-                        [_content mineDrawTreeInContext:gpu windowDamage:region];
-                        [_toolbarView mineDrawTreeInContext:gpu windowDamage:region];
-                        [_titlebarView mineDrawTreeInContext:gpu windowDamage:region];
-                        [_titlebarAccessoryRoot mineDrawTreeInContext:gpu windowDamage:region];
+                        if (patterned) {
+                            [gpu saveGraphicsState];
+                            @try {
+                                [gpu mineSetView:nil];
+                                if (region) NSRectClip(*region);
+                                NSDrawNinePartImage((NSRect){NSZeroPoint,logical},nil,nil,nil,nil,
+                                                    backgroundColor.patternImage,nil,nil,nil,nil,
+                                                    NSCompositeCopy,backgroundColor.alphaComponent,NO);
+                            } @finally { [gpu restoreGraphicsState]; }
+                        }
+                        [self mineDrawFrameSubviewsInContext:gpu damage:region];
                         [self mineDrawToolTip:gpu];
                         mineDrawActiveDragPreview(self,gpu);
                     }
@@ -1967,6 +2270,9 @@ static void notifyViewFocus(NSResponder *responder) {
                     if(![self mineSheetFramePublishable]) { _retainedWidth=w;_retainedHeight=h;_dirty=YES; return; }
                     [self mineApplyPendingSheetPlacement];
                     if (offscreen || !mine_ui_gpu_window_present(_gpuUI)) {
+                        free(_bitmapBacking); _bitmapBacking=NULL;
+                        _gpuRetryAfter[offscreen]=0;
+                        _gpuRetryDelay[offscreen]=0;
                         _retainedWidth = w; _retainedHeight = h;
                         if (!offscreen) { _mineSubmittedFrame=YES; _submittedBytes=4*w*h; }
                         return;
@@ -1978,22 +2284,27 @@ static void notifyViewFocus(NSResponder *responder) {
             // Redraw the entire frame through the existing bitmap renderer.
             // Unsupported effects must retain their appearance, never vanish.
             if(_gpuUI){mine_ui_gpu_destroy(_gpuUI);_gpuUI=0;}
-            if(offscreen)_gpuOffscreenUnavailable=YES;
-            else _gpuUIUnavailable=YES;
+            // A persistent unsupported draw can otherwise rerun the same
+            // frame twice on every interaction. Keep probing for recovery.
+            unsigned retryDelay = _gpuRetryDelay[offscreen];
+            retryDelay = retryDelay ? MIN(retryDelay * 2, 16u) : 1;
+            _gpuRetryDelay[offscreen] = retryDelay;
+            _gpuRetryAfter[offscreen] = monotonicSeconds() + retryDelay;
         }
         if(_gpuUI){mine_ui_gpu_destroy(_gpuUI);_gpuUI=0;}
         pixels=unowned=mineAlloc(w*h,sizeof(*pixels));
+        BOOL retainPixels = !offscreen && _alphaValue == 1 && !warp.active;
+        if (!retainPixels || _bitmapWidth != w || _bitmapHeight != h || _bitmapScale != scale) {
+            free(_bitmapBacking); _bitmapBacking=NULL;
+        }
+        const NSRect *region = _bitmapBacking && regionKnown && !NSIsEmptyRect(damage) ? &damage : NULL;
         NSGraphicsContext *c = [NSGraphicsContext mineContextWithPixels:pixels width:w height:h backingScale:scale];
         unowned=NULL;
         [NSGraphicsContext setCurrentContext:c];
         [c mineSetView:_content];
-        background = self.backgroundColor.minePixel;
-        for(NSUInteger i=0;i<w*h;i++)pixels[i]=background;
+        [self minePaintBackground:backgroundColor context:c];
         if(traceInput)rasterStart=monotonicSeconds();
-        [_content mineDrawTreeInContext:c];
-        [_toolbarView mineDrawTreeInContext:c];
-        [_titlebarView mineDrawTreeInContext:c];
-        [_titlebarAccessoryRoot mineDrawTreeInContext:c];
+        [self mineDrawFrameSubviewsInContext:c damage:region];
         [self mineDrawToolTip:c];
         mineDrawActiveDragPreview(self,c);
         if (warp.active) {
@@ -2014,6 +2325,21 @@ static void notifyViewFocus(NSResponder *responder) {
         if (_visible && (_alphaValue>0 || _mineSubmittedFrame)) {
             if(![self mineSheetFramePublishable]){_dirty=YES;[_content setNeedsDisplay:YES];return;}
             [self mineApplyPendingSheetPlacement];
+            // Views can draw beyond damage when filters need surrounding
+            // source pixels. Copy only the reconstructed region into the frame.
+            if (retainPixels) {
+                if (!_bitmapBacking) _bitmapBacking=mineAlloc(w*h,sizeof(*pixels));
+                if (region) {
+                    NSUInteger left=llround(NSMinX(damage)*scale),right=llround(NSMaxX(damage)*scale);
+                    NSUInteger first=h-llround(NSMaxY(damage)*scale),last=h-llround(NSMinY(damage)*scale);
+                    for (NSUInteger y=first;y<last;++y)
+                        memcpy(_bitmapBacking+y*w+left,pixels+y*w+left,(right-left)*sizeof(*pixels));
+                } else {
+                    memcpy(_bitmapBacking,pixels,w*h*sizeof(*pixels));
+                }
+                _bitmapWidth=w; _bitmapHeight=h; _bitmapScale=scale;
+                pixels=_bitmapBacking;
+            }
             if(mine_window_present_scaled(_number,(int)logical.width,(int)logical.height,scale,pixels))
                 mineRaise(NSInternalInconsistencyException,@"Could not present the window bitmap");
             _mineSubmittedFrame=YES;
@@ -2025,6 +2351,10 @@ static void notifyViewFocus(NSResponder *responder) {
         [NSGraphicsContext setCurrentContext:old];
         [old release];
         _displaying = NO;
+        if (layoutPending && _visible && _mineSubmittedFrame) {
+            _dirty = YES;
+            [NSApp mineScheduleDisplay];
+        }
         [self mineScheduleOcclusionChange];
         if(traceInput) {
             double drawDone=monotonicSeconds();
@@ -2036,13 +2366,17 @@ static void notifyViewFocus(NSResponder *responder) {
         }
     }
 }
+- (void)mineDrawFrameSubviewsInContext:(NSGraphicsContext *)context damage:(const NSRect *)damage {
+    for (NSView *view in _frameView.subviews)
+        [view mineDrawTreeInContext:context windowDamage:damage];
+}
 - (CGImageRef)mineQuartzCopyImage {
     if (_closed || _displaying || NSIsEmptyRect(self.contentLayoutRect)) return NULL;
     [_content layoutSubtreeIfNeeded];
     [_toolbar validateVisibleItems];
     [_toolbar mineLayout];
-    [_toolbarView layoutSubtreeIfNeeded];
     [self mineLayoutWindowChrome];
+    [self mineLayoutChromeConstraints];
     CGFloat backing=self.backingScaleFactor;
     int scale=isfinite(backing)&&backing>=1&&backing<=8?(int)ceil(backing):1;
     NSSize logical=_frame.size;
@@ -2061,12 +2395,8 @@ static void notifyViewFocus(NSResponder *responder) {
         NSGraphicsContext *c=[NSGraphicsContext mineContextWithBorrowedPixels:pixels width:w height:h backingScale:scale];
         [NSGraphicsContext setCurrentContext:c];
         [c mineSetView:_content];
-        uint32_t background=self.backgroundColor.minePixel;
-        for (NSUInteger i=0;i<w*h;i++) pixels[i]=background;
-        [_content mineDrawTreeInContext:c];
-        [_toolbarView mineDrawTreeInContext:c];
-        [_titlebarView mineDrawTreeInContext:c];
-        [_titlebarAccessoryRoot mineDrawTreeInContext:c];
+        [self minePaintBackground:self.backgroundColor context:c];
+        [self mineDrawFrameSubviewsInContext:c damage:NULL];
         if (warp.active) {
             warped=malloc(w*h*sizeof(*warped));
             if (!warped) return NULL;
@@ -2092,7 +2422,8 @@ static void notifyViewFocus(NSResponder *responder) {
     _toolTipView=nil;
     if (_visibleToolTip) {
         [_visibleToolTip release]; _visibleToolTip=nil;
-        self.viewsNeedDisplay=YES;
+        [self mineInvalidateWindowRect:_toolTipDamage];
+        _toolTipDamage=NSZeroRect;
     }
 }
 - (void)mineShowToolTip:(NSTimer *)timer {
@@ -2100,8 +2431,38 @@ static void notifyViewFocus(NSResponder *responder) {
     if (!_visible || _toolTipView.window!=self) return;
     for (NSView *view=_toolTipView;view;view=view.superview) {
         NSString *text=[view mineToolTipAtWindowPoint:_toolTipPoint];
-        if (text.length) { _visibleToolTip=[text copy]; self.viewsNeedDisplay=YES; break; }
+        if (text.length) {
+            _visibleToolTip=[text copy];
+            CGFloat lineHeight=0;
+            CTFrameRef frame=[self mineCreateToolTipFrame:&_toolTipDamage lineHeight:&lineHeight];
+            if (frame) CFRelease(frame);
+            [self mineInvalidateWindowRect:_toolTipDamage];
+            break;
+        }
     }
+}
+- (CTFrameRef)mineCreateToolTipFrame:(NSRect *)rect lineHeight:(CGFloat *)lineHeight {
+    NSFont *font=[NSFont systemFontOfSize:11];
+    NSDictionary *attrs=@{NSFontAttributeName:font,NSForegroundColorAttributeName:NSColor.labelColor};
+    NSAttributedString *text=[[[NSAttributedString alloc] initWithString:_visibleToolTip attributes:attrs] autorelease];
+    CTFramesetterRef setter=CTFramesetterCreateWithAttributedString((CFAttributedStringRef)text);
+    CGFloat textWidth=fmax(1,fmin(400,_frame.size.width-12));
+    CGPathRef bounds=CGPathCreateWithRect(NSMakeRect(0,0,textWidth,fmax(1,_frame.size.height-6)),NULL);
+    CTFrameRef frame=setter && bounds ? CTFramesetterCreateFrame(setter,CFRangeMake(0,0),bounds,NULL) : NULL;
+    if (bounds) CGPathRelease(bounds);
+    if (setter) CFRelease(setter);
+    NSArray *lines=frame ? (id)CTFrameGetLines(frame) : nil;
+    *rect=NSZeroRect;
+    if (!lines.count) return frame;
+    CGFloat widest=0;
+    *lineHeight=ceil(font.ascender-font.descender+font.leading);
+    for (id line in lines) widest=fmax(widest,CTLineGetTypographicBounds((CTLineRef)line,NULL,NULL,NULL));
+    CGFloat width=fmin(ceil(widest)+12,_frame.size.width);
+    CGFloat height=fmin(*lineHeight*lines.count+6,_frame.size.height);
+    CGFloat x=fmax(0,fmin(_toolTipPoint.x+10,_frame.size.width-width));
+    CGFloat y=fmax(0,fmin(_toolTipPoint.y-height-5,_frame.size.height-height));
+    *rect=NSMakeRect(x,y,width,height);
+    return frame;
 }
 - (void)mineDrawToolTip:(NSGraphicsContext *)context {
     if (!_visibleToolTip) return;
@@ -2111,20 +2472,12 @@ static void notifyViewFocus(NSResponder *responder) {
         [context mineSetView:nil];
         NSFont *font=[NSFont systemFontOfSize:11];
         NSDictionary *attrs=@{NSFontAttributeName:font,NSForegroundColorAttributeName:NSColor.labelColor};
-        CGFloat textWidth=fmax(1,fmin(400,_frame.size.width-12));
-        NSAttributedString *text=[[[NSAttributedString alloc] initWithString:_visibleToolTip attributes:attrs] autorelease];
-        CTFramesetterRef setter=CTFramesetterCreateWithAttributedString((CFAttributedStringRef)text);
-        CGPathRef bounds=CGPathCreateWithRect(NSMakeRect(0,0,textWidth,fmax(1,_frame.size.height-6)),NULL);
-        if(setter && bounds)textFrame=CTFramesetterCreateFrame(setter,CFRangeMake(0,0),bounds,NULL);
-        CGPathRelease(bounds);if(setter)CFRelease(setter);
-        NSArray *lines=textFrame?(id)CTFrameGetLines(textFrame):nil;
-        if(!lines.count)return;
-        CGFloat widest=0,lineHeight=ceil(font.ascender-font.descender+font.leading);
-        for(id line in lines)widest=fmax(widest,CTLineGetTypographicBounds((CTLineRef)line,NULL,NULL,NULL));
-        CGFloat width=fmin(ceil(widest)+12,_frame.size.width),height=fmin(lineHeight*lines.count+6,_frame.size.height);
-        CGFloat x=fmax(0,fmin(_toolTipPoint.x+10,_frame.size.width-width));
-        CGFloat y=fmax(0,fmin(_toolTipPoint.y-height-5,_frame.size.height-height));
-        NSRect rect=NSMakeRect(x,y,width,height);
+        CGFloat lineHeight=0;
+        NSRect rect;
+        textFrame=[self mineCreateToolTipFrame:&rect lineHeight:&lineHeight];
+        if (NSIsEmptyRect(rect)) return;
+        _toolTipDamage=rect;
+        NSArray *lines=(id)CTFrameGetLines(textFrame);
         NSBezierPath *path=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,.5,.5) xRadius:4 yRadius:4];
         [NSColor.controlBackgroundColor setFill]; [path fill];
         [NSColor.separatorColor setStroke]; [path stroke];
@@ -2135,7 +2488,8 @@ static void notifyViewFocus(NSResponder *responder) {
             NSString *part=[_visibleToolTip substringWithRange:NSMakeRange(span.location,span.length)];
             while(part.length && [NSCharacterSet.newlineCharacterSet characterIsMember:[part characterAtIndex:part.length-1]])
                 part=[part substringToIndex:part.length-1];
-            [part drawInRect:NSMakeRect(x+6,NSMaxY(rect)-3-lineHeight*(++index),fmax(0,width-12),lineHeight) withAttributes:attrs];
+            [part drawInRect:NSMakeRect(NSMinX(rect)+6,NSMaxY(rect)-3-lineHeight*(++index),
+                                       fmax(0,NSWidth(rect)-12),lineHeight) withAttributes:attrs];
         }
     } @finally { if(textFrame)CFRelease(textFrame);[context restoreGraphicsState]; }
 }
@@ -2155,8 +2509,39 @@ static void notifyViewFocus(NSResponder *responder) {
     [NSApp discardEventsMatchingMask:mask beforeEvent:event];
 }
 - (void)sendEvent:(NSEvent *)e { [self mineSendEvent:e recognizeGestures:YES]; }
+- (NSResponder *)mineMouseDownRecipientForButton:(NSUInteger)button {
+    NSResponder *target = _captured[button];
+    if ([target isKindOfClass:NSView.class] && [(NSView *)target window] != self)
+        return nil;
+    return target;
+}
 - (void)mineSendEvent:(NSEvent *)e recognizeGestures:(BOOL)recognizeGestures {
-    NSResponder *hit = [_titlebarAccessoryRoot hitTest:e.locationInWindow] ?: [_titlebarView hitTest:e.locationInWindow] ?: [_toolbarView hitTest:e.locationInWindow] ?: [_content hitTest:e.locationInWindow] ?: self;
+    NSResponder *hit = self;
+    NSResponder *trackingMouseUp = nil;
+    switch (e.type) {
+    case NSEventTypeLeftMouseUp: case NSEventTypeRightMouseUp: case NSEventTypeOtherMouseUp: {
+        NSUInteger button = e.type == NSEventTypeLeftMouseUp ? 0 : e.type == NSEventTypeRightMouseUp ? 1 : 2;
+        hit = [self mineMouseDownRecipientForButton:button];
+        // An overlay opened programmatically can already be tracking even
+        // when it did not receive a press in this window.
+        if (!button && !_captured[button] && !_gestureSequences[button]) {
+            NSView *tracking = [_first isKindOfClass:NSView.class] ? (NSView *)_first : nil;
+            if (tracking.window == self && [tracking respondsToSelector:@selector(mineAcceptsUncapturedMouseUp)] &&
+                [tracking mineAcceptsUncapturedMouseUp] && [tracking hitTest:[tracking.superview convertPoint:e.locationInWindow fromView:nil]]) {
+                trackingMouseUp = tracking;
+                hit = tracking;
+            }
+        }
+        break;
+    }
+    case NSEventTypeKeyDown: case NSEventTypeKeyUp: case NSEventTypeFlagsChanged:
+        break;
+    default: {
+        NSView *view = [_frameView hitTest:e.locationInWindow];
+        hit = view && view != _frameView ? view : self;
+        break;
+    }
+    }
     if (e.type==NSEventTypeMouseMoved || e.type==NSEventTypeMouseEntered) {
         NSView *view=[hit isKindOfClass:NSView.class] ? (id)hit : nil;
         CGFloat dx=e.locationInWindow.x-_toolTipPoint.x,dy=e.locationInWindow.y-_toolTipPoint.y;
@@ -2188,9 +2573,16 @@ static void notifyViewFocus(NSResponder *responder) {
         double dispatchTime=monotonicSeconds();
         fprintf(stderr,"mine: pointer type=%lu window=%ld point=%.3f,%.3f size=%.3f,%.3f hit=%s rect=%.3f,%.3f,%.3f,%.3f queue-ms=%.3f uptime=%.6f\n",
             (unsigned long)e.type,(long)_number,e.locationInWindow.x,e.locationInWindow.y,
-            _frame.size.width,_frame.size.height,NSStringFromClass(hit.class).UTF8String,
+            _frame.size.width,_frame.size.height,hit ? NSStringFromClass(hit.class).UTF8String : "nil",
             rect.origin.x,rect.origin.y,rect.size.width,rect.size.height,
             (dispatchTime-e.timestamp)*1000,dispatchTime);
+        if ([hit isKindOfClass:NSControl.class]) {
+            NSControl *control = (NSControl *)hit;
+            fprintf(stderr, "mine: pointer control enabled=%d action=%s target=%s button=%d clicks=%ld\n",
+                    control.enabled, control.action ? sel_getName(control.action) : "nil",
+                    control.target ? object_getClassName(control.target) : "nil",
+                    [control isKindOfClass:NSButton.class], (long)e.clickCount);
+        }
     }
     if((e.type>=NSEventTypeLeftMouseDown && e.type<=NSEventTypeMouseExited) ||
        e.type==NSEventTypeScrollWheel || (e.type>=NSEventTypeOtherMouseDown && e.type<=NSEventTypeOtherMouseDragged)) {
@@ -2277,15 +2669,13 @@ static void notifyViewFocus(NSResponder *responder) {
         button = e.type == NSEventTypeLeftMouseDown    ? 0
                  : e.type == NSEventTypeRightMouseDown ? 1
                                                        : 2;
-        if ([hit isKindOfClass:[NSView class]])
-            _captured[button] = (NSView *)hit;
+        _captured[button] = hit;
         if (button == 0) {
             BOOL canMove=[hit isKindOfClass:NSView.class];
             for(NSView *view=canMove ? (NSView *)hit : nil;canMove && view;view=view.superview)
                 canMove=view.mouseDownCanMoveWindow;
-            if(_movable && _movableByWindowBackground && canMove)
-                [self performWindowDragWithEvent:e];
-            if (hit.acceptsFirstResponder)
+            [self mineTrackWindowDragWithEvent:_movable && _movableByWindowBackground && canMove ? e : nil];
+            if (hit.acceptsFirstResponder && [hit validateProposedFirstResponder:hit forEvent:e])
                 [self makeFirstResponder:hit];
             [hit mouseDown:e];
         } else if (button == 1)
@@ -2297,23 +2687,37 @@ static void notifyViewFocus(NSResponder *responder) {
     case NSEventTypeRightMouseUp:
     case NSEventTypeOtherMouseUp:
         button = e.type == NSEventTypeLeftMouseUp ? 0 : e.type == NSEventTypeRightMouseUp ? 1 : 2;
-        hit = _captured[button] ?: hit;
+        // Gesture recognition may have replayed the press during this release.
+        hit = [self mineMouseDownRecipientForButton:button] ?: trackingMouseUp;
         _captured[button] = nil;
-        if (button == 0)
+        if (button == 0) {
+            [self mineTrackWindowDragWithEvent:nil];
             [hit mouseUp:e];
-        else if (button == 1)
+        } else if (button == 1)
             [hit rightMouseUp:e];
         else
             [hit otherMouseUp:e];
         break;
-    case NSEventTypeLeftMouseDragged:
-        [(_captured[0] ?: hit) mouseDragged:e];
+    case NSEventTypeLeftMouseDragged: {
+        NSResponder *target=[self mineMouseDownRecipientForButton:0];
+        if (_windowDragPress && target) {
+            NSPoint point=e.locationInWindow;
+            NSPoint origin=_windowDragPress.locationInWindow;
+            if (hypot(point.x-origin.x,point.y-origin.y)>=3) {
+                NSEvent *press=[_windowDragPress autorelease];
+                _windowDragPress=nil;
+                [self performWindowDragWithEvent:press];
+                target=[self mineMouseDownRecipientForButton:0];
+            }
+        }
+        [target mouseDragged:e];
         break;
+    }
     case NSEventTypeRightMouseDragged:
-        [(_captured[1] ?: hit) rightMouseDragged:e];
+        [[self mineMouseDownRecipientForButton:1] rightMouseDragged:e];
         break;
     case NSEventTypeOtherMouseDragged:
-        [(_captured[2] ?: hit) otherMouseDragged:e];
+        [[self mineMouseDownRecipientForButton:2] otherMouseDragged:e];
         break;
     case NSEventTypeMouseMoved:
         if(_acceptsMouseMovedEvents&&!trackingHandled)[hit mouseMoved:e];
@@ -2380,8 +2784,9 @@ static void notifyViewFocus(NSResponder *responder) {
         NSSize size=NSMakeSize(input->width,input->height);
         // A toplevel's first configure can predate the fixed size limits sent
         // when it was mapped. Keep the application-supplied frame for panels
-        // and alerts, unless entering or leaving fullscreen.
-        if (!fullscreen && !previous && !(_style & NSWindowStyleMaskResizable))
+        // and alerts, except for compositor-constrained states.
+        if (!fullscreen && !previous && !(input->flags & MINE_WINDOW_FLAG_MAXIMIZED) &&
+            !(_style & NSWindowStyleMaskResizable))
             size = _frame.size;
         if (_inLiveResize &&
             (_resizeIncrements.width>1 || _resizeIncrements.height>1)) {
@@ -2406,7 +2811,10 @@ static void notifyViewFocus(NSResponder *responder) {
         return;
     }
     case MINE_WIN_CLOSE:
-        [self performClose:nil];
+        if (input->flags & MINE_WINDOW_FLAG_POPUP)
+            [self close];
+        else
+            [self performClose:nil];
         return;
     case MINE_WIN_FOCUS:
         if (input->pressed) {
@@ -2511,18 +2919,27 @@ static void notifyViewFocus(NSResponder *responder) {
     if(action==@selector(undo:) || action==@selector(redo:))return NO;
     return YES;
 }
+- (void)mineTrackWindowDragWithEvent:(NSEvent *)event {
+    [event retain];
+    [_windowDragPress release];
+    _windowDragPress=event;
+}
 - (void)performWindowDragWithEvent:(NSEvent *)event {
     if(event.windowNumber!=_number || (event.type!=NSEventTypeLeftMouseDown && event.type!=NSEventTypeLeftMouseDragged))
         mineRaise(NSInvalidArgumentException,@"Window drag requires a left mouse event for this window");
-    if(_movable && !mine_window_begin_move(_number,event.mineWaylandSerial)) {
+    uint32_t serial=event.mineWaylandSerial;
+    [self mineTrackWindowDragWithEvent:nil];
+    if(_movable && !mine_window_begin_move(_number,serial)) {
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowWillMoveNotification object:self];
         mineAppKitSetPressedMouseButton(0,NO);
-        _pressed=0;_captured[0]=nil;
+        _pressed &= ~1UL;
+        [self mineClearLeftMouseCapture];
     }
 }
 - (void)dealloc {
     for(NSWindow *child in _childWindows)if(child.parentWindow==self)child.parentWindow=nil;
     [_childWindows release];
+    [_windowDragPress release];
     [_toolTipTimer invalidate]; [_toolTipTimer release]; [_visibleToolTip release];
     [_animations release];
     for (NSUInteger i=0;i<3;++i) [_gestureSequences[i] release];
@@ -2535,14 +2952,19 @@ static void notifyViewFocus(NSResponder *responder) {
     [_frameAutosaveName release];
     if(_visible)[self mineCloseHostWindow];
     else if(_gpuUI)mine_ui_gpu_destroy(_gpuUI);
-    [_content mineSetRootWindow:nil];
-    [_toolbarView mineSetRootWindow:nil];
-    [_titlebarView mineSetRootWindow:nil];[_titlebarView release];
-    [_titlebarAccessoryRoot mineSetRootWindow:nil];
+    free(_bitmapBacking);
+    [_frameView mineSetRootWindow:nil];
+    NSView *content = _content;
+    _content = nil;
+    [content removeFromSuperview];
+    [_toolbarView removeFromSuperview];
+    [_titlebarView removeFromSuperview];[_titlebarView release];
+    [_titlebarAccessoryRoot removeFromSuperview];
+    [_frameView release];
     for(NSTitlebarAccessoryViewController *controller in _titlebarAccessories)[controller mineSetAccessoryWindow:nil];
     [_titlebarAccessories release];[_titlebarAccessorySideRoot release];[_titlebarAccessoryRoot release];
     [_toolbar mineSetWindow:nil]; [_toolbar release];
-    [_content release];
+    [content release];
     [_contentController release];
     [_defaultButtonCell release];
     [_secureEditor release];
@@ -2551,6 +2973,7 @@ static void notifyViewFocus(NSResponder *responder) {
     [_background release];
     [_colorSpace release];
     [_representedURL release];
+    [_identifier release];
     [super dealloc];
 }
 @end

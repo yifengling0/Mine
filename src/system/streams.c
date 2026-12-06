@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <xlocale.h>
+#include "stream_line_buffer.h"
 struct __sFILEX {
     mbstate_t state;
     locale_t locale;
@@ -15,6 +16,7 @@ _Static_assert(sizeof(FILE) == sizeof(struct mine_stdio_file), "Darwin FILE");
 _Static_assert(sizeof(struct __sFILEX) == sizeof(struct mine_stdio_state), "Mine stream state");
 extern int mine_host_stdio_init(FILE *, FILE *, FILE *);
 extern FILE *mine_host_fopen(const char *, const char *, int, int);
+extern FILE *mine_host_fmemopen(void *, size_t, const char *);
 extern FILE *mine_host_freopen(const char *, const char *, FILE *);
 extern int mine_host_fclose(FILE *);
 extern FILE *mine_host_popen(const char *, const char *);
@@ -44,11 +46,15 @@ FILE *fopen(const char *path, const char *mode) {
 FILE *fdopen(int fd, const char *mode) {
     return mine_host_fopen(NULL, mode, fd, 1);
 }
+FILE *fmemopen(void *buffer, size_t size, const char *mode) {
+    return mine_host_fmemopen(buffer, size, mode);
+}
 FILE *popen(const char *command, const char *mode) {
     return mine_host_popen(command, mode);
 }
 int pclose(FILE *file) {
     locale_t locale = NULL;
+    release_stream_line_buffer(file);
     int result = mine_host_pclose(file, &locale);
     if (locale) {
         int saved = errno;
@@ -62,10 +68,12 @@ FILE *tmpfile(void) {
 }
 FILE *freopen(const char *path, const char *mode, FILE *file) {
     release_locale(file);
+    release_stream_line_buffer(file);
     return mine_host_freopen(path, mode, file);
 }
 int fclose(FILE *file) {
     release_locale(file);
+    release_stream_line_buffer(file);
     return mine_host_fclose(file);
 }
 size_t fwrite(const void *data, size_t size, size_t count, FILE *file) {
@@ -90,6 +98,9 @@ size_t fread(void *data, size_t size, size_t count, FILE *file) {
 }
 int fflush(FILE *file) {
     return mine_host_fflush(file);
+}
+int fpurge(FILE *file) {
+    return mine_host_fstatus(file, 4);
 }
 int ferror(FILE *file) {
     return mine_host_fstatus(file, 0);

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT -- caller-owned Vulkan pipeline caches and descriptor identities.
-using ArchiveKey = std::array<unsigned char,1+SHA256_DIGEST_LENGTH>;
+using ArchiveKey = std::array<unsigned char,1+mine::sha256Size>;
 constexpr size_t maxArchiveEntries = 65536;
 constexpr std::array<unsigned char,8> archiveMagic{'M','I','N','E','P','S','O',2};
 struct ArchiveHeader {
     std::array<unsigned char,8> magic;
     uint32_t driverVersion, entryCount, cacheSize;
-    std::array<unsigned char,SHA256_DIGEST_LENGTH> checksum;
+    std::array<unsigned char,mine::sha256Size> checksum;
 };
 static_assert(sizeof(ArchiveHeader)==52);
 
@@ -37,7 +37,8 @@ ArchiveSelection selectArchive(const Device &device,const mine_gfx_archive_use *
          "invalid pipeline archive selection");
     ArchiveSelection result;
     result.key[0]=kind;
-    SHA256(reinterpret_cast<const unsigned char *>(pipelineKey.data()),pipelineKey.size(),result.key.data()+1);
+    need(mine::sha256(reinterpret_cast<const unsigned char *>(pipelineKey.data()),pipelineKey.size(),
+                     result.key.data()+1), "pipeline identity checksum failed");
     for (size_t i=0; i<use->count; ++i) {
         auto *handle=use->archives[i];
         need(handle && handle->object.owner.get()==&device,"pipeline archive belongs to a different device");

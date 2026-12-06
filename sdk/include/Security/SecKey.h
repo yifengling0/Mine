@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MIT -- public RSA key and operation ABI. */
 #pragma once
+#include <stddef.h>
 #include <CoreFoundation/CFData.h>
 #include <CoreFoundation/CFError.h>
 #include <Security/SecItem.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
+#include <Security/cssmtype.h>
 typedef struct __SecKey *SecKeyRef;
 typedef CFStringRef SecKeyAlgorithm;
 extern const SecKeyAlgorithm kSecKeyAlgorithmRSAEncryptionPKCS1;
@@ -13,6 +15,7 @@ extern const SecKeyAlgorithm kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256;
 extern const CFStringRef kSecKeyAlgorithmECDSASignatureMessageX962SHA256;
 extern const CFStringRef kSecKeyAlgorithmRSASignatureRaw;
 extern const CFStringRef kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA1;
+extern const CFStringRef kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA1;
 extern const CFStringRef kSecKeyAlgorithmECDSASignatureDigestX962SHA1;
 extern const CFStringRef kSecKeyAlgorithmRSASignatureDigestPSSSHA256;
 extern const CFStringRef kSecKeyAlgorithmRSASignatureDigestPSSSHA384;
@@ -36,6 +39,8 @@ SecKeyRef SecKeyCreateFromData(CFDictionaryRef, CFDataRef, CFErrorRef *);
 SecKeyRef SecKeyCreateRandomKey(CFDictionaryRef, CFErrorRef *);
 CFDataRef SecKeyCopyExternalRepresentation(SecKeyRef, CFDictionaryRef);
 size_t SecKeyGetBlockSize(SecKeyRef);
+OSStatus SecKeyGetCSPHandle(SecKeyRef, CSSM_CSP_HANDLE *);
+OSStatus SecKeyGetCSSMKey(SecKeyRef, const CSSM_KEY **);
 OSStatus SecKeyEncrypt(SecKeyRef, SecPadding, const uint8_t *, size_t, uint8_t *, size_t *);
 OSStatus SecKeyDecrypt(SecKeyRef, SecPadding, const uint8_t *, size_t, uint8_t *, size_t *);
 OSStatus SecKeyRawSign(SecKeyRef, SecPadding, const uint8_t *, size_t, uint8_t *, size_t *);

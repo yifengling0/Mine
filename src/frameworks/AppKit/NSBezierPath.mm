@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #import "MinePaths.hpp"
+#import <AppKit/NSGraphics.h>
 using namespace mine::path;
 namespace {
 void valid(P p) {
@@ -47,11 +48,34 @@ constexpr double circle = MINE_PATH_CIRCLE_KAPPA;
     [p lineToPoint:b];
     [p stroke];
 }
+static CGFloat defaultLineWidthVal = 1.0, defaultFlatnessVal = 0.6, defaultMiterLimitVal = 10.0;
+static NSWindingRule defaultWindingRuleVal = NSNonZeroWindingRule;
+static NSLineCapStyle defaultLineCapStyleVal = NSButtLineCapStyle;
+static NSLineJoinStyle defaultLineJoinStyleVal = NSMiterLineJoinStyle;
+
++ (void)clipRect:(NSRect)r {
+    NSRectClip(r);
+}
++ (CGFloat)defaultLineWidth { return defaultLineWidthVal; }
++ (void)setDefaultLineWidth:(CGFloat)w { defaultLineWidthVal = w; }
++ (CGFloat)defaultFlatness { return defaultFlatnessVal; }
++ (void)setDefaultFlatness:(CGFloat)f { defaultFlatnessVal = f; }
++ (CGFloat)defaultMiterLimit { return defaultMiterLimitVal; }
++ (void)setDefaultMiterLimit:(CGFloat)m { defaultMiterLimitVal = m; }
++ (NSWindingRule)defaultWindingRule { return defaultWindingRuleVal; }
++ (void)setDefaultWindingRule:(NSWindingRule)r { defaultWindingRuleVal = r; }
++ (NSLineCapStyle)defaultLineCapStyle { return defaultLineCapStyleVal; }
++ (void)setDefaultLineCapStyle:(NSLineCapStyle)s { defaultLineCapStyleVal = s; }
++ (NSLineJoinStyle)defaultLineJoinStyle { return defaultLineJoinStyleVal; }
++ (void)setDefaultLineJoinStyle:(NSLineJoinStyle)s { defaultLineJoinStyleVal = s; }
 - (instancetype)init {
     if ((self = [super init])) {
-        _lineWidth = 1;
-        _flatness = .6;
-        _miterLimit = 10;
+        _lineWidth = defaultLineWidthVal;
+        _flatness = defaultFlatnessVal;
+        _miterLimit = defaultMiterLimitVal;
+        _windingRule = defaultWindingRuleVal;
+        _lineCapStyle = defaultLineCapStyleVal;
+        _lineJoinStyle = defaultLineJoinStyleVal;
     }
     return self;
 }
@@ -315,33 +339,86 @@ constexpr double circle = MINE_PATH_CIRCLE_KAPPA;
                    _lineCapStyle, _lineJoinStyle, _miterLimit, tol);
         even = false;
     }
-    if(c.gpu) {
-        if(ctx.mineGPUFailure)return;
-        // Integer device edges cover whole pixels. A single rectangle needs
-        // only a scissor, while fractional/rotated paths keep their AA mask.
-        if((op==MineAddClip || op==MineReplaceClip) && lines.size()==1 &&
-           lines.front().points.size()==4) {
-            P p[4];bool rectangle=true;
-            for(unsigned i=0;i<4;i++) {
-                p[i]=mineTransformPoint(c.transform,lines.front().points[i]);
-                rectangle &= std::isfinite(p[i].x) && std::isfinite(p[i].y) &&
-                    std::abs(p[i].x)<16777216 && std::abs(p[i].y)<16777216 &&
-                    p[i].x==std::trunc(p[i].x) && p[i].y==std::trunc(p[i].y);
-            }
-            for(unsigned i=0;i<4 && rectangle;i++) {
-                const P a=p[i],b=p[(i+1)%4],next=p[(i+2)%4];
-                bool horizontal=a.y==b.y && a.x!=b.x;
-                bool vertical=a.x==b.x && a.y!=b.y;
-                rectangle=(horizontal && b.x==next.x && b.y!=next.y) ||
-                          (vertical && b.y==next.y && b.x!=next.x);
-            }
-            if(rectangle) {
-                CGFloat left=std::min(p[0].x,p[2].x),bottom=std::min(p[0].y,p[2].y);
-                NSRect bounds=NSMakeRect(left,bottom,std::abs(p[2].x-p[0].x),std::abs(p[2].y-p[0].y));
-                [ctx mineInstallGPUClipRect:NSIntersectionRect(c.clip,bounds) replacing:op==MineReplaceClip];
+    if (op != MineAddClip && op != MineReplaceClip) {
+        BOOL stroke = op == MineStrokePath;
+        if ([ctx mineHasPatternForStroke:stroke]) {
+            if (c.gpu) {
+                [ctx mineRequireCPU:@"AppKit pattern color"];
                 return;
             }
+            CGColorRef color = [ctx minePatternForStroke:stroke];
+            if (!color) return;
+            [ctx saveGraphicsState];
+            @try {
+                CGContextRef port = ctx.CGContext;
+                if (!port) return;
+                CGContextSetFillColorWithColor(port, color);
+                if (op == MineCopyPath) CGContextSetBlendMode(port, kCGBlendModeCopy);
+                CGContextBeginPath(port);
+                for (const auto &line : lines) {
+                    if (line.points.size() < 3) continue;
+                    CGContextAddLines(port, line.points.data(), line.points.size());
+                    CGContextClosePath(port);
+                }
+                if (even) CGContextEOFillPath(port);
+                else CGContextFillPath(port);
+            } @finally { [ctx restoreGraphicsState]; }
+            return;
         }
+    }
+    if (c.gpu && ctx.mineGPUFailure) return;
+    const bool clipping = op == MineAddClip || op == MineReplaceClip;
+    const bool solidFill = !c.gpu && !c.mask &&
+        (op == MineCopyPath || (op == MineFillPath && c.fill >> 24 == 255));
+    // Axis-aligned rectangles can skip edge sorting and scanline coverage.
+    if ((clipping || solidFill) && lines.size() == 1 &&
+        lines.front().points.size() == 4) {
+        P p[4];
+        bool rectangle = true, integral = true;
+        for(unsigned i=0;i<4;i++) {
+            p[i]=mineTransformPoint(c.transform,lines.front().points[i]);
+            rectangle &= std::isfinite(p[i].x) && std::isfinite(p[i].y) &&
+                std::abs(p[i].x)<16777216 && std::abs(p[i].y)<16777216;
+            integral &= p[i].x==std::trunc(p[i].x) && p[i].y==std::trunc(p[i].y);
+        }
+        for(unsigned i=0;i<4 && rectangle;i++) {
+            const P a=p[i],b=p[(i+1)%4],next=p[(i+2)%4];
+            bool horizontal=a.y==b.y && a.x!=b.x;
+            bool vertical=a.x==b.x && a.y!=b.y;
+            rectangle=(horizontal && b.x==next.x && b.y!=next.y) ||
+                      (vertical && b.y==next.y && b.x!=next.x);
+        }
+        if (rectangle && (integral || (clipping && !c.gpu))) {
+            CGFloat left=std::min(p[0].x,p[2].x),bottom=std::min(p[0].y,p[2].y);
+            NSRect bounds=NSMakeRect(left,bottom,std::abs(p[2].x-p[0].x),std::abs(p[2].y-p[0].y));
+            NSRect clipped = NSIntersectionRect(c.clip, bounds);
+            if (!clipping) {
+                if (NSIsEmptyRect(clipped)) return;
+                NSRect pixels = NSIntersectionRect(NSIntegralRect(clipped),
+                                                    NSMakeRect(0, 0, c.width, c.height));
+                const size_t leftPixel = NSMinX(pixels), rightPixel = NSMaxX(pixels);
+                for (size_t y = NSMinY(pixels); y < NSMaxY(pixels); ++y) {
+                    uint32_t *row = c.pixels + (c.height - 1 - y) * c.width;
+                    std::fill(row + leftPixel, row + rightPixel, c.fill);
+                }
+                return;
+            }
+            if (c.gpu || NSIsEmptyRect(clipped)) {
+                [ctx mineInstallClipRect:clipped replacing:op==MineReplaceClip];
+                return;
+            }
+            NSRect pixels = NSIntersectionRect(NSIntegralRect(clipped), NSMakeRect(0, 0, c.width, c.height));
+            if (integral || NSIsEmptyRect(pixels)) {
+                [ctx mineInstallClipRect:pixels replacing:op==MineReplaceClip];
+                return;
+            }
+            NSMutableData *mask = [NSMutableData dataWithLength:c.width * c.height];
+            rasterRectangularClip(bounds, pixels, c, (uint8_t *)mask.mutableBytes);
+            [ctx mineInstallClip:mask bounds:pixels];
+            return;
+        }
+    }
+    if(c.gpu) {
         std::vector<struct mine_ui_gpu_point> points;
         std::vector<uint32_t> ends;
         NSRect bounds=NSZeroRect;bool haveBounds=false;

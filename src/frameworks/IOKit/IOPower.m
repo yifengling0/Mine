@@ -16,6 +16,8 @@ const CFStringRef kIOPMAssertionTypePreventSystemSleep=(CFStringRef)@"PreventSys
 const CFStringRef kIOPMAssertionTypePreventUserIdleDisplaySleep=(CFStringRef)@"PreventUserIdleDisplaySleep";
 const CFStringRef kIOPMAssertionTypePreventUserIdleSystemSleep=(CFStringRef)@"PreventUserIdleSystemSleep";
 static BOOL string(CFStringRef value) { return [(id)value isKindOfClass:NSString.class]; }
+static NSMutableDictionary<NSNumber *, NSDictionary *> *assertionProperties;
+
 IOReturn IOPMAssertionCreateWithName(CFStringRef type,IOPMAssertionLevel level,CFStringRef name,IOPMAssertionID *out) {
     if(!out)return kIOReturnBadArgument;
     *out=0;
@@ -26,15 +28,76 @@ IOReturn IOPMAssertionCreateWithName(CFStringRef type,IOPMAssertionLevel level,C
     else if([(id)type isEqual:(id)kIOPMAssertionTypeNoIdleSleep] || [(id)type isEqual:(id)kIOPMAssertionTypePreventUserIdleSystemSleep])kind=MINE_POWER_IDLE;
     else if([(id)type isEqual:(id)kIOPMAssertionTypePreventSystemSleep])kind=MINE_POWER_SLEEP;
     else return kIOReturnUnsupported;
-    return mine_power_create(kind,level,[(NSString *)name UTF8String],out);
+    @autoreleasepool {
+        NSString *assertionName = [[(NSString *)name copy] autorelease];
+        NSString *assertionType = [[(NSString *)type copy] autorelease];
+        IOReturn result = mine_power_create(kind, level, assertionName.UTF8String, out);
+        if (result) return result;
+        NSDictionary *properties = @{
+            (id)kIOPMAssertionNameKey: assertionName,
+            (id)kIOPMAssertionTypeKey: assertionType,
+            (id)kIOPMAssertionLevelKey: @(level),
+            @"AssertId": @(*out),
+        };
+        @synchronized(NSProcessInfo.class) {
+            if (!assertionProperties) assertionProperties = [NSMutableDictionary new];
+            assertionProperties[@(*out)] = properties;
+        }
+        return kIOReturnSuccess;
+    }
 }
-IOReturn IOPMAssertionRelease(IOPMAssertionID assertion) { return mine_power_release(assertion); }
+
+IOReturn IOPMAssertionRelease(IOPMAssertionID assertion) {
+    IOReturn result = mine_power_release(assertion);
+    if (!result) {
+        @autoreleasepool {
+            @synchronized(NSProcessInfo.class) {
+                [assertionProperties removeObjectForKey:@(assertion)];
+            }
+        }
+    }
+    return result;
+}
+
+CFDictionaryRef IOPMAssertionCopyProperties(IOPMAssertionID assertion) {
+    @autoreleasepool {
+        @synchronized(NSProcessInfo.class) {
+            return (CFDictionaryRef)[assertionProperties[@(assertion)] retain];
+        }
+    }
+}
+
+IOReturn IOPMCopyAssertionsByProcess(CFDictionaryRef *output) {
+    if (!output) return kIOReturnBadArgument;
+    @autoreleasepool {
+        NSMutableArray *active = [NSMutableArray array];
+        @synchronized(NSProcessInfo.class) {
+            for (NSDictionary *properties in assertionProperties.allValues) {
+                if ([properties[(id)kIOPMAssertionLevelKey] unsignedIntValue] == kIOPMAssertionLevelOn)
+                    [active addObject:properties];
+            }
+        }
+        *output = (CFDictionaryRef)[(active.count ? @{@(getpid()): [[active copy] autorelease]} : @{}) copy];
+        return kIOReturnSuccess;
+    }
+}
 IOReturn IOPMAssertionDeclareUserActivity(CFStringRef name,IOPMUserActiveType user,IOPMAssertionID *inout) {
     if(!inout || !string(name) || [(NSString *)name length]>128 ||
        (user!=kIOPMUserActiveLocal && user!=kIOPMUserActiveRemote))return kIOReturnBadArgument;
     return mine_power_activity([(NSString *)name UTF8String],user,inout);
 }
 CFTimeInterval IOPSGetTimeRemainingEstimate(void) { return mine_power_time_remaining(); }
+
+CFDictionaryRef IOPSCopyExternalPowerAdapterDetails(void) {
+    @autoreleasepool {
+        struct mine_power_adapter adapter = {-1, -1};
+        if (mine_power_external_adapter(&adapter) != 1) return NULL;
+        NSMutableDictionary *details = [NSMutableDictionary dictionary];
+        if (adapter.watts >= 0) details[@kIOPSPowerAdapterWattsKey] = @(adapter.watts);
+        if (adapter.milliamps >= 0) details[@kIOPSPowerAdapterCurrentKey] = @(adapter.milliamps);
+        return (CFDictionaryRef)[details copy];
+    }
+}
 
 static unsigned long readFrequency(NSString *path) {
     int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
@@ -113,10 +176,12 @@ CFTypeRef IOPSCopyPowerSourcesInfo(void) {
                 NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:@{
                     @kIOPSNameKey: name,
                     @kIOPSTypeKey: battery ? @kIOPSInternalBatteryType : @kIOPSUPSType,
-                    @kIOPSPowerSourceStateKey: source->flags & MINE_POWER_SOURCE_AC ? @kIOPSACPowerValue : @kIOPSBatteryPowerValue,
                     @kIOPSIsPresentKey: (id)(source->flags & MINE_POWER_SOURCE_PRESENT ? kCFBooleanTrue : kCFBooleanFalse),
-                    @kIOPSIsChargingKey: (id)(source->flags & MINE_POWER_SOURCE_CHARGING ? kCFBooleanTrue : kCFBooleanFalse),
                 }];
+                if (!(source->flags & MINE_POWER_SUPPLY_UNKNOWN))
+                    entry[@kIOPSPowerSourceStateKey] = source->flags & MINE_POWER_SOURCE_AC ? @kIOPSACPowerValue : @kIOPSBatteryPowerValue;
+                if (!(source->flags & MINE_POWER_CHARGING_UNKNOWN))
+                    entry[@kIOPSIsChargingKey] = (id)(source->flags & MINE_POWER_SOURCE_CHARGING ? kCFBooleanTrue : kCFBooleanFalse);
                 if (battery) entry[@kIOPSTransportTypeKey] = @kIOPSInternalType;
                 if (source->capacity >= 0) {
                     entry[@kIOPSCurrentCapacityKey] = @(source->capacity);
@@ -136,6 +201,21 @@ CFTypeRef IOPSCopyPowerSourcesInfo(void) {
 CFArrayRef IOPSCopyPowerSourcesList(CFTypeRef value) {
     MinePowerSourceInfo *info = (id)value;
     return [info isKindOfClass:MinePowerSourceInfo.class] ? (CFArrayRef)[info->descriptions copy] : NULL;
+}
+CFStringRef IOPSGetProvidingPowerSourceType(CFTypeRef snapshot) {
+    @autoreleasepool {
+        MinePowerSourceInfo *info = (id)snapshot;
+        if (!info) info = [(id)IOPSCopyPowerSourcesInfo() autorelease];
+        CFStringRef provider = CFSTR(kIOPSACPowerValue);
+        if (![info isKindOfClass:MinePowerSourceInfo.class]) return provider;
+        for (NSDictionary *source in info->descriptions) {
+            if (![source[@kIOPSIsPresentKey] boolValue] ||
+                ![source[@kIOPSPowerSourceStateKey] isEqual:@kIOPSBatteryPowerValue]) continue;
+            if ([source[@kIOPSTypeKey] isEqual:@kIOPSUPSType]) return CFSTR(kIOPSUPSPowerValue);
+            provider = CFSTR(kIOPSBatteryPowerValue);
+        }
+        return provider;
+    }
 }
 CFDictionaryRef IOPSGetPowerSourceDescription(CFTypeRef value, CFTypeRef handle) {
     MinePowerSourceInfo *info = (id)value;

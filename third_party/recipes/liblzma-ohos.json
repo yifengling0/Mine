@@ -1,0 +1,4 @@
+{
+  "full_archive": true,
+  "required_source_files": ["configure", "COPYING.0BSD", "src/liblzma/Makefile.in", "src/liblzma/api/lzma.h"]
+}

@@ -7,7 +7,7 @@
   "shared_inputs": [
     {
       "path": "src/frameworks/CoreServices/UTType.m",
-      "sha256": "b65d386d791957f1778f22dccea8698fcc668985d21a52976353f68bc2fc8b8a"
+      "sha256": "f98f07e030498a1698a63d93434e42f8167a785af4962ddda04c2f6f92f14774"
     },
     {
       "path": "src/frameworks/UniformTypeIdentifiers/UTType.m",
@@ -22,7 +22,7 @@
     "UniformTypeIdentifiers": {
       "source": {
         "path": "src/frameworks/UniformTypeIdentifiers/Swift/UTType.swift",
-        "sha256": "47d00029d09df01f4a689f7024be30b3634cd63758a22093722767c5d6638ec7"
+        "sha256": "fdaa65a348b0ae8ba0628bf9b3d8fc13cfa578841a050cf61702454bb5670da8"
       }
     }
   }

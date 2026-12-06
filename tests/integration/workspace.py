@@ -19,10 +19,38 @@ from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
 
+class LoginSession(dbus.service.Object):
+    path = '/org/freedesktop/login1/session/mine'
+    interface = 'org.freedesktop.login1.Session'
+
+    def __init__(self, name):
+        super().__init__(name, self.path)
+        self.active = True
+
+    @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='ss', out_signature='v')
+    def Get(self, interface, name):
+        assert interface == self.interface and name == 'Active'
+        return dbus.Boolean(self.active)
+
+    @dbus.service.signal('org.freedesktop.DBus.Properties', signature='sa{sv}as')
+    def PropertiesChanged(self, interface, changed, invalidated):
+        pass
+
+    def set_active(self, active):
+        self.active = active
+        self.PropertiesChanged(self.interface, {'Active': dbus.Boolean(active)}, [])
+
+
 class Login(dbus.service.Object):
     def __init__(self, bus):
         self.name = dbus.service.BusName('org.freedesktop.login1', bus=bus, do_not_queue=True)
         super().__init__(self.name, '/org/freedesktop/login1')
+        self.session = LoginSession(self.name)
+
+    @dbus.service.method('org.freedesktop.login1.Manager', in_signature='u', out_signature='o')
+    def GetSessionByPID(self, pid):
+        assert int(pid) > 0
+        return self.session.path
 
     @dbus.service.signal('org.freedesktop.login1.Manager', signature='b')
     def PrepareForSleep(self, entering):
@@ -83,10 +111,13 @@ def fixture(mine, probe):
                         if line.startswith('ready:'):
                             ready = line.strip().removeprefix('ready:')
                             send_at = time.monotonic()+.2
+                        if line.strip() == 'workspace:session-inactive':
+                            login.session.set_active(True)
                     if ready and not sent and time.monotonic() >= send_at:
                         login.PrepareForSleep(True)
                         login.PrepareForSleep(False)
                         login.PrepareForShutdown(True)
+                        login.session.set_active(False)
                         sent = True
                 if guest.poll() is None:
                     raise RuntimeError('workspace probe timed out')
@@ -109,7 +140,7 @@ def fixture(mine, probe):
                 if guest.poll() is None:
                     guest.kill()
                     guest.wait()
-    print('workspace:icons power notifications file-manager selection URI handler and reversible trash passed on private bus')
+    print('workspace:icons power and session notifications file-manager selection URI handler and reversible trash passed on private bus')
 
 
 if __name__ == '__main__':

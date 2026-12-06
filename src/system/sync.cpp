@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "../launcher/supervisor.hpp"
-#include "loader.hpp"
+#include "../bridge/darwin_errno.hpp"
 #include "sync.hpp"
 #include <cstdio>
 #include <cstdlib>
+#if !defined(__OHOS__)
 #include "threads.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -15,6 +16,7 @@
 #include <climits>
 #include <limits>
 #include <memory>
+#include <string>
 #include <unordered_map>
 
 namespace mine {
@@ -30,14 +32,35 @@ struct Mutex {
             pthread_mutex_destroy(&native);
     }
 };
+struct ConditionWaiter {
+    void *thread;
+    ConditionWaiter *next = nullptr;
+    pthread_cond_t native = PTHREAD_COND_INITIALIZER;
+    int notification = 0;
+    ~ConditionWaiter() { pthread_cond_destroy(&native); }
+};
 struct Condition {
-    pthread_cond_t native{};
-    std::atomic<uint64_t> notifications{0};
-    unsigned waiters = 0; // Protected by the condition shard, including destroy.
-    bool initialized = false;
-    ~Condition() {
-        if (initialized)
-            pthread_cond_destroy(&native);
+    ConditionWaiter *first = nullptr;
+    ConditionWaiter **tail = &first;
+
+    void enqueue(ConditionWaiter &waiter) {
+        *tail = &waiter;
+        tail = &waiter.next;
+    }
+    void remove(ConditionWaiter &waiter) {
+        auto **link = &first;
+        while (*link != &waiter) link = &(*link)->next;
+        *link = waiter.next;
+        if (!*link) tail = link;
+    }
+    int signal(int operation, void *thread = nullptr) {
+        for (auto *waiter = first; waiter; waiter = waiter->next) {
+            if (waiter->notification || (thread && waiter->thread != thread)) continue;
+            if (const int error = pthread_cond_signal(&waiter->native)) return error;
+            waiter->notification = operation;
+            if (operation != 5) break;
+        }
+        return 0;
     }
 };
 struct ReadWriteLock {
@@ -52,7 +75,7 @@ struct ReadWriteLock {
 /* One registry lock serialized every mutex, condition and rwlock operation in
  * the process. Pointer-sharded registries keep the exact map/shared_ptr
  * ownership semantics while letting unrelated objects proceed in parallel.
- * Lock order is always mutex shard -> condition shard; nothing takes them in
+ * Lock order is always condition shard -> mutex shard; nothing takes them in
  * the opposite order. */
 constexpr size_t registry_shard_count = 16;
 size_t registry_index(const void *object) {
@@ -63,7 +86,23 @@ size_t registry_index(const void *object) {
     return size_t(value) & (registry_shard_count - 1);
 }
 struct MutexShard {
-    std::mutex mutex;
+    // The registry only protects short lookups and nonblocking operations.
+    // Avoid a second host pthread lock next to every guest mutex fast path.
+    struct Lock {
+        void lock() noexcept {
+            uint32_t expected = unlocked;
+            if (state.compare_exchange_strong(expected, locked, std::memory_order_acquire)) return;
+            while (state.exchange(contended, std::memory_order_acquire) != unlocked)
+                state.wait(contended, std::memory_order_relaxed);
+        }
+        void unlock() noexcept {
+            if (state.exchange(unlocked, std::memory_order_release) == contended)
+                state.notify_one();
+        }
+    private:
+        static constexpr uint32_t unlocked = 0, locked = 1, contended = 2;
+        std::atomic<uint32_t> state{unlocked};
+    } mutex;
     std::unordered_map<void *, std::shared_ptr<Mutex>> objects;
 };
 struct ConditionShard {
@@ -89,8 +128,14 @@ void mark(void *object, uint64_t value) {
 int initialize_mutex_locked(MutexShard &shard, void *object, int type, int protocol = 0) {
     if (!object || type < 0 || type > 2 || protocol < 0 || protocol > 2)
         return 22;
-    if (shard.objects.contains(object))
-        return 16;
+    if (auto it = shard.objects.find(object); it != shard.objects.end()) {
+        if (signature(object) == mutex_signature) {
+            if (pthread_mutex_trylock(&it->second->native) != 0)
+                return 16;
+            pthread_mutex_unlock(&it->second->native);
+        }
+        shard.objects.erase(it);
+    }
     auto record = std::make_shared<Mutex>();
     pthread_mutexattr_t attr;
     int result = pthread_mutexattr_init(&attr);
@@ -159,13 +204,12 @@ std::shared_ptr<Mutex> get_mutex_locked(MutexShard &shard, void *object, int &er
 int initialize_condition_locked(ConditionShard &shard, void *object) {
     if (!object)
         return 22;
-    if (shard.objects.contains(object))
-        return 16;
+    if (auto it = shard.objects.find(object); it != shard.objects.end()) {
+        if (signature(object) == cond_signature && it->second->first)
+            return 16;
+        shard.objects.erase(it);
+    }
     auto record = std::make_shared<Condition>();
-    int result = pthread_cond_init(&record->native, nullptr);
-    if (result)
-        return darwin_errno(result);
-    record->initialized = true;
     shard.objects.emplace(object, std::move(record));
     mark(object, cond_signature);
     return 0;
@@ -266,7 +310,7 @@ int host_mutex_trylock(void *object) {
     }
 }
 static int condition_operation(int operation, void *object, void *mutex, long seconds, long nanoseconds,
-                               bool (*pending)(const void *), const void *context) {
+                               bool (*pending)(const void *), const void *context, void *thread) {
     try {
         if (operation == 6) {
             timespec now{};
@@ -277,114 +321,94 @@ static int condition_operation(int operation, void *object, void *mutex, long se
             seconds += now.tv_sec + nanoseconds / 1000000000;
             nanoseconds %= 1000000000;
         }
-        std::shared_ptr<Condition> condition;
+        ConditionShard &shard = condition_shards[registry_index(object)];
+        std::unique_lock lock(shard.mutex);
+        if (!operation) return initialize_condition_locked(shard, object);
+        int error = 0;
+        auto condition = get_condition_locked(shard, object, error);
+        if (!condition) return error;
+        if (operation == 1) {
+            if (condition->first) return darwin_errno(EBUSY);
+            shard.objects.erase(object);
+            mark(object, 0);
+            return 0;
+        }
+        if (operation == 4 || operation == 5 || operation == 7)
+            return darwin_errno(condition->signal(operation, operation == 7 ? mutex : nullptr));
+        if (operation != 2 && operation != 3 && operation != 6) return darwin_errno(EINVAL);
+        if (operation == 3 && (nanoseconds < 0 || nanoseconds >= 1000000000)) return darwin_errno(EINVAL);
+
         std::shared_ptr<Mutex> lock_record;
         {
-            ConditionShard &shard = condition_shards[registry_index(object)];
-            std::lock_guard lock(shard.mutex);
-            if (!operation)
-                return initialize_condition_locked(shard, object);
-            int error = 0;
-            condition = get_condition_locked(shard, object, error);
-            if (!condition)
-                return error;
-            if (operation == 1) {
-                if (condition->waiters)
-                    return 16;
-                int result = pthread_cond_destroy(&condition->native);
-                if (result)
-                    return darwin_errno(result);
-                condition->initialized = false;
-                shard.objects.erase(object);
-                mark(object, 0);
-                return 0;
-            }
-            if (operation == 2 || operation == 3 || operation == 6) {
-                if (operation == 3 && (nanoseconds < 0 || nanoseconds >= 1000000000))
-                    return 22;
-                MutexShard &mutex_shard = mutex_shards[registry_index(mutex)];
-                std::lock_guard mutex_lock(mutex_shard.mutex);
-                lock_record = get_mutex_locked(mutex_shard, mutex, error);
-                if (!lock_record)
-                    return error;
-                ++condition->waiters;
-            }
+            MutexShard &mutex_shard = mutex_shards[registry_index(mutex)];
+            std::lock_guard mutex_lock(mutex_shard.mutex);
+            lock_record = get_mutex_locked(mutex_shard, mutex, error);
         }
-        if (operation == 4 || operation == 5)
-        if (operation == 4) {
-            condition->notifications.fetch_add(1, std::memory_order_release);
-            return darwin_errno(pthread_cond_signal(&condition->native));
+        if (!lock_record) return error;
+
+        // Register while holding the shard lock so a concurrent signal cannot
+        // be lost between releasing the guest mutex and parking this waiter.
+        ConditionWaiter waiter{thread};
+        condition->enqueue(waiter);
+        if (const int release = pthread_mutex_unlock(&lock_record->native)) {
+            condition->remove(waiter);
+            return darwin_errno(release);
         }
-        if (operation == 5) {
-            condition->notifications.fetch_add(1, std::memory_order_release);
-            return darwin_errno(pthread_cond_broadcast(&condition->native));
-        }
-        if (operation != 2 && operation != 3 && operation != 6)
-            return 22;
-        // A bounded wait permits deferred guest cancellation without Linux's
-        // forced-unwind machinery. The mutex is reacquired before returning to
-        // the guest cancellation point and its cleanup handlers.
         int result = 0;
-        const auto notifications = condition->notifications.load(std::memory_order_acquire);
-        clockid_t clock = operation == 6 ? CLOCK_MONOTONIC : CLOCK_REALTIME;
-        if (!pending) {
-            const timespec deadline{seconds, nanoseconds};
-            result = operation == 2 ? pthread_cond_wait(&condition->native, &lock_record->native)
-                : pthread_cond_clockwait(&condition->native, &lock_record->native, clock, &deadline);
-        }
-        while (pending && !pending(context)) {
-            timespec deadline{};
-            if (clock_gettime(clock, &deadline)) {
-                result = errno;
-                break;
+        const clockid_t clock = operation == 6 ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+        const timespec timeout{seconds, nanoseconds};
+        while (!waiter.notification && !(pending && pending(context))) {
+            if (!pending && operation == 2) {
+                result = pthread_cond_wait(&waiter.native, shard.mutex.native_handle());
+                if (result) break;
+                continue;
             }
-            deadline.tv_nsec += 20000000; // At most 20 ms cancellation latency.
-            if (deadline.tv_nsec >= 1000000000) {
-                ++deadline.tv_sec;
-                deadline.tv_nsec -= 1000000000;
+            auto deadline = timeout;
+            bool final_deadline = !pending;
+            if (pending) {
+                // Poll for deferred guest cancellation without unwinding host frames.
+                if (clock_gettime(clock, &deadline)) {
+                    result = errno;
+                    break;
+                }
+                deadline.tv_nsec += 20000000;
+                if (deadline.tv_nsec >= 1000000000) {
+                    ++deadline.tv_sec;
+                    deadline.tv_nsec -= 1000000000;
+                }
+                final_deadline = operation != 2 && (seconds < deadline.tv_sec ||
+                    (seconds == deadline.tv_sec && nanoseconds <= deadline.tv_nsec));
+                if (final_deadline) deadline = timeout;
             }
-            bool final_deadline =
-                operation != 2 && (seconds < deadline.tv_sec ||
-                                   (seconds == deadline.tv_sec && nanoseconds <= deadline.tv_nsec));
-            if (final_deadline)
-                deadline = {seconds, nanoseconds};
-            result = pthread_cond_clockwait(&condition->native, &lock_record->native, clock, &deadline);
+            result = pthread_cond_clockwait(&waiter.native, shard.mutex.native_handle(), clock, &deadline);
+            if (!result) continue;
             if (result != ETIMEDOUT || final_deadline)
                 break;
-            // The short native wait can expire and unregister before it
-            // reacquires the guest mutex. A signaler holding that same mutex
-            // may then change the predicate and signal in this interval.
-            // Preserve that notification across our cancellation polling gap;
-            // return with the mutex held so the guest rechecks its predicate.
-            // Other waiters may also recheck, a permitted spurious wakeup.
-            if (condition->notifications.load(std::memory_order_acquire) != notifications) {
-                result = 0;
-                break;
-            }
-        }
-        if (pending && pending(context)) {
-            // Do not consume a signal needed by another waiter when canceled.
-            pthread_cond_signal(&condition->native);
             result = 0;
         }
-        {
-            ConditionShard &shard = condition_shards[registry_index(object)];
-            std::lock_guard lock(shard.mutex);
-            --condition->waiters;
-        }
-        return darwin_errno(result);
+        condition->remove(waiter);
+        if (pending && pending(context)) {
+            if (waiter.notification == 4) condition->signal(4);
+            result = 0;
+        } else if (waiter.notification) result = 0;
+        lock.unlock();
+        const int reacquire = pthread_mutex_lock(&lock_record->native);
+        return darwin_errno(reacquire ? reacquire : result);
     } catch (const std::bad_alloc &) {
         return 12;
     }
 }
+#if !defined(__OHOS__)
 int host_cond(int operation, void *object, void *mutex, long seconds, long nanoseconds) {
     return condition_operation(operation, object, mutex, seconds, nanoseconds,
-                               [](const void *) { return thread_cancel_pending(); }, nullptr);
+                               [](const void *) { return thread_cancel_pending(); }, nullptr, guest_thread_identity());
 }
+#endif
 int host_arm_cond(int operation, void *object, void *mutex, long seconds, long nanoseconds,
-                  const std::atomic<bool> *cancel) {
+                  const std::atomic<bool> *cancel, void *thread) {
     auto pending = [](const void *state) { return static_cast<const std::atomic<bool> *>(state)->load(); };
-    return condition_operation(operation, object, mutex, seconds, nanoseconds, cancel ? +pending : nullptr, cancel);
+    return condition_operation(operation, object, mutex, seconds, nanoseconds, cancel ? +pending : nullptr,
+                               cancel, thread);
 }
 static void trace_clock(int clock, long seconds, long nanoseconds) {
     // Development probe: MINE_TRACE_CLOCKS records guest clock reads with the
@@ -485,6 +509,12 @@ int host_rwlock(int operation, void *object) {
         {
             std::lock_guard lock(shard.mutex);
             auto found = shard.objects.find(object);
+            if (found != shard.objects.end() && !operation) {
+                if (signature(object) == rwlock_signature && (found->second->holders || found->second->calls))
+                    return 16;
+                shard.objects.erase(found);
+                found = shard.objects.end();
+            }
             if (found == shard.objects.end()) {
                 if (operation && signature(object) != 0x2da8b3b4)
                     return 22;
@@ -498,8 +528,6 @@ int host_rwlock(int operation, void *object) {
                 if (!operation)
                     return 0;
             } else {
-                if (!operation)
-                    return 16;
                 if (signature(object) != rwlock_signature)
                     return 22;
                 record = found->second;
@@ -550,6 +578,7 @@ int host_rwlock(int operation, void *object) {
         return 12;
     }
 }
+#if !defined(__OHOS__)
 uintptr_t system_symbol(const std::string &name) {
     if (name == "_mine_host_mutexattr_protocol")
         return reinterpret_cast<uintptr_t>(&host_mutexattr_protocol);
@@ -565,4 +594,5 @@ uintptr_t system_symbol(const std::string &name) {
         return reinterpret_cast<uintptr_t>(&host_rwlock);
     return 0;
 }
+#endif
 } // namespace mine

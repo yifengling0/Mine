@@ -8,7 +8,7 @@ extern CFAllocatorRef mineCFBagGetAllocator(CFBagRef);
 @interface NSNumber (MineBooleanKind)
 - (BOOL)mineIsBoolean;
 @end
-static CFTypeID booleanType(void) { return (CFTypeID)objc_getClass("MineCFBoolean"); }
+static CFTypeID booleanType(void) { return (CFTypeID)object_getClass((id)kCFBooleanTrue); }
 CFTypeID CFBooleanGetTypeID(void) { return booleanType(); }
 CFTypeID CFArrayGetTypeID(void) { return (CFTypeID)NSArray.class; }
 CFTypeID CFStringGetTypeID(void) { return (CFTypeID)NSString.class; }
@@ -54,7 +54,8 @@ CFStringRef CFCopyTypeIDDescription(CFTypeID type) {
         {CFTimeZoneGetTypeID(),@"CFTimeZone"},{CFCalendarGetTypeID(),@"CFCalendar"},
         {CFCharacterSetGetTypeID(),@"CFCharacterSet"},{CFRunLoopTimerGetTypeID(),@"CFRunLoopTimer"},
         {CFAttributedStringGetTypeID(),@"CFAttributedString"},{CFFileSecurityGetTypeID(),@"CFFileSecurity"},
-        {CFMachPortGetTypeID(),@"CFMachPort"}
+        {CFMachPortGetTypeID(),@"CFMachPort"},{CFFileDescriptorGetTypeID(),@"CFFileDescriptor"},
+        {CFMessagePortGetTypeID(),@"CFMessagePort"}
     };
     for (unsigned index=0; index<sizeof(names)/sizeof(names[0]); ++index)
         if (names[index].type == type) return (CFStringRef)[names[index].name copy];

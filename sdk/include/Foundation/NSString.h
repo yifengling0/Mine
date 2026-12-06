@@ -17,6 +17,15 @@ typedef enum __attribute__((flag_enum, enum_extensibility(open))) NSStringCompar
 typedef NSUInteger NSStringEncodingConversionOptions;
 enum { NSStringEncodingConversionAllowLossy=1, NSStringEncodingConversionExternalRepresentation=2 };
 typedef NSUInteger NSStringEncoding;
+typedef NSString *NSStringTransform __attribute__((swift_wrapper(struct)));
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformLatinToKatakana, NSStringTransformLatinToHiragana;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformLatinToHangul, NSStringTransformLatinToArabic;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformLatinToHebrew, NSStringTransformLatinToThai;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformLatinToCyrillic, NSStringTransformLatinToGreek;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformToLatin, NSStringTransformMandarinToLatin;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformHiraganaToKatakana, NSStringTransformFullwidthToHalfwidth;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformToXMLHex, NSStringTransformToUnicodeName;
+FOUNDATION_EXPORT NSStringTransform const NSStringTransformStripCombiningMarks, NSStringTransformStripDiacritics;
 enum {
     NSASCIIStringEncoding = 1,
     NSUTF8StringEncoding = 4,
@@ -31,6 +40,8 @@ __attribute__((swift_bridge("Swift.String")))
 @property(readonly) NSUInteger length;
 @property(readonly) const char *UTF8String;
 @property(class, readonly) NSStringEncoding defaultCStringEncoding;
++ (const NSStringEncoding *)availableStringEncodings;
++ (NSString *)localizedNameOfStringEncoding:(NSStringEncoding)encoding;
 + (instancetype)string;
 + (instancetype)stringWithString:(NSString *)string;
 + (instancetype)stringWithUTF8String:(const char *)bytes;
@@ -57,12 +68,16 @@ __attribute__((swift_bridge("Swift.String")))
 - (NSString *)substringFromIndex:(NSUInteger)index;
 - (NSString *)substringToIndex:(NSUInteger)index;
 - (NSString *)stringByAppendingString:(NSString *)string;
+- (NSString *)stringByApplyingTransform:(NSStringTransform)transform reverse:(BOOL)reverse;
+- (NSString *)stringByFoldingWithOptions:(NSStringCompareOptions)options locale:(NSLocale *)locale;
+- (NSString *)stringByPaddingToLength:(NSUInteger)length withString:(NSString *)padding startingAtIndex:(NSUInteger)index;
 - (id)propertyList;
 - (BOOL)getCString:(char *)buffer maxLength:(NSUInteger)length encoding:(NSStringEncoding)encoding;
 - (BOOL)getBytes:(void *)buffer maxLength:(NSUInteger)capacity usedLength:(NSUInteger *)used
          encoding:(NSStringEncoding)encoding options:(NSStringEncodingConversionOptions)options
             range:(NSRange)range remainingRange:(NSRange *)remaining;
 - (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding;
+- (BOOL)canBeConvertedToEncoding:(NSStringEncoding)encoding;
 - (NSUInteger)maximumLengthOfBytesUsingEncoding:(NSStringEncoding)encoding;
 - (const char *)cStringUsingEncoding:(NSStringEncoding)encoding;
 @end
@@ -70,12 +85,26 @@ __attribute__((swift_bridge("Swift.String")))
 + (instancetype)stringWithCapacity:(NSUInteger)capacity;
 - (instancetype)initWithCapacity:(NSUInteger)capacity;
 - (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)replacement;
+- (BOOL)applyTransform:(NSStringTransform)transform reverse:(BOOL)reverse range:(NSRange)range
+          updatedRange:(NSRangePointer)updatedRange;
 - (void)setString:(NSString *)string;
 - (void)appendString:(NSString *)string;
 - (void)deleteCharactersInRange:(NSRange)range;
 - (void)insertString:(NSString *)string atIndex:(NSUInteger)index;
 @end
+typedef NS_OPTIONS(NSUInteger, NSStringEnumerationOptions) {
+    NSStringEnumerationByLines = 0, NSStringEnumerationByParagraphs = 1,
+    NSStringEnumerationByComposedCharacterSequences = 2, NSStringEnumerationByWords = 3,
+    NSStringEnumerationBySentences = 4, NSStringEnumerationByCaretPositions = 5,
+    NSStringEnumerationByDeletionClusters = 6, NSStringEnumerationReverse = 1UL << 8,
+    NSStringEnumerationSubstringNotRequired = 1UL << 9, NSStringEnumerationLocalized = 1UL << 10
+};
 @interface NSString (NSStringText)
+#if __BLOCKS__
+- (void)enumerateSubstringsInRange:(NSRange)range options:(NSStringEnumerationOptions)options
+                        usingBlock:(void (^)(NSString *, NSRange, NSRange, BOOL *))block;
+- (void)enumerateLinesUsingBlock:(void (^)(NSString *, BOOL *))block;
+#endif
 - (NSRange)lineRangeForRange:(NSRange)range;
 - (void)getLineStart:(NSUInteger *)start end:(NSUInteger *)end contentsEnd:(NSUInteger *)contentsEnd forRange:(NSRange)range;
 - (NSRange)rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)index;
@@ -134,6 +163,7 @@ __attribute__((swift_bridge("Swift.String")))
 @property(readonly) NSInteger integerValue;
 @property(readonly) long long longLongValue;
 @property(readonly) int intValue;
+@property(readonly) unsigned int unsignedIntValue;
 @property(readonly) float floatValue;
 @property(readonly) double doubleValue;
 @property(readonly) BOOL boolValue;

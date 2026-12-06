@@ -18,15 +18,65 @@ public struct _LayoutTraits {
     public init() {}
 }
 
+public struct _IdentifiedViewProxy {
+    public var identifier: AnyHashable
+    public let boundingRect: CGRect
+}
+
 public enum _IdentifiedViewTree {
     case empty
-    case view(AnyHashable)
-    case children([_IdentifiedViewTree])
+    case proxy(_IdentifiedViewProxy)
+    case array([_IdentifiedViewTree])
+
+    public func forEach(_ body: (_IdentifiedViewProxy) -> Void) {
+        switch self {
+        case .empty: break
+        case let .proxy(proxy): body(proxy)
+        case let .array(children):
+            for child in children { child.forEach(body) }
+        }
+    }
+}
+
+public struct _IdentifiedViewsKey: PreferenceKey {
+    public static let defaultValue = _IdentifiedViewTree.empty
+
+    public static func reduce(value: inout _IdentifiedViewTree, nextValue: () -> _IdentifiedViewTree) {
+        let next = nextValue()
+        if case .empty = value {
+            value = next
+        } else if case .empty = next {
+            return
+        } else if case let .array(children) = value {
+            value = .array(children + [next])
+        } else {
+            value = .array([value, next])
+        }
+    }
+}
+
+@MainActor
+func identifyHostedViews(_ root: NSView) -> _IdentifiedViewTree {
+    func identify(_ view: NSView) -> _IdentifiedViewTree {
+        var result = _IdentifiedViewTree.empty
+        if let identifier = view.identifier {
+            var bounds = view.convert(view.bounds, to: root)
+            bounds.origin.x -= root.bounds.minX
+            bounds.origin.y = _cocoaBoolValue(root.isFlipped)
+                ? bounds.minY - root.bounds.minY : root.bounds.maxY - bounds.maxY
+            result = .proxy(.init(identifier: AnyHashable(identifier), boundingRect: bounds))
+        }
+        for case let child as NSView in view.subviews ?? [] {
+            _IdentifiedViewsKey.reduce(value: &result) { identify(child) }
+        }
+        return result
+    }
+    return identify(root)
 }
 
 public struct _PlatformViewRepresentableLayoutOptions: OptionSet {
-    public let rawValue: UInt32
-    public init(rawValue: UInt32) { self.rawValue = rawValue }
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
 }
 
 @MainActor @preconcurrency
@@ -66,7 +116,7 @@ extension NSViewRepresentable {
     public func _resetNSView(_ nsView: NSViewType, coordinator: Coordinator, destroy: () -> Void) { destroy() }
     public static func dismantleNSView(_ nsView: NSViewType, coordinator: Coordinator) {}
     public func _identifiedViewTree(in nsView: NSViewType) -> _IdentifiedViewTree {
-        nsView.identifier.map { .view(AnyHashable($0)) } ?? .empty
+        identifyHostedViews(nsView)
     }
     public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSViewType, context: Context) -> CGSize? { nil }
     public func _overrideSizeThatFits(_ size: inout CGSize, in proposal: _ProposedSize, nsView: NSViewType) {}
@@ -92,9 +142,11 @@ extension NSViewRepresentable {
                 context.records[key] = mounted
             }
             let configuration = mounted.configure(value, context: context)
-            return _ViewOutputs(LayoutNode(.platform(mounted.view, { proposal in
+            let node = LayoutNode(.platform(mounted.view, { proposal in
                 MainActor.assumeIsolated { mounted.measure(value, proposal: proposal, context: configuration) }
-            })))
+            }))
+            node.identifyPlatformViews = { MainActor.assumeIsolated { value._identifiedViewTree(in: mounted.view) } }
+            return _ViewOutputs(node)
         }
     }
 

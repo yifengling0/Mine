@@ -1,0 +1,50 @@
+--- a/runtime/objc-block-trampolines.mm
++++ b/runtime/objc-block-trampolines.mm
+@@ -224,6 +224,13 @@
+ // default alignment when running with small pages, but it also means 
+ // the trampoline code MUST NOT look for its data by masking with PAGE_MAX_MASK.
+ 
++#if defined(MINE_TRANSLATED_ARM64)
++extern "C" unsigned char mine_objc_callback_data[], mine_objc_callback_text[], mine_objc_callback_text_end[];
++static size_t staticCallbackBytes() {
++    return (uintptr_t)mine_objc_callback_text_end - (uintptr_t)mine_objc_callback_text;
++}
++#endif
++
+ struct TrampolineBlockPageGroup
+ {
+     TrampolineBlockPageGroup *nextPageGroup; // linked list of all pages
+@@ -288,6 +295,13 @@
+     }
+ 
+     uintptr_t trampolinesForMode(int aMode) {
++#if defined(MINE_TRANSLATED_ARM64)
++        uintptr_t offset = (uintptr_t)this - (uintptr_t)mine_objc_callback_data;
++        if (offset < staticCallbackBytes()) {
++            ASSERT(aMode == 0);
++            return (uintptr_t)mine_objc_callback_text + offset;
++        }
++#endif
+         // Skip over the data area, one page of Mach-O headers,
+         // and one text page for each mode before this one.
+         return (uintptr_t)this + Trampolines.dataSize() +
+@@ -382,6 +396,19 @@
+                       0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                       mach_task_self(), textSource, TRUE, 
+                       &currentProtection, &maxProtection, VM_INHERIT_SHARE);
++#if defined(MINE_TRANSLATED_ARM64)
++    if (result == KERN_NOT_SUPPORTED || result == KERN_PROTECTION_FAILURE) {
++        // Native hosts may forbid remapping executable pages. Use prelinked
++        // slots with a separate data bank and the existing objc4 freelist.
++        vm_deallocate(mach_task_self(), dataAddress, dataSize + textSourceSize);
++        static size_t used;
++        if (staticCallbackBytes() - used < dataSize)
++            _objc_fatal("prelinked block callback slots exhausted");
++        dataAddress = (vm_address_t)mine_objc_callback_data + used;
++        used += dataSize;
++        result = KERN_SUCCESS;
++    }
++#endif
+     if (result != KERN_SUCCESS) {
+         _objc_fatal("vm_remap trampolines failed (%d)", result);
+     }

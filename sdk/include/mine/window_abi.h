@@ -39,7 +39,8 @@ int mine_window_fullscreen_state(int64_t number);
  * per-window desktop reassignment is not exposed by xdg-shell. */
 int mine_window_on_active_space(int64_t number);
 int mine_window_begin_move(int64_t number, uint32_t serial);
-enum { MINE_WINDOW_FLAG_FULLSCREEN=1, MINE_WINDOW_FLAG_POPUP=2, MINE_WINDOW_FLAG_RESIZING=4 };
+enum { MINE_WINDOW_FLAG_FULLSCREEN=1, MINE_WINDOW_FLAG_POPUP=2, MINE_WINDOW_FLAG_RESIZING=4,
+       MINE_WINDOW_FLAG_MAXIMIZED=8 };
 /* Popup position/configure coordinates are parent window-geometry top-left
  * logical units. A POPUP resize event carries final parent-relative x/y. */
 enum mine_popup_edge {

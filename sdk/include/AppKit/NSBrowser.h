@@ -2,6 +2,12 @@
 #pragma once
 #import <AppKit/NSMatrix.h>
 @class NSBrowser;
+@class NSColor;
+typedef NS_ENUM(NSUInteger, NSBrowserColumnResizingType) {
+    NSBrowserNoColumnResizing = 0,
+    NSBrowserAutoColumnResizing = 1,
+    NSBrowserUserColumnResizing = 2
+};
 @protocol NSBrowserDelegate <NSObject>
 @optional
 - (NSInteger)browser:(NSBrowser *)browser numberOfRowsInColumn:(NSInteger)column;
@@ -31,9 +37,15 @@
 @property(nonatomic) Class matrixClass;
 @property(nonatomic) SEL doubleAction;
 @property(nonatomic,copy) NSString *pathSeparator;
+@property(nonatomic,copy) NSString *columnsAutosaveName;
+@property(nonatomic,retain) NSColor *backgroundColor;
 @property(nonatomic) BOOL allowsMultipleSelection,allowsBranchSelection,allowsEmptySelection;
 @property(nonatomic) BOOL hasHorizontalScroller,titled,separatesColumns,takesTitleFromPreviousColumn,allowsTypeSelect;
-@property(nonatomic) CGFloat minColumnWidth,titleHeight;
+@property(nonatomic) BOOL sendsActionOnArrowKeys;
+@property(nonatomic) BOOL allowsExpansionToolTips;
+@property(nonatomic) BOOL prefersAllColumnUserResizing,autohidesScroller;
+@property(nonatomic) NSBrowserColumnResizingType columnResizingType;
+@property(nonatomic) CGFloat minColumnWidth,defaultColumnWidth,titleHeight,rowHeight;
 @property(nonatomic) NSInteger maxVisibleColumns;
 @property(readonly,getter=isLoaded) BOOL loaded;
 @property(readonly) NSInteger lastColumn,selectedColumn,selectedRow,firstVisibleColumn,lastVisibleColumn,numberOfVisibleColumns;
@@ -67,6 +79,8 @@
 - (NSString *)titleOfColumn:(NSInteger)column;
 - (NSRect)titleFrameOfColumn:(NSInteger)column;
 - (NSRect)frameOfColumn:(NSInteger)column;
+- (CGFloat)widthOfColumn:(NSInteger)column;
+- (void)setWidth:(CGFloat)width ofColumn:(NSInteger)column;
 - (void)scrollColumnToVisible:(NSInteger)column;
 - (void)tile;
 @end

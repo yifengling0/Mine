@@ -36,6 +36,7 @@ def main():
     for name in ['compute-archive', 'mbedtls-source', 'zlib-source']:
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--swift-uti', action='store_true')
+    parser.add_argument('--swift-transferable', action='store_true')
     args = parser.parse_args()
     root, build, guest, swift, runtime = (
         getattr(args, key).absolute() for key in ['root', 'build', 'guest_build', 'swift_build', 'runtime'])
@@ -57,6 +58,8 @@ def main():
     resource = swift / 'resource'
     modules = resource / 'macosx'
     sdk = root / 'sdk/include'
+    foundation_build = 'swift-arm64-foundation' if arch == 'arm64' else 'swift-foundation'
+    swift_sdk = guest / foundation_build / 'final-sdk' if args.component == 'hosting' else sdk
     core = swift_lib / 'libswiftCore.dylib'
     core_record = swift / 'build-record.json'
     core_hash = json.loads(core_record.read_text())['output_sha256']
@@ -119,12 +122,12 @@ def main():
         outputs = ['-emit-module', '-emit-module-path', interface] if module else []
         run(name + '-source', [frontend, '-target', target, '-enable-objc-interop', '-parse-as-library',
                                '-enable-library-evolution', '-O', '-resource-dir', resource,
-                               '-I', modules, '-I', sdk, '-module-cache-path', build / 'clang-cache',
+                               '-I', modules, '-I', swift_sdk, '-module-cache-path', build / 'clang-cache',
                                '-runtime-compatibility-version', 'none',
                                '-disable-autolinking-runtime-compatibility-dynamic-replacements',
                                '-disable-autolinking-runtime-compatibility-concurrency',
                                '-disable-implicit-string-processing-module-import',
-                               '-Xcc', '-nostdinc', *include_flags([sdk, headers['objc']], clang_importer=True),
+                               '-Xcc', '-nostdinc', *include_flags([swift_sdk, headers['objc']], clang_importer=True),
                                '-Xcc', '-isystem', '-Xcc', swift_clang,
                                *flags, '-emit-object', *outputs, '-module-name', name, *inputs, '-o', output])
         if module:
@@ -288,6 +291,8 @@ def main():
         flags += ['-D', 'OPENSWIFTUI_RELEASE_2024']
         if args.swift_uti:
             flags += ['-D', 'MINE_HAS_SWIFT_UTI']
+        if args.swift_transferable:
+            flags += ['-D', 'MINE_HAS_SWIFT_TRANSFERABLE']
         obj = swift_object('SwiftUI', [root / entry['path'] for entry in profile['compiled_sources']], flags)
         bundle = frameworks / 'SwiftUI.framework'
         image = bundle / 'Versions/A/SwiftUI'
@@ -301,6 +306,7 @@ def main():
               # ObjC sources alone), so link the overlay explicitly.
               *([swift_lib / 'libswiftCoreData.dylib'] if arch == "arm64" and (swift_lib / 'libswiftCoreData.dylib').is_file() else []),
               *([swift_lib / 'libswiftUniformTypeIdentifiers.dylib'] if args.swift_uti else []),
+              *(['-framework', 'CoreTransferable'] if args.swift_transferable else []),
               '-reexport_framework', 'DeveloperToolsSupport',
               # SwiftUI also ships this ObservableObject key-path accessor under a legacy spelling.
               '-alias',

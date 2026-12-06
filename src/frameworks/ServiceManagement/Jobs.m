@@ -39,3 +39,15 @@ Boolean SMJobRemove(CFStringRef domain, CFStringRef label, AuthorizationRef auth
         return complete(ok, error, output);
     }
 }
+
+CFDictionaryRef SMJobCopyDictionary(CFStringRef domain, CFStringRef label) {
+    @autoreleasepool {
+        return domainStatus(domain) ? NULL : mineLaunchJobCopyDictionary((NSString *)label);
+    }
+}
+
+CFArrayRef SMCopyAllJobDictionaries(CFStringRef domain) {
+    @autoreleasepool {
+        return domainStatus(domain) ? NULL : mineLaunchJobCopyAllDictionaries();
+    }
+}

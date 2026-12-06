@@ -257,6 +257,8 @@ static BOOL presetSize(NSString *preset,uint32_t *width,uint32_t *height) {
     if([preset isEqual:AVCaptureSessionPresetLow]){*width=320;*height=240;return YES;}
     if([preset isEqual:AVCaptureSessionPresetMedium] || [preset isEqual:AVCaptureSessionPreset640x480]){*width=640;*height=480;return YES;}
     if([preset isEqual:AVCaptureSessionPreset352x288]){*width=352;*height=288;return YES;}
+    if([preset isEqual:AVCaptureSessionPreset320x240]){*width=320;*height=240;return YES;}
+    if([preset isEqual:AVCaptureSessionPreset960x540]){*width=960;*height=540;return YES;}
     if([preset isEqual:AVCaptureSessionPreset1280x720] || [preset isEqual:AVCaptureSessionPresetiFrame1280x720]){*width=1280;*height=720;return YES;}
     if([preset isEqual:AVCaptureSessionPresetiFrame960x540]){*width=960;*height=540;return YES;}
     return NO;

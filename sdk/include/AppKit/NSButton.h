@@ -2,7 +2,7 @@
 #pragma once
 #import <AppKit/NSControl.h>
 #import <AppKit/NSEvent.h>
-@class NSImage, NSFont;
+@class NSImage, NSFont, NSColor;
 typedef NSUInteger NSButtonType;
 enum {
     NSButtonTypeMomentaryLight = 0,
@@ -26,6 +26,7 @@ typedef NSUInteger NSCellImagePosition;
 enum { NSNoImage, NSImageOnly, NSImageLeft, NSImageRight, NSImageBelow, NSImageAbove,
        NSImageOverlaps, NSImageLeading, NSImageTrailing };
 @interface NSButtonCell : NSActionCell
+@property(nonatomic, copy) NSColor *backgroundColor;
 @property(nonatomic,retain) NSFont *font;
 @property(retain) NSImage *alternateImage;
 @property(copy) NSString *title, *alternateTitle, *keyEquivalent;
@@ -39,13 +40,18 @@ enum { NSNoImage, NSImageOnly, NSImageLeft, NSImageRight, NSImageBelow, NSImageA
 @property(nonatomic) NSBezelStyle bezelStyle;
 @property NSCellImagePosition imagePosition;
 @property(nonatomic) NSImageScaling imageScaling;
-@property BOOL imageDimsWhenDisabled;
+@property BOOL imageDimsWhenDisabled, imageHugsTitle;
 @property NSCellStyleMask showsStateBy,highlightsBy;
+- (void)drawBezelWithFrame:(NSRect)frame inView:(NSView *)controlView;
+- (void)drawImage:(NSImage *)image withFrame:(NSRect)frame inView:(NSView *)controlView;
+- (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)frame inView:(NSView *)controlView;
 - (void)setNextState;
 @end
 @interface NSButton : NSControl
 @property(retain) NSImage *image, *alternateImage;
 + (instancetype)buttonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
++ (instancetype)buttonWithTitle:(NSString *)title image:(NSImage *)image target:(id)target action:(SEL)action;
++ (instancetype)buttonWithImage:(NSImage *)image target:(id)target action:(SEL)action;
 + (instancetype)checkboxWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 + (instancetype)radioButtonWithTitle:(NSString *)title target:(id)target action:(SEL)action;
 @property(copy) NSString *title, *alternateTitle, *keyEquivalent;

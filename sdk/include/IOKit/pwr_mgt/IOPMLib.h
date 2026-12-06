@@ -10,6 +10,9 @@ enum { kIOPMUserActiveLocal=0, kIOPMUserActiveRemote=1 };
 #define kIOPMCPUPowerLimitProcessorCountKey "CPU_Available_CPUs"
 #define kIOPMCPUPowerLimitSchedulerTimeKey "CPU_Scheduler_Limit"
 #define kIOPMCPUPowerNotificationKey "com.apple.system.power.CPU"
+#define kIOPMAssertionNameKey CFSTR("AssertName")
+#define kIOPMAssertionTypeKey CFSTR("AssertType")
+#define kIOPMAssertionLevelKey CFSTR("AssertLevel")
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -18,6 +21,8 @@ extern const CFStringRef kIOPMAssertionTypePreventSystemSleep;
 extern const CFStringRef kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionTypePreventUserIdleSystemSleep;
 IOReturn IOPMAssertionCreateWithName(CFStringRef, IOPMAssertionLevel, CFStringRef, IOPMAssertionID *);
 IOReturn IOPMAssertionRelease(IOPMAssertionID);
+CFDictionaryRef IOPMAssertionCopyProperties(IOPMAssertionID);
+IOReturn IOPMCopyAssertionsByProcess(CFDictionaryRef *);
 IOReturn IOPMCopyCPUPowerStatus(CFDictionaryRef *);
 IOReturn IOPMAssertionDeclareUserActivity(CFStringRef, IOPMUserActiveType, IOPMAssertionID *);
 io_connect_t IORegisterForSystemPower(void *, IONotificationPortRef *, IOServiceInterestCallback, io_object_t *);

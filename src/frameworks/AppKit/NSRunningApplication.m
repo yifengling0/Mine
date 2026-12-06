@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #import <AppKit/NSRunningApplication.h>
+#import <AppKit/NSApplication.h>
+#include <mach/machine.h>
 #include <mine/app_discovery.h>
 #include <string.h>
 @interface NSRunningApplication ()
@@ -83,9 +85,66 @@ static int collect(const char *path, int pid, void *p) {
 - (NSURL *)executableURL {
     return _bundle.executableURL;
 }
+- (NSInteger)executableArchitecture {
+    if (_processIdentifier != NSProcessInfo.processInfo.processIdentifier) return 0;
+#if defined(__aarch64__)
+    return CPU_TYPE_ARM64;
+#elif defined(__x86_64__)
+    return CPU_TYPE_X86_64;
+#else
+    return 0;
+#endif
+}
 - (BOOL)isTerminated {
     return mine_app_start_ticks(_processIdentifier) != _start;
 }
+- (BOOL)isActive {
+    if (_processIdentifier == NSProcessInfo.processInfo.processIdentifier) {
+        return NSApp ? [NSApp isActive] : YES;
+    }
+    return NO;
+}
+- (BOOL)isHidden {
+    if (_processIdentifier == NSProcessInfo.processInfo.processIdentifier) {
+        return NSApp ? [NSApp isHidden] : NO;
+    }
+    return NO;
+}
+- (BOOL)isFinishedLaunching {
+    return _processIdentifier == NSProcessInfo.processInfo.processIdentifier;
+}
+- (BOOL)ownsMenuBar {
+    return [self isActive];
+}
+- (NSApplicationActivationPolicy)activationPolicy {
+    if (_processIdentifier == NSProcessInfo.processInfo.processIdentifier && NSApp) {
+        return [NSApp activationPolicy];
+    }
+    return NSApplicationActivationPolicyRegular;
+}
+- (BOOL)hide {
+    if (_processIdentifier == NSProcessInfo.processInfo.processIdentifier && NSApp) {
+        [NSApp hide:nil];
+        return YES;
+    }
+    return NO;
+}
+- (BOOL)unhide {
+    if (_processIdentifier == NSProcessInfo.processInfo.processIdentifier && NSApp) {
+        [NSApp unhide:nil];
+        return YES;
+    }
+    return NO;
+}
+- (BOOL)activateWithOptions:(NSUInteger)options {
+    if (_processIdentifier == NSProcessInfo.processInfo.processIdentifier && NSApp) {
+        [NSApp activateIgnoringOtherApps:(options & 2) != 0];
+        return YES;
+    }
+    return NO;
+}
+- (BOOL)terminate { return NO; }
+- (BOOL)forceTerminate { return NO; }
 - (BOOL)isEqual:(id)other {
     if (![other isKindOfClass:NSRunningApplication.class])
         return NO;

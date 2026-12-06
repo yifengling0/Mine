@@ -2,13 +2,11 @@
 
 [![MINE banner with a moonlit penguin on the left and a silver MINE wordmark on the right](docs/media/mine-banner-wordmark.png)](docs/media/mine-banner-wordmark.png)
 
-An independent, source-built macOS binary compatibility layer for **x86_64
-Linux**. Mine targets shared Darwin/macOS ABIs and framework behavior across
-applications. VLC and Jianying are compatibility test inputs; their progress
-does not define or imply complete platform support. Framework fixes belong in
-the shared implementation and need application-independent behavior tests.
-Original application binaries remain unchanged. Current API coverage and
-limitations are recorded in `docs/status.md` and the framework-specific records.
+Mine is an independent, source-built macOS application compatibility layer
+for **x86_64 Linux** and **ARM64 HarmonyOS NEXT**. It loads original Mach-O
+applications and supplies Darwin ABI adapters and shared macOS framework
+implementations. Compatibility work is tested with independent API probes and
+real application workflows. [Linux API and integration status](docs/status.md)
 
 ## Source preview
 
@@ -19,9 +17,29 @@ requirements, validation results and remaining compatibility gaps.
 
 ## Architecture
 
-![Mine loads macOS Mach-O applications on x86_64 Linux. It executes x86_64 code directly and runs ARM64 code through its interpreter and JIT. Guest libraries and Darwin ABI adapters connect both paths to Linux services.](docs/media/mine-runtime-architecture.png)
+| Host | Guest code | Execution and desktop |
+| --- | --- | --- |
+| x86_64 Linux | x86_64 and ARM64 Mach-O | The Linux launcher runs x86_64 code directly and runs ARM64 code through Mine's interpreter and x86_64 JIT. Guest windows use the Linux Wayland session. |
+| ARM64 HarmonyOS NEXT | ARM64 Mach-O | The ArkUI launcher imports an application bundle. Mine maps and executes the ARM64 code in a HarmonyOS native child process. MineSessionBus carries control messages, while a Wayland compositor presents guest windows through HarmonyOS native surfaces. |
 
-[Runtime architecture and ABI boundaries](docs/architecture.md) · [Editable SVG](docs/media/mine-runtime-architecture.svg)
+Both hosts build guest frameworks from `src/frameworks/` against the ABI
+headers in `sdk/`. On HarmonyOS, Mine connects the shared runtime to native
+process, filesystem, audio and graphics services. The launcher reuses selected
+HSM shell code and app resources. Mine's loader, guest libraries and native
+execution path are built from this repository. [Runtime architecture and ABI boundaries](docs/architecture.md)
+
+## HarmonyOS preview
+
+Mine imports local, unencrypted macOS `.app` bundles containing an ARM64
+executable. The desktop supports app switching, a global menu bar, separate
+fullscreen windows, touch and pointer input, and file import and export
+through the HarmonyOS picker. Application bundles are supplied by the tester.
+
+The 0.1.0 candidate was tested on MatePad Pro S. Word 16.55 opened a DOCX
+read-only from its File menu and passed zoom and fullscreen checks. Keka and
+The Unarchiver extracted the sample ZIP and exported files to HarmonyOS.
+Direct DOCX launch in Word, Excel grid text, WeCom messages, personal WeChat
+startup and input latency remain open. [HarmonyOS build and validation](docs/architecture.md#harmonyos-build-and-validation)
 
 ## Demonstrations
 
@@ -183,7 +201,7 @@ compilation minimum.
 The original VLC 3.0.24 bundle's measured progress and current blockers are in
 [the VLC status record](docs/vlc-status.md).
 
-## Build
+## Linux build
 
 Requirements: x86_64 Linux with 4 KiB pages and kernel >= 5.3, a C++20 compiler,
 CMake >= 3.24, Ninja, GNU make, Python >= 3.12, CPython 3.11 for SoundAnalysis's locked inference wheels,

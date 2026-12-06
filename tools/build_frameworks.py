@@ -14,10 +14,10 @@ from prepare_sound_classifier import build_resources as build_soundanalysis_reso
 PRIVATE_FRAMEWORKS = {'ViewBridge', 'PlugInKit', 'CoreAnalytics', 'PackageKit'}
 
 FRAMEWORKS = {
-    'Foundation': (['NSAutoreleasePool.m', 'NSThread.m', 'NSLock.m', 'NSGeometry.m', 'NSString.m',
+    'Foundation': (['NSWordCompat.m', 'NSAutoreleasePool.m', 'NSThread.m', 'NSLock.m', 'NSGeometry.m', 'NSString.m',
                     'FoundationExtras.m', 'LegacyMapTable.m', 'NSCache.m', 'NSCondition.m', 'NSConditionLock.m', 'NSIndexPath.m', 'NSUndoManager.m', 'NSFileCoordinator.m', 'NSLayoutConstraint.m', 'NSVisualFormat.mm',
                     'NSException.m', 'NSValue.m', 'NSMethodSignature.m', 'NSInvocation.m', 'Invocation-x86_64.S', 'NSObjectMessages.m',
-                    'Forward-x86_64.S', 'NSCollections.m', 'NSNumber.m', 'NSDate.m', 'NSRunLoop.m', 'NSUserNotification.m', 'NSUserActivity.m',
+                    'Forward-x86_64.S', 'NSCollections.m', 'NSNumber.m', 'NSDate.m', 'NSRunLoop.m', 'NSPort.m', 'NSUserNotification.m', 'NSUserActivity.m',
                     'NSOperation.m', 'NSNetServices.m', 'NSNotification.m', 'NSNotificationQueue.m', 'NSData.m', 'SwiftDataSupport.m', 'NSError.m', 'NSSet.m', 'NSOrderedSet.m',
                     'NSIndexSet.mm', 'NSEnumeration.mm', 'NSKeyValueCoding.mm', 'NSKeyValueObserving.m',
                     'NSProxy.m', 'NSUUID.m', 'NSLocale.m', 'NSHost.m', 'NSStringText.mm', 'NSRegularExpression.mm', 'NSTextCheckingResult.mm', 'NSStringFormat.mm',
@@ -29,18 +29,20 @@ FRAMEWORKS = {
                     'NSAffineTransform.m', 'NSURLRequest.m', 'NSHTTPCookie.mm', 'NSURLSession.mm', 'NSURLDownload.m', 'NSXMLDocument.m', 'NSXMLParser.m',
                     'NSAppleEventDescriptor.m', 'NSAppleEventManager.m', 'NSAppleScript.m', 'NSScriptCommand.m', 'NSScriptClassDescription.m', 'NSScriptObjectSpecifier.m', 'NSScanner.m', 'NSDistributedNotificationCenter.m', 'NSStream.m', 'NSConnection.m', 'NSXPCInterface.m', 'NSXPCConnection.m', 'NSXPCService.m', 'LaunchJobs.m', 'NSXPCSlots.m', 'NSExtension.m', 'NSExtensionContext.m', 'NSExtensionItem.m', 'XPCBlockCapture.S', 'xpc_transport.c'], []),
     'NaturalLanguage': (['NLTokenizer.mm'], ['Foundation']),
-    'CoreFoundation': (['CFEpoch.c','CFFileSecurity.m','CFDateMetadata.m','CFMetadataKeys.m','CFNumberMetadata.m','CFTypeIdentity.m','CFError.m','CFRuntime.m','CFNotificationCenter.m','CFRunLoop.m', 'CFByteStream.m', 'CFValues.m', 'CFAllocator.m', 'CFCollections.m', 'CFDataValues.m', 'CFNumber.m', 'CFTextValues.m', 'CFAttributedString.m', 'CFDictionary.m', 'CFSet.m', 'CFBag.m', 'CFCharacterSet.m', 'CFSocket.m', 'CFUserNotification.m', 'CFMachPort.m'], ['Foundation']),
+    'CoreFoundation': (['CFWordCompat.m', 'CFEpoch.c','CFFileSecurity.m','CFDateMetadata.m','CFMetadataKeys.m','CFNumberMetadata.m','CFTypeIdentity.m','CFError.m','CFRuntime.m','CFNotificationCenter.m','CFRunLoop.m', 'CFByteStream.m', 'CFValues.m', 'CFAllocator.m', 'CFCollections.m', 'CFDataValues.m', 'CFNumber.m', 'CFTextValues.m', 'CFAttributedString.m', 'CFDictionary.m', 'CFSet.m', 'CFBag.m', 'CFCharacterSet.m', 'CFSocket.m', 'CFFileDescriptor.m', 'CFUserNotification.m', 'CFMachPort.m', 'CFMessagePort.m'], ['Foundation']),
     'CoreAnalytics': (['CoreAnalytics.m'], ['Foundation']),
     'ServiceManagement': (['LoginItems.m','Jobs.m'], ['AppKit','CoreServices','CoreFoundation','Foundation']),
     'CoreData': (['CoreData.m', 'ManagedObjectPublishing.m', 'CoreDataAccessors.m', 'CoreDataModel.m', 'CoreDataSQLite.m', 'CoreDataRelationships.m', 'CoreDataValues.m', 'CoreDataMigration.m', 'CoreDataContainer.m'], ['Foundation']),
-    'CFNetwork': (['CFProxySupport.mm','CFProxyKeys.m','CFHost.m'], ['Foundation']),
-    'CoreServices': (['UTType.m','Files.m','Folders.m','Resources.m','IconRef.m','Components.m','Timing.m','AEDataModel.m','Backup.m','UnicodeUtilities.c','LaunchServices.m','LSSharedFileList.m','FSEvents.m','MetadataCatalog.m','MetadataContent.m','MetadataItem.m','MetadataQuery.m','Float80.c','FixMath.c','DateTimeUtils.c'], ['Foundation','DiskArbitration']),
+    'CFNetwork': (['CFWordCompat.m', 'CFProxySupport.mm', 'CFProxyAutoConfiguration.mm', 'CFProxyKeys.m', 'CFHost.m'],
+                  ['Foundation', 'CoreFoundation', 'JavaScriptCore']),
+    'CoreServices': (['WordCompat.m', 'UTType.m','Files.m','Folders.m','Resources.m','IconRef.m','Components.m','Timing.m','AEDataModel.m','AEHelpers.m','Backup.m','UnicodeUtilities.c','LaunchServices.m','LSSharedFileList.m','CSIdentity.m','FSEvents.m','MetadataCatalog.m','MetadataContent.m','MetadataItem.m','MetadataQuery.m','Float80.c','FixMath.c','DateTimeUtils.c'], ['Foundation','DiskArbitration','IOKit']),
     'ColorSync': (['ColorSync.m'], ['Foundation', 'CoreFoundation', 'CoreServices']),
-    'CoreGraphics': (['Geometry.m', 'WindowList.m', 'DisplayStream.m', 'Resources.m', 'ColorSpace.m', 'ImageDecode.c', 'CGFontData.m', 'CGImage.m', 'Context.mm', 'PDF.m'], ['Foundation','CoreFoundation','ColorSync','IOSurface']),
-    'CoreVideo': (['DisplayLink.c', 'PixelBuffer.m', 'PixelFormatDescription.m', 'ImageColor.m', 'MetalTextureCache.m', 'OpenGLTextureCache.m'], ['CoreFoundation','Foundation','CoreGraphics','IOSurface']),
-    'CoreMedia': (['BaseObject.m', 'SampleDescriptions.m', 'MediaPlugins.m', 'Tags.m', 'VideoTags.m', 'TaggedBuffers.m', 'Media.m','BlockBuffer.m','MemoryPool.m','SimpleQueue.m','Time.m','Clock.m','VideoParameterSets.m'], ['CoreFoundation','Foundation','CoreVideo']),
+    'CoreGraphics': (['CGWordCompat.m', 'Geometry.m', 'WindowList.m', 'DisplayStream.m', 'Resources.m', 'ColorSpace.m', 'ImageDecode.c', 'CGFontData.m', 'CGImage.m', 'Context.mm', 'PDF.m'], ['Foundation','CoreFoundation','ColorSync','IOSurface']),
+    'CoreVideo': (['CVWordCompat.m', 'DisplayLink.c', 'PixelBuffer.m', 'PixelFormatDescription.m', 'ImageColor.m', 'MetalTextureCache.m', 'OpenGLTextureCache.m'], ['CoreFoundation','Foundation','CoreGraphics','IOSurface']),
+    'CoreMedia': (['CMWordCompat.m', 'BaseObject.m', 'SampleDescriptions.m', 'MediaPlugins.m', 'Tags.m', 'VideoTags.m', 'TaggedBuffers.m', 'Media.m','BlockBuffer.m','MemoryPool.m','SimpleQueue.m','Time.m','Clock.m','VideoParameterSets.m'], ['CoreFoundation','Foundation','CoreVideo']),
     'MediaToolbox': (['AudioProcessingTap.m', 'ByteSource.m', 'ReaderServices.m', 'FormatReaders.m'], ['Foundation','CoreFoundation','CoreMedia']),
-    'VideoToolbox': (['CodecRegistry.m', 'PluginDecoder.m', 'PluginEncoder.m', 'Decompression.m','PixelTransfer.m','PropertyKeys.m','Compression.m','RAW.m'], ['CoreMedia','CoreVideo','CoreFoundation','Foundation']),
+    'VideoToolbox': (['CodecRegistry.m', 'PluginDecoder.m', 'PluginEncoder.m', 'Decompression.m','PixelTransfer.m','PropertyKeys.m','Compression.m','FrameSilo.m','RAW.m'], ['CoreMedia','CoreVideo','CoreFoundation','Foundation']),
+    'VideoDecodeAcceleration': (['Decoder.m'], ['VideoToolbox', 'CoreMedia', 'CoreFoundation', 'Foundation']),
     'IOSurface': (['Surface.m'], ['CoreFoundation','Foundation']),
     'Metal': (['Metal.m','TexturePass.m','MetalHost.c','MTLCaptureManager.m','MTLDepthStencilDescriptor.m','MTLSamplerDescriptor.m','MTLStencilDescriptor.m','MTLVertexDescriptor.m','MTLDescriptors.m'], ['Foundation','IOSurface','CoreVideo']),
     'MetalFX': (['MetalFX.m'], ['Metal','Foundation']),
@@ -54,31 +56,31 @@ FRAMEWORKS = {
     'MapKit': (['MapKit.m'], ['Foundation','AppKit','CoreLocation','CoreGraphics']),
     'VisionKit': (['VisionKit.m'], ['Foundation','AppKit','CoreGraphics','CoreImage']),
     'Hypervisor': (['Hypervisor.c'], []),
-    'SpriteKit': (['SpriteKit.m'], ['Foundation','AppKit','CoreGraphics']),
+    'SpriteKit': (['SKWordCompat.m', 'SpriteKit.m'], ['Foundation','AppKit','CoreGraphics']),
     'GameplayKit': (['GameplayKit.m'], ['Foundation']),
     'ModelIO': (['ModelIO.m'], ['Foundation']),
     'MetricKit': (['MetricKit.m'], ['Foundation']),
     'FileProvider': (['FileProvider.m'], ['Foundation']),
     'CoreHaptics': (['CoreHaptics.m'], ['Foundation']),
-    'MetalPerformanceShaders': (['ImageScale.m','TensorKernels.m','Convolution.m','NDArray.m'], ['Metal','Foundation','IOSurface','CoreFoundation']),
+    'MetalPerformanceShaders': (['MPSWordCompat.m', 'ImageScale.m','TensorKernels.m','Convolution.m','NDArray.m'], ['Metal','Foundation','IOSurface','CoreFoundation']),
     'MetalPerformanceShadersGraph': (['MPSGraph.m'], ['MetalPerformanceShaders','Metal','Foundation','IOSurface','CoreFoundation']),
-    'ImageIO': (['ImageIO.m', 'Metadata.m'], ['CoreGraphics','CoreFoundation','Foundation']),
-    'CoreImage': (['CoreImage.m','CIDetector.m'], ['CoreGraphics','CoreFoundation','CoreVideo','ImageIO','Foundation','IOSurface','Metal']),
-    'Accelerate': (['Vector.c', 'FFT.c', 'Matrix.c', 'Lapack.c', 'Image.m', 'YCbCr.c', 'Resample.c', 'BNNSGraph.mm'], ['Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreML', 'CoreVideo']),
-    'CoreText': (['CTFont.m', 'CTFontFeatures.m', 'CTParagraphStyle.m', 'CTLayout.mm', 'CTFrame.mm'], ['Foundation','CoreFoundation','CoreGraphics']),
+    'ImageIO': (['ImageIOWordCompat.m', 'ImageIO.m', 'Metadata.m'], ['CoreGraphics','CoreFoundation','Foundation']),
+    'CoreImage': (['CoreImageWordCompat.m', 'CoreImage.m','CIDetector.m'], ['CoreGraphics','CoreFoundation','CoreVideo','ImageIO','Foundation','IOSurface','Metal']),
+    'Accelerate': (['WordCompat.c', 'Vector.c', 'FFT.c', 'Matrix.c', 'Lapack.c', 'Image.m', 'YCbCr.c', 'Resample.c', 'BNNSGraph.mm'], ['Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreML', 'CoreVideo']),
+    'CoreText': (['CTWordCompat.m', 'CTFont.m', 'CTFontFeatures.m', 'CTParagraphStyle.m', 'CTLayout.mm', 'CTFrame.mm'], ['Foundation','CoreFoundation','CoreGraphics']),
     'AudioUnit': (['AudioUnit.c'], ['CoreAudio', 'CoreFoundation']),
-    'AudioToolbox': (['AudioFormat.c','AudioConverter.c','AUGraph.c','AUListener.c','AudioFile.c','MusicSequence.c','AudioQueue.c'], ['AudioUnit', 'CoreFoundation']),
-    'ApplicationServices': (['Processes.c','Drag.m','Pasteboard.m','PlotIcon.m'], ['Foundation','AppKit','CoreServices','ImageIO']),
+    'AudioToolbox': (['AudioWordCompat.c', 'AudioFormat.c','AudioConverter.c','AudioHardwareService.c','AUGraph.c','AUListener.c','AudioFile.c','MusicSequence.c','AudioQueue.c'], ['AudioUnit', 'CoreAudio', 'CoreFoundation']),
+    'ApplicationServices': (['WordCompat.m', 'Processes.c','Accessibility.m','Drag.m','Pasteboard.m','PlotIcon.m'], ['Foundation','AppKit','CoreFoundation','CoreServices','ImageIO']),
     'Security': (['TransformKeys.m', 'CSSMCertificate.c', 'CSSMOIDs.c', 'SecCertificate.m', 'SecKey.m',
                   'SecPolicy.m', 'SecTrust.m', 'SecItemKeys.m', 'SecCode.m', 'SecRequirement.m', 'SecUnavailable.c', 'SecItemPacket.m', 'SecItem.m', 'SecRandom.c', 'SecureTransport.m', 'SecIdentity.m', 'SecKeychain.m'], ['Foundation', 'CoreFoundation']),
     'ScriptingBridge': (['SBApplication.m'], ['Foundation']),
-    'GSS': (['GSS.c'], []),
+    'GSS': (['GSSWordCompat.c', 'GSS.c'], []),
     'OpenDirectory': (['OpenDirectory.m'], ['Foundation']),
-    'SystemConfiguration': (['ComputerName.m', 'SCDynamicStore.m','ProxyKeys.m','Network.m'], ['Foundation', 'CoreFoundation','CFNetwork']),
+    'SystemConfiguration': (['SCWordCompat.m', 'ComputerName.m', 'SCDynamicStore.m','ProxyKeys.m','Network.m'], ['Foundation', 'CoreFoundation','CFNetwork']),
     'CoreAudio': (['AudioObject.c', 'AudioListener.c', 'AudioDevice.c'], ['CoreFoundation']),
-    'OpenGL': (['OpenGL.c'], ['CoreVideo','CoreFoundation']),
+    'OpenGL': (['GLWordCompat.c', 'OpenGL.c'], ['CoreVideo','CoreFoundation']),
     'AGL': (['AGL.c'], ['OpenGL']),
-    'IOKit': (['IOMatching.m','IOPower.m','IODisplay.m'], ['Foundation','CoreFoundation','SystemConfiguration']),
+    'IOKit': (['IOWordCompat.m', 'IOMatching.m','IOPower.m','IODisplay.m'], ['Foundation','CoreFoundation','SystemConfiguration']),
     'LocalAuthentication': (['LAContext.m'], ['Foundation']),
     'CoreBluetooth': (['Bluetooth.m'], ['Foundation']),
     'IOBluetooth': (['Bluetooth.m'], ['Foundation','CoreBluetooth']),
@@ -87,11 +89,11 @@ FRAMEWORKS = {
     'MediaPlayer': (['NowPlaying.m','RemoteCommands.m'], ['Foundation']),
     'AuthenticationServices': (['Authorization.m', 'WebAuthenticationSession.m'], ['Foundation', 'AppKit']),
     'SafariServices': (['SFUniversalLink.m'], ['Foundation']),
-    'SecurityInterface': (['CertificatePanel.m'], ['AppKit','Security','CoreFoundation','Foundation']),
+    'SecurityInterface': (['SFWordCompat.m', 'CertificatePanel.m'], ['AppKit','Security','CoreFoundation','Foundation']),
     'ForceFeedback': (['Effects.c'], ['IOKit','CoreFoundation']),
     'CryptoTokenKit': (['TKTokenWatcher.m'], ['Foundation']),
     'DiskArbitration': (['DiskArbitration.m'], ['CoreFoundation','Foundation']),
-    'AVFAudio': (['AVAudioFormat.m', 'AVAudioBuffer.m', 'AVSpeechSynthesis.m'], ['Foundation', 'AudioToolbox', 'AppKit']),
+    'AVFAudio': (['AVAudioFormat.m', 'AVAudioBuffer.m', 'AVAudioFile.m', 'AVSpeechSynthesis.m'], ['Foundation', 'AudioToolbox', 'AppKit']),
     'CoreMediaIO': (['Devices.m', 'Graph.m', 'Samples.m'], ['Foundation', 'AVFoundation', 'CoreFoundation', 'CoreMedia', 'CoreVideo', 'CoreServices', 'AudioUnit']),
     'Cinematic': (['AssetInfo.m','Detection.m','ObjectTracker.m','RenderingAttributes.m','Script.m','ScriptChanges.m'], ['Foundation','AVFoundation','CoreFoundation','CoreMedia','CoreGraphics','CoreVideo']),
     'MultipeerConnectivity': (['PeerSession.m', 'PeerDiscovery.m'], ['Foundation']),
@@ -101,17 +103,17 @@ FRAMEWORKS = {
     'Vision': (['Vision.m'], ['Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreVideo', 'CoreML', 'CoreImage']),
     'iTunesLibrary': (['ITLibrary.m'], ['Foundation']),
     'UniformTypeIdentifiers': (['UTType.m'], ['CoreServices','Foundation']),
-    'QuartzCore': (['CALayer.m','CAFilter.m','CAReplicatorLayer.m','CAEmitterLayer.mm','CATransformLayer.mm','CAOpenGLLayer.m','CAMetalLayer.m','CAEDRMetadata.m','CARenderer.m','CAMediaTimingFunction.m','CAAnimation.m','CATransform3D.c','CALayerTypes.mm'], ['Foundation','Metal','IOSurface','CoreFoundation','CoreGraphics','CoreText','OpenGL']),
-    'AVFoundation': (['AssetTypes.m','Caption.m','CaptionConversion.m','CaptionRenderer.m','Composition.m','CompositionReader.m','VideoComposition.m','VideoCompositionReader.m','VideoSurfaceReader.m','Player.m','PlayerAudio.m','PlayerVideo.m','SampleBufferDisplayLayer.m','SampleBufferGenerator.m','AVCaptureDevice.m','AVCaptureInput.m','AVCaptureScreenInput.m','AVCaptureOutput.m','AVCaptureDataOutputSynchronizer.m','StillImageOutput.m','PhotoOutput.m','AVCaptureSession.m','AVAsset.m','AVConstants.m','MetadataItem.m','MetadataGroup.m','Movie.m','MovieMetadata.m','AssetReader.m','AudioReader.m','AudioMix.m','AVAssetExportSession.m','AVAssetImageGenerator.m','AVAssetWriter.m'], ['CoreImage','ImageIO','Foundation','AVFAudio','CoreMedia','CoreVideo','CoreFoundation','CoreGraphics','CoreText','Metal','IOSurface','QuartzCore','VideoToolbox','MediaToolbox','AudioToolbox','AudioUnit']),
+    'QuartzCore': (['CAWordCompat.m', 'CALayer.m','CAFilter.m','CAReplicatorLayer.m','CAEmitterLayer.mm','CATransformLayer.mm','CAOpenGLLayer.m','CAMetalLayer.m','CAEDRMetadata.m','CARenderer.m','CAMediaTimingFunction.m','CAAnimation.m','CATransform3D.c','CALayerTypes.mm'], ['Foundation','Metal','IOSurface','CoreFoundation','CoreGraphics','CoreText','OpenGL']),
+    'AVFoundation': (['AVWordCompat.m', 'AVPlayerLayer.m', 'AssetTypes.m','Caption.m','CaptionConversion.m','CaptionRenderer.m','Composition.m','CompositionReader.m','VideoComposition.m','VideoCompositionReader.m','VideoSurfaceReader.m','Player.m','PlayerAudio.m','PlayerVideo.m','SampleBufferDisplayLayer.m','SampleBufferGenerator.m','AVCaptureDevice.m','AVCaptureInput.m','AVCaptureScreenInput.m','AVCaptureOutput.m','AVCaptureDataOutputSynchronizer.m','StillImageOutput.m','PhotoOutput.m','AVCaptureSession.m','AVAsset.m','AVConstants.m','MetadataItem.m','MetadataGroup.m','Movie.m','MovieMetadata.m','AssetReader.m','AudioReader.m','AudioMix.m','AVAssetExportSession.m','AVAssetImageGenerator.m','AVAssetWriter.m'], ['CoreImage','ImageIO','Foundation','AVFAudio','CoreMedia','CoreVideo','CoreFoundation','CoreGraphics','CoreText','Metal','IOSurface','QuartzCore','VideoToolbox','MediaToolbox','AudioToolbox','AudioUnit']),
     'QuickLook': (['Thumbnail.m'], ['Foundation', 'CoreFoundation', 'CoreGraphics']),
     'QuickLookThumbnailing': (['ThumbnailGenerator.m'], ['Foundation', 'CoreFoundation', 'CoreGraphics', 'QuickLook']),
     'CoreTelephony': (['Identity.c'], []),
     'GLKit': (['GLKMatrix4.c'], []),
-    'QuickLookUI': ([], []),
+    'QuickLookUI': (['Preview.m'], ['Foundation', 'AppKit', 'CoreFoundation', 'CoreGraphics', 'QuickLook']),
     'Quartz': ([], []),
-    'AppKit': (['NSConstants.m', 'NSAppearance.m', 'NSAnimationContext.m', 'NSAnimation.m', 'NSCursor.m', 'NSDocumentController.m', 'NSLevelIndicator.m', 'NSPathControl.m', 'NSBrowser.m', 'NSHapticFeedbackManager.m', 'NSResponder.m', 'NSEvent.m', 'NSApplication.m', 'NSWindow.m', 'NSView.m',
-                'NSGraphics.m', 'NSGradient.mm', 'NSImage.mm', 'AssetCatalog.mm', 'NSImageView.m','NSOpenGL.m','NSBindings.m', 'NSMenu.m', 'MineMenuSession.m', 'NSControl.m', 'NSFont.m', 'NSFontDescriptor.m', 'NSGlyphInfo.m', 'NSAttributedStringHTML.m', 'NSAttributedStringRTF.m', 'NSTextAttachment.m', 'NSFontManager.m', 'NSLayoutManager.mm', 'NSParagraphStyle.m', 'NSFilePanel.m', 'NSPasteboard.m', 'NSRunningApplication.m', 'NSScreen.m', 'NSSecureTextField.m', 'NSShadow.mm', 'NSSound.m', 'NSStatusBar.m', 'NSStepper.m', 'NSOutlineView.mm',
-                'NSToolbar.m', 'NSWorkspace.m', 'NSUserDefaultsController.m', 'NSArrayController.m', 'NSTableColumnBinding.m', 'NSAccessibility.m', 'NSAccessibilityNames.m', 'NSAccessibilityElement.m', 'NSColorPanel.m', 'NSColorSampler.m', 'NSDragging.m', 'NSGestureRecognizer.m', 'NSTextInputContext.m', 'NSTrackingArea.m', 'NSLayoutConstraint.mm', 'NSNib.m', 'NSControllers.m','NSTitlebarAccessoryViewController.m', 'NSSlider.m',
+    'AppKit': (['NSWordCompat.m', 'NSConstants.m', 'NSAppearance.m', 'NSAnimationContext.m', 'NSAnimation.m', 'NSCursor.m', 'NSDocumentController.m', 'NSLevelIndicator.m', 'NSPathControl.m', 'NSBrowser.m', 'NSHapticFeedbackManager.m', 'NSResponder.m', 'NSEvent.m', 'NSApplication.m', 'NSWindow.m', 'NSView.m',
+                'NSGraphics.m', 'NSGradient.mm', 'NSImage.mm', 'AssetCatalog.mm', 'NSImageView.m','NSOpenGL.m','NSBindings.m', 'NSMenu.m', 'MineMenuSession.m', 'NSControl.m', 'NSFont.m', 'NSFontDescriptor.m', 'NSGlyphInfo.m', 'NSAttributedStringHTML.m', 'NSAttributedStringRTF.m', 'NSTextAttachment.m', 'NSFontManager.m', 'NSLayoutManager.mm', 'NSTextRange.m', 'NSTextContentManager.m', 'NSTextLayoutManager.m', 'NSTextLayoutFragment.m', 'NSParagraphStyle.m', 'NSTextTable.m', 'NSFilePanel.m', 'NSPasteboard.m', 'NSRunningApplication.m', 'NSScreen.m', 'NSSecureTextField.m', 'NSShadow.mm', 'NSSound.m', 'NSStatusBar.m', 'NSStepper.m', 'NSOutlineView.mm',
+                'NSToolbar.m', 'NSWorkspace.m', 'NSUserDefaultsController.m', 'NSArrayController.m', 'NSTableColumnBinding.m', 'NSAccessibility.m', 'NSAccessibilityNames.m', 'NSAccessibilityElement.m', 'NSColorPanel.m', 'NSColorList.m', 'NSColorSampler.m', 'NSDragging.m', 'NSGestureRecognizer.m', 'NSTextInputContext.m', 'NSTrackingArea.m', 'NSLayoutConstraint.mm', 'NSNib.m', 'NSControllers.m','NSTitlebarAccessoryViewController.m', 'NSSlider.m',
                 'NSSegmentedControl.m', 'NSStackView.m', 'NSGridView.mm', 'NSDecorativeControls.m', 'NSTextView.m', 'NSTextField.m', 'NSTokenField.m', 'NSTreeNode.m', 'NSDatePicker.m',
                 'NSPopUpButton.m', 'NSComboBox.m', 'NSSearchField.m', 'NSRuleEditor.m', 'NSBezierPath.mm', 'NSScrollView.m', 'NSRulerView.m', 'NSTableView.m', 'NSCollectionView.mm',
                 'NSTabView.m', 'NSTabViewController.m', 'NSPageController.m', 'NSSplitView.m', 'NSMatrix.m', 'NSModal.m', 'NSAlert.m', 'NSPopover.m', 'NSTouchBar.m', 'NSFilePromise.m', 'NSHelpManager.m', 'NSPrintOperation.m', 'NSPrintPanel.m', 'NSSpellChecker.m', 'NSSpeechSynthesizer.m', 'NSTypesetter.m', 'NSSharingService.m'], ['Foundation', 'QuartzCore', 'CoreGraphics','OpenGL','CoreServices','ImageIO','CoreText']),
@@ -133,21 +135,28 @@ FRAMEWORKS = {
     'StoreKit': (['Review.m', 'ReceiptRequest.m', 'Commerce.m'], ['AppKit','Foundation']),
     'CloudKit': (['CloudKit.m'], ['Foundation']),
     'UserNotifications': (['UserNotifications.m'], ['Foundation', 'AppKit', 'CoreServices']),
-    'WebKit': (['WebView.m', 'WKConfiguration.m', 'WKSessionTransport.m', 'WKWebsiteDataStore.m', 'WKURLSchemeTask.m', 'WKWebView.m'], ['AppKit', 'Foundation']),
-    'JavaScriptCore': (['JavaScriptCore.S', 'JSStringCF.c'], ['CoreFoundation']),
+    'WebKit': (['WKWordCompat.m', 'WebView.m', 'WebArchive.m', 'WKConfiguration.m', 'WKSessionTransport.m', 'WKWebsiteDataStore.m', 'WKURLSchemeTask.m', 'WKWebView.m'], ['AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreText']),
+    'FinderSync': (['FinderSync.m'], ['AppKit', 'Foundation']),
+    'JavaScriptCore': (['JavaScriptCore.S', 'JSStringCF.c', 'JSObjects.m'], ['CoreFoundation', 'Foundation']),
     'LDAP': (['LDAP.S'], []),
     'OpenCL': (['OpenCL.S'], []),
     'Cocoa': (['Cocoa.m'], []),
     # VLC's macosx plug-in has strong load commands for these two images and
     # no imports from their ordinals. Keep their API export sets empty.
-    'AddressBook': ([], []),
+    'AddressBook': (['AddressBook.m'], ['Foundation', 'CoreFoundation']),
+    'ExceptionHandling': (['NSExceptionHandler.m'], ['Foundation']),
+    'Kerberos': (['Kerberos.c'], []),
+    'NetFS': ([], []),
+    'Network': (['PathMonitor.m', 'NWPath.m'], ['Foundation']),
     # General Text Input Source APIs use the existing compositor keyboard map.
     'GameController': (['Keyboard.m','Controller.m'], ['Foundation', 'AppKit']),
-    'Carbon': (['TIS.m', 'Events.m', 'KeyCaps.m'], ['CoreServices','CoreFoundation','Foundation','AppKit']),
+    'Carbon': (['TIS.m', 'Events.m', 'KeyCaps.m', 'HIThemeText.m'], ['CoreServices','CoreFoundation','Foundation','AppKit','CoreText','CoreGraphics']),
 }
 REEXPORTS = {
+    'CFNetwork': ('Foundation',),
     'CoreGraphics': ('ColorSync',),
     'AppKit': ('Foundation',),
+    'QuartzCore': ('CoreImage',),
     'AVFoundation': ('AVFAudio',),
     'ApplicationServices': ('CoreGraphics','CoreText'),
     'Carbon': ('ApplicationServices','CoreServices'),
@@ -156,7 +165,7 @@ REEXPORTS = {
     'CoreLocation': ('_LocationEssentials',),
     'QuickLookUI': ('QuickLook',),
     'IOKit': ('SystemConfiguration',),
-    'Quartz': ('QuartzCore', 'QuickLookUI'),
+    'Quartz': ('QuartzCore', 'QuickLookUI', 'PDFKit'),
     'AudioToolbox': ('AudioUnit',),
 }
 PROBES = {
@@ -243,6 +252,7 @@ PROBES = {
     'pasteboard': ('AppKit', '-fno-objc-arc'),
     'outline': ('AppKit', '-fno-objc-arc'),
     'text_layout': ('AppKit', '-fno-objc-arc'),
+    'cocoa_compatibility': ('AppKit', '-fno-objc-arc'),
     'perf_text_preparation': ('AppKit', '-fno-objc-arc'),
     'textview_wrapping': ('AppKit', '-fno-objc-arc'),
     'appkit_image': ('AppKit', '-fno-objc-arc'),
@@ -314,6 +324,11 @@ PROBES = {
     'layer_tree': ('QuartzCore', '-fno-objc-arc'),
     'script_target': ('ScriptingBridge', '-fno-objc-arc'),
     'webview': ('WebKit', '-fno-objc-arc'),
+    'web_archive': ('WebKit', '-fno-objc-arc'),
+    'security_encoding': ('Security', '-fno-objc-arc'),
+    'keychain_callbacks': ('Security', '-fno-objc-arc'),
+    'accessibility_client': ('ApplicationServices', '-fno-objc-arc'),
+    'finder_sync': ('FinderSync', '-fno-objc-arc'),
     'iokit_matching': ('IOKit', '-fno-objc-arc'),
     'iokit_registry': ('IOKit', '-fno-objc-arc'),
     'power_assertions': ('IOKit', '-fno-objc-arc'),
@@ -329,6 +344,9 @@ PROBES = {
     'foundation_collections': ('Foundation', '-fobjc-arc'),
     'cf_constant_strings': ('CoreFoundation', '-fno-objc-arc'),
     'cf_nsrunloop': ('CoreFoundation', '-fno-objc-arc'),
+    'cf_file_descriptor': ('CoreFoundation', '-fno-objc-arc'),
+    'cf_message_port': ('CoreFoundation', '-fno-objc-arc'),
+    'apple_event_build': ('CoreServices', '-fno-objc-arc'),
     'cf_text_values': ('CoreFoundation', '-fno-objc-arc'),
     'cf_dictionary': ('CoreFoundation', '-fno-objc-arc'),
     'cf_number_cache': ('CoreFoundation', '-fno-objc-arc'),
@@ -349,6 +367,7 @@ PROBES = {
     'foundation_serialization': ('Foundation', '-fobjc-arc'),
     'foundation_urls': ('Foundation', '-fobjc-arc'),
     'foundation_files': ('Foundation', '-fobjc-arc'),
+    'document_types': ('AppKit', '-fobjc-arc'),
     'foundation_bundle': ('Foundation', '-fobjc-arc'),
     'foundation_archive': ('Foundation', '-fobjc-arc'),
     'decimal_archive': ('Foundation', '-fno-objc-arc'),
@@ -438,7 +457,7 @@ def write_packagekit_resources(bundle, version):
         (bundle / 'Resources').symlink_to('Versions/Current/Resources')
 
 
-def build_frameworks(root, build, compile_file, run, linker, system, objc_runtime, objc_headers, mbedtls_source=None, soundanalysis=None, only_frameworks=None, zlib_source=None, lcms=None, libxml2_source=None, stage_swift_frameworks=False, stage_coreml=False):
+def build_frameworks(root, build, compile_file, run, linker, system, objc_runtime, objc_headers, mbedtls_source=None, soundanalysis=None, only_frameworks=None, zlib_source=None, lcms=None, libxml2_source=None, stage_swift_frameworks=False, stage_coreml=False, swift_network=False):
     if only_frameworks is None:
         generate_grapheme_table(root, build)
         generate_suffix_table(root, build)
@@ -446,7 +465,7 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
         raise ValueError('Unknown incremental framework: ' + ', '.join(sorted(set(only_frameworks) - FRAMEWORKS.keys())))
     dest = build / 'runtime/System/Library/Frameworks'
     staged = build / 'guest-bootstrap/System/Library/Frameworks'
-    staged_names = {'Foundation', 'CoreGraphics', 'CloudKit', 'CoreData'} if stage_swift_frameworks else set()
+    staged_names = {'Foundation', 'CoreGraphics', 'AppKit', 'CloudKit', 'CoreData'} if stage_swift_frameworks else set()
     if stage_coreml:
         staged_names.add('CoreML')
     framework_search = (['-F', str(staged)] if staged_names else []) + ['-F', str(dest)]
@@ -454,6 +473,8 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
              '-funwind-tables', '-fobjc-weak']
     images = {}
     for name in framework_build_order():
+        if name == 'Network' and swift_network:
+            continue
         sources, dependencies = FRAMEWORKS[name]
         private = name in PRIVATE_FRAMEWORKS
         framework_dest = build / 'runtime/System/Library/PrivateFrameworks' if private else dest
@@ -461,12 +482,12 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
             framework_dest = staged
         bundle = framework_dest / (name + '.framework')
         letter = 'A' if name in ('CoreData', 'CoreFoundation', 'CFNetwork', 'CoreServices', 'Cocoa', 'Carbon', 'IOKit', 'CoreVideo', 'CoreGraphics', 'CoreText', 'ApplicationServices', 'Security', 'QuartzCore', 'ScriptingBridge', 'SystemConfiguration', 'CoreAudio', 'OpenGL', 'AVFoundation', 'AVFAudio', 'WebKit', 'CoreMedia', 'VideoToolbox', 'IOSurface', 'AddressBook','AudioToolbox','AudioUnit','Metal','MetalKit','MetalPerformanceShaders','UniformTypeIdentifiers','NaturalLanguage','SoundAnalysis','StoreKit','MLCompute','CoreML','Vision','iTunesLibrary') else 'C'
-        if private or name in ('AVKit', 'ServiceManagement', 'LocalAuthentication', 'CoreBluetooth', 'IOBluetooth', 'CoreMIDI', 'MediaAccessibility', 'MediaPlayer', 'SecurityInterface', 'ForceFeedback', 'CryptoTokenKit', 'SceneKit', 'JavaScriptCore', 'LDAP', 'GSS', 'AGL', 'PencilKit', 'QuickLook', 'QuickLookThumbnailing', 'PDFKit', 'CoreTelephony', 'GLKit', 'QuickLookUI', 'Quartz', 'Photos', 'GLUT', 'OpenCL', '_LocationEssentials', 'CoreLocation', 'CoreWLAN', 'CoreAudioKit', 'ImageCaptureCore', 'Accelerate', 'OpenDirectory', 'DiskArbitration', 'MediaToolbox', 'CoreMediaIO', 'ImageIO', 'CoreImage', 'Cinematic', 'MetalPerformanceShadersGraph', 'ColorSync', 'GameController', 'MultipeerConnectivity', 'UserNotifications', 'CloudKit'):
+        if private or name in ('AVKit', 'ServiceManagement', 'LocalAuthentication', 'CoreBluetooth', 'IOBluetooth', 'CoreMIDI', 'MediaAccessibility', 'MediaPlayer', 'SecurityInterface', 'ForceFeedback', 'CryptoTokenKit', 'SceneKit', 'JavaScriptCore', 'LDAP', 'GSS', 'AGL', 'PencilKit', 'QuickLook', 'QuickLookThumbnailing', 'PDFKit', 'CoreTelephony', 'GLKit', 'QuickLookUI', 'Quartz', 'Photos', 'GLUT', 'OpenCL', '_LocationEssentials', 'CoreLocation', 'CoreWLAN', 'CoreAudioKit', 'ImageCaptureCore', 'Accelerate', 'OpenDirectory', 'DiskArbitration', 'MediaToolbox', 'CoreMediaIO', 'ImageIO', 'CoreImage', 'Cinematic', 'MetalPerformanceShadersGraph', 'ColorSync', 'GameController', 'MultipeerConnectivity', 'UserNotifications', 'CloudKit', 'FinderSync'):
             letter = 'A'
         if name in ('AuthenticationServices', 'SafariServices', 'DeviceCheck', 'Speech', 'OSLog', 'MetalFX', 'ScreenCaptureKit', 'BackgroundAssets',
                     'EventKit', 'Contacts', 'MapKit', 'VisionKit',
                     'Hypervisor', 'SpriteKit', 'GameplayKit', 'ModelIO',
-                    'MetricKit', 'FileProvider', 'CoreHaptics'):
+                    'MetricKit', 'FileProvider', 'CoreHaptics', 'ExceptionHandling', 'Kerberos', 'NetFS', 'Network', 'VideoDecodeAcceleration'):
             letter = 'A'
         version = bundle / 'Versions' / letter
         image = version / name
@@ -668,6 +689,9 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
             link_flags += [str(system.parent/'system/libdispatch.dylib'), str(system.parent/'system/libsystem_m.dylib')]
         if name == 'AppKit':
             link_flags.append(str(system.parent/'libcompression.dylib'))
+        if name == 'WebKit':
+            compile_flags += ['-I', str(build/'guest-libxml2'), '-I', str(libxml2_source/'include')]
+            link_flags.append(str(system.parent/'libxml2.2.dylib'))
         if name == 'AudioToolbox':
             link_flags += [str(system.parent/'system/libsystem_m.dylib')]
         if name in ('CoreText', 'NaturalLanguage'):
@@ -689,6 +713,8 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
             link_flags += ['-compatibility_version', '1.0', '-current_version', '1.0']
             link_flags += ['-exported_symbols_list',str(root/'src/frameworks/CoreServices/exports.list'),
                            str(system.parent/'system/libsystem_m.dylib')]
+        if name == 'Network':
+            link_flags += [str(system.parent/'system/libdispatch.dylib')]
         if name == 'DiskArbitration':
             link_flags += ['-compatibility_version', '1.0', '-current_version', '1.0',
                            '-exported_symbols_list', str(root/'src/frameworks/DiskArbitration/exports.list')]
@@ -751,6 +777,8 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
                     options += ['-I', str(objc_headers)]
                 if (name, file) in (('CoreAudio', 'AudioListener.c'), ('AudioToolbox', 'AUListener.c')):
                     options += ['-I', str(build/'dispatch-source'), '-I', str(build/'dispatch-source/src/BlocksRuntime'), '-fblocks']
+                if file == 'GSSWordCompat.c':
+                    options += ['-fblocks']
                 if name == 'CoreServices' and file == 'UnicodeUtilities.c':
                     options += ['-DU_DISABLE_RENAMING=1',
                                 '-I', str(build/'icu-source/icuSources/common'),
@@ -765,6 +793,8 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
                     options += ['-O3', '-ffp-contract=off']
                 if name == 'Accelerate' and file == 'BNNSGraph.mm':
                     options += ['-O2', '-ffp-contract=off']
+                if name == 'AppKit' and file == 'NSLayoutConstraint.mm':
+                    options += ['-O3', '-ffp-contract=off']
                 objects.append(compile_file(root / 'src/frameworks' / name / file,
                                name + '-' + Path(file).stem, extra=options, cxx=cpp))
         if any(file.endswith('.mm') for file in sources):
@@ -791,6 +821,9 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
         for path, target in ((bundle / 'Versions/Current', letter), (bundle / name, 'Versions/Current/' + name)):
             if not path.is_symlink(): path.symlink_to(target)
         images[name] = image
+        if name == 'Network':
+            run(linker + ['-dylib', '-no_fixup_chains', '-install_name', '/usr/lib/libnetwork.dylib',
+                          '-reexport_library', str(image), '-o', str(system.parent/'libnetwork.dylib')])
         if name == 'PackageKit':
             write_packagekit_resources(bundle, version)
         if name == 'SoundAnalysis':
@@ -825,18 +858,24 @@ def build_frameworks(root, build, compile_file, run, linker, system, objc_runtim
         probe_linker = with_macos_deployment(linker, '15.0') if name == 'guest_target_auto' else linker
         run(probe_linker + ['-no_fixup_chains', '-e', '_main', str(obj), '-syslibroot', str(build / 'runtime'), *framework_search,
             *([flag for dependency in ('Foundation','CoreFoundation','CoreGraphics') for flag in ('-framework',dependency)] if name == 'imageio_write_gif' else []),
+            *([flag for dependency in ('AppKit','Foundation','CoreFoundation','CoreGraphics') for flag in ('-framework',dependency)] if name in ('accessibility_client', 'finder_sync') else []),
             *([flag for dependency in ('Foundation','CoreFoundation','CoreVideo') for flag in ('-framework',dependency)] if name == 'coreml_values' else []),
             *([flag for dependency in ('Foundation','CoreFoundation') for flag in ('-framework',dependency)] if framework == 'Security' else []),
             *([flag for extra in ('Foundation', 'CoreFoundation', 'Security') for flag in ('-framework', extra)] if name == 'devicecheck_values' else []),
             *(['-framework','Foundation'] if name == 'cf_allocator_malloc' else []),
-            *(['-framework','CoreFoundation'] if name in ('notification_queue','cfhost') else []),
+            *(['-framework','CoreFoundation'] if name in ('notification_queue','cfhost','foundation_bundle') else []),
+            *(['-framework','Foundation'] if name == 'cfhost' else []),
             *(['-framework', 'Foundation', '-framework', 'CoreFoundation'] if name in ('mdquery_live', 'mdquery_catalog') else []),
             *(['-framework', 'Foundation'] if name == 'pdfkit_text' else []),
             *([flag for dependency in ('CoreText','CoreFoundation') for flag in ('-framework',dependency)] if name in ('text_layout','perf_text_preparation') else []),
-            *(['-framework','CoreGraphics'] if name == 'desktop_services' else []),
+            *(['-framework', 'CoreServices', '-framework', 'CoreFoundation'] if name == 'workspace' else []),
+            *(['-framework','CoreGraphics'] if name in ('desktop_services', 'appkit_appearance') else []),
             '-framework', framework, *(['-framework', 'OpenGL'] if name in ('opengl_view','gpu_draw_batch') else []), *(['-framework', 'AudioToolbox'] if name == 'avaudio_pcm_data' else []), *([flag for dependency in ('Foundation','AVFAudio','CoreMedia') for flag in ('-framework',dependency)] if name == 'soundanalysis_smoke' else []), *(['-framework', 'CoreFoundation'] if name in ('iokit_registry','coreaudio_reconnect','cg_font_data') else []), *(['-framework', 'CoreGraphics'] if name == 'display_link' else []), *(['-framework', 'AppKit'] if framework == 'WebKit' or name == 'layer_tree' else []), *(['-framework', 'Foundation'] if framework in ('AppKit', 'WebKit', 'CoreData', 'NaturalLanguage', 'AVFAudio') or name in ('avaudio_umbrella', 'cf_nsrunloop', 'cf_text_values', 'cf_dictionary', 'cf_number_cache', 'cg_font_data', 'runloop_fairness', 'runloop_dispatch_wake', 'runloop_dispatch_nested', 'capture_devices', 'iokit_matching', 'iokit_registry', 'layer_tree', 'script_target', 'display_link', 'sparkle_support') else []),
             *(['-framework', 'Foundation'] if name in ('calendar_allocator','power_assertions','cf_bundle_version','files_reference','guest_identity','scdynamic_store_snapshot','color_space_conversion','bitmap_image_clip','platform_resource_values') else []),
+            *(['-framework', 'CoreFoundation'] if name in ('keychain_callbacks', 'power_assertions') else []),
             *(['-framework', 'CoreFoundation'] if name in ('appkit_event_pump','scdynamic_store_snapshot','guest_target_profile','color_space_conversion','bitmap_image_clip','platform_resource_values') else []),
+            *(['-framework', 'CoreAudio'] if name == 'audio_converter' else []),
+            *(['-framework', 'OpenGL'] if name == 'display_link' else []),
             *([str(target_constructor), str(build / 'guest-objects/libHost.tbd')] if name == 'guest_target_profile' else []),
             *([flag for name in ('CoreAudio','CoreFoundation','Foundation') for flag in ('-framework',name)] if name=='audio_unit_output' else []),
             *([flag for extra in ('CoreVideo','CoreFoundation','Foundation') for flag in ('-framework',extra)] if name=='opengl_surface' else []),

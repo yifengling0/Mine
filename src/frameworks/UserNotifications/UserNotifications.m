@@ -498,6 +498,13 @@ static NSError *notificationError(int32_t status) {
         }
     });
 }
+// Immediate requests are delivered on this serial queue. Triggered requests
+// are rejected by mineDeliver:, so none can remain scheduled after it returns.
+- (void)getPendingNotificationRequestsWithCompletionHandler:(void (^)(NSArray<UNNotificationRequest *> *))handler {
+    if (handler) dispatch_async(_queue, ^{ handler(@[]); });
+}
+- (void)removePendingNotificationRequestsWithIdentifiers:(NSArray<NSString *> *)identifiers {}
+- (void)removeAllPendingNotificationRequests {}
 - (void)mineRespond:(MineDeliveredNotification *)record action:(NSString *)identifier foreground:(BOOL)foreground
               text:(NSString *)text {
     UNNotificationResponse *response = text
